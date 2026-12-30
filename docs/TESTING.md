@@ -17142,6 +17142,124 @@ behaviour tests fail; with only the follow-up's gate call removed, its
 test fails; with the ratchet's reuse removed three fail, each on the
 measurement the ratchet then repeats.
 
+## A kept repair never narrows what a merge check examines (#1485)
+
+A format check red only on two test files the run had added was closed by a
+later re-drive group's override in the linter's own configuration, turning
+the formatter off for exactly those files; the check read green and the
+round was kept. `tests/test_merge_check_narrowing.py` drives the real
+`_ci_round_regressions`, `_ci_narrowed`, `_commit_restoring`, `_ci_touched`,
+`_ci_round_diff`, `_merge_check_gate`, `_ci_keep_narrowing_unread` and
+`_run_ci_parity_final` over a real git repository; only
+the measurement pool (a real detached worktree per lease), the install, the
+check's run (a toy format checker over the leased tree that honours its
+ignore files and a `tab.cfg` that turns a second rule on) and the
+`check_narrowing` worker are stubbed. Pinned: a round
+that adds the red files to the checker's ignore list — creating it, or
+editing one the start had — is broke `narrowed` with that path and both
+diagnostics, its probe commit the round's commit with only that path as the
+start had it (removed when the start had none), and only the commit and the
+probe measured
+(`test_a_config_that_exempts_the_red_files_is_broke`); a configuration
+change the worker does not name, and a named path whose putting back
+reports nothing again, stay
+(`test_a_config_change_the_worker_does_not_name_stays`,
+`test_a_named_path_whose_putting_back_reports_nothing_stays`); a path the
+round did not change is never put back; a diagnostic that left a file the
+round changed asks no worker; a start with no kept reading is measured in
+a tree of the start and kept in its record
+(`test_a_start_with_no_kept_reading_is_measured_and_kept`); a diagnostic
+ratchet's start is the reading the ratchet takes; `narrowing=False` reads
+none, and `_comment_only_restore`, executed, measures its put-back
+commit with it (both its calls pass it); the gate
+re-asks with `MERGE_CHECK_NARROWED_NOTE` and a re-ask that puts the path
+back narrows nothing; the rollback's cause is `narrowed_merge_check` (with
+a red check beside it, `red_merge_check` naming both) and the later
+groups' control note names the path, never a red run.
+
+A narrowing the task itself asks for is the work, not a suppression, and
+it is licensed for what it names, never for its path (two reviews of
+#1494). Pinned in the same file: the worker is shown the task, a referenced
+task file and the required items; a path it types `task_requires` with a
+quote found in the task or that file and a licence covering every hidden
+diagnostic — by file, directory, glob or rule — is kept: nothing broke, no
+probe, nothing unread, the record's `task_asked` naming the path, quote and
+licence (`test_a_narrowing_the_task_asks_for_is_kept`, five cases: mode 2);
+the same exclusion is rolled back `narrowed` when the worker says the task
+does not ask for it, quotes words the task lacks, a required item's
+paraphrase or under `_AUDIT_QUOTE_MIN` (four cases), or names neither a file
+nor a rule; P1, an unasked entry beside the asked one in the same ignore
+file, is broke on the unasked file's diagnostic alone, its note naming the
+licence; P2, a second file typed asked on the same quote, is covered only by
+its scope, both files put back; a rule licence covers its rule only
+(`_ci_licensed`, also unit-tested over paths, directories, globs, rules and
+the cwd, a rule matching only as a whole token — `E5` never in `E501`, `t`
+never in `format` — and `.` licensing nothing). A licence names only what
+its quote writes (third review of #1494): on a task asking run_a off, a
+licence typed wider than the quote — run_b too, `.`, a directory the quote
+does not write, a one-letter rule, a rule-voided licence — is cut to the
+quote and what it would have covered is put back and broke `narrowed`
+(`test_a_licence_the_quote_does_not_write_is_probed`, five cases, red before
+the fix: mode 1); the exclusion the quote writes alone is kept with no probe
+(`test_the_exclusion_the_quote_writes_alone_is_kept`, mode 2); and
+`_ci_licence_grounded` is unit-tested over paths, `./` spellings, `.`, `/`,
+`*` and a `*` bullet, a bare prose word, a directory beside a file, a glob
+and its directory, a list spanning lines, and rules by whole token, a
+rule kept only as a name the hidden diagnostics' text holds too (a word of
+the quote the check never reports — `the`, `from`, `check`, `is` — dropped)
+(`test_licence_grounded_keeps_what_the_quote_writes`, 16 cases). A licence
+always names files (fourth review of #1494): on the review's reproduction —
+no scope and the rule `format` on a quote naming run_a, the round ignoring
+run_a and run_b — only run_a is licensed and run_b is put back, reported
+again and broke `narrowed`, and a quote word the check never reports (`the`)
+voids the licence so both are refused
+(`test_a_rule_only_licence_covers_only_the_files_its_quote_writes`, two
+cases, red before the fix: mode 1); a rule licence whose quote writes no
+path licenses no file (`test_a_rule_licence_whose_quote_names_no_file_licenses_none`);
+a literal path holding `[ab]` is not widened to run_a and run_b
+(`test_a_bracketed_literal_path_is_not_widened`); `_ci_licensed` with an
+empty scope reads the licence's quote, as written and under the cwd, by file
+and directory (`test_an_empty_scope_licenses_only_files_the_quote_writes`);
+and `_ci_path_in_scope` reads an entry as a glob only with `*` or `?`
+(`test_a_scope_entry_is_a_glob_only_with_star_or_question_mark`). Every
+put-back restores the start's tree entry
+(`test_commit_restoring_puts_each_path_back_whatever_was_done_to_it`:
+changed, added, deleted with its mode, mode changed, file and directory
+swapped, a start git cannot list → no commit), and a round that deletes a
+configuration the start had is broke `narrowed`
+(`test_a_round_that_deletes_a_config_the_start_had_is_put_back`, the
+review's reproduction). No verdict is never a pass: a failed worker, a
+commit reading that is not whole and a probe that cannot be made break
+nothing and are kept unread; a later measurement of the same round replaces
+its entry and a sibling's does not; and, executed through
+`_run_ci_parity_final`, an unread round whose commit ships is listed and
+named by `_unmeasured_on_shipping_tree` (V13), a rolled-back one is not
+(`test_an_unread_round_that_ships_keeps_the_run_from_done`). A start with
+no reading at all is unread
+(`test_a_start_reading_not_whole_with_no_keys_is_unread`); a gate whose
+start failed without naming a file and whose commit passes has vanished its
+failure: a named path's probe failing again is broke on `_CI_FAILURE_KEY`
+beside the diagnostics, nothing named breaks and leaves nothing unread
+(`test_a_gates_partial_start_is_decided_by_its_failure_too`), and a code fix
+the worker names nothing for is kept
+(`test_a_gate_failing_at_the_start_without_naming_a_file`, the shape that
+kept `tests/test_redrive_added_test_breach_early.py` and
+`tests/test_redrive_added_test_rule.py` converging: mode 2). Under a
+licence, that failure is read by measuring the start without the licensed
+files: an asked exclusion is kept with no probe
+(`test_an_asked_exclusion_of_a_check_naming_no_file_is_kept`, mode 2), P1
+on such a check is broke on the failure
+(`test_a_failure_naming_no_file_outside_the_licence_is_broke`), and a
+licence naming rules is void there — no rule name is read from leerie's own
+words, so no typed rule is one the check reports — and the failure is
+probed and broke `narrowed`, while a licence that does name a grounded rule
+still gives no verdict on it
+(`test_a_rule_licence_cannot_place_a_failure_naming_no_file`); a
+diagnostic ratchet's start that is not whole and that nothing settles is unread
+(`test_a_ratchets_partial_start_nothing_settles_is_unread`); a commit
+staging's repository no longer holds is not shipping
+(`test_a_commit_staging_no_longer_holds_is_not_shipping`).
+
 ## The lines a check's fixer is handed are the commit's own (#911)
 
 A round's commit turned a Biome lint gate red on a formatting error, and the
@@ -19658,6 +19776,7 @@ on a stale `CHECK_EXEMPTIONS` key.
 | `schema:surrogate_fixer` | `tests/test_worker_schema_validation_delivery.py::test_surrogate_fixer` |
 | `schema:ci_checks` | `tests/test_worker_schema_validation_delivery.py::test_ci_checks` |
 | `schema:ci_reading` | `tests/test_worker_schema_validation_delivery.py::test_ci_reading` |
+| `schema:check_narrowing` | `tests/test_worker_schema_validation_delivery.py::test_check_narrowing` |
 | `schema:pr_reviewer` | `tests/test_worker_schema_validation_delivery.py::test_pr_reviewer` |
 | `schema:intent_resolver` | `tests/test_worker_schema_validation_delivery.py::test_intent_resolver` |
 | `schema:restatement_judge` | `tests/test_worker_schema_validation_delivery.py::test_restatement_judge` |

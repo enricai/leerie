@@ -302,6 +302,9 @@ def test_judgment_workers_pinned_set(leerie):
         # Reads a red merge-check run for the tool's own "left out" line
         # (DESIGN §9), measured at medium (#1337).
         "ci_reading",
+        # Reads a round's diff for the changes that narrow a merge check
+        # (DESIGN §8, #1485): a judgment, at the reproducibility dial.
+        "check_narrowing",
         # The report-bounded scope judge (DESIGN §8), benched at medium (P2).
         "scope_judge",
         # Types a worker-flagged contract (DESIGN §8 *Typed evidence for

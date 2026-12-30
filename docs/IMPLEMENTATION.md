@@ -1657,6 +1657,7 @@ leerie/
 │   ├── surrogate_fixer.md         test-blind independent fix, the surrogate witness (same section)
 │   ├── ci_checks.md               enumerates the repository's own merge checks (DESIGN §9 "The repository's own merge checks run too")
 │   ├── ci_reading.md              whether one red merge-check run's output holds every diagnostic it found (DESIGN §9 "A check's diagnostics are compared only from a whole reading")
+│   ├── check_narrowing.md         which of a round's changed paths narrow a merge check (DESIGN §8 "A kept repair never narrows what a merge check examines")
 │   ├── scope_judge.md             types each own-start-failing defect case of a report-pointer task (DESIGN §8 "A task that points at a report is bounded by the report's own scenarios")
 │   ├── pr_reviewer.md             advisory whole-PR review before the final conformer (DESIGN §9 "An advisory whole-PR review feeds the final conformer")
 │   ├── intent_resolver.md         answers one yes/no intent question with verified quotes, settled or unsettled (DESIGN §11 "Intent conflicts are settled with evidence, else asked")
@@ -3650,6 +3651,7 @@ judgment/workhorse split once existed and why it no longer applies.
 | surrogate_fixer | sonnet | fixes the report in a ref-less clone of the own start without ever seeing a held-out set — the surrogate witness (same section) — acting, `medium` effort |
 | ci_checks | sonnet | enumerates the repository's own merge-gating checks from its CI files and blocking hooks as typed checks (DESIGN §9 *The repository's own merge checks run too*) — read-only judgment, `medium` effort |
 | ci_reading | sonnet | quotes the line where a red merge-check run says it left diagnostics out of its output, word for word, and proposes the form that prints every one (DESIGN §9 *A check's diagnostics are compared only from a whole reading*) — no tools, judgment, `medium` effort |
+| check_narrowing | sonnet | names which of a round's changed paths make a merge check examine fewer files or apply fewer or weaker rules, given the check, the diagnostics that left files the round did not change, the round's diff, the task, its referenced files and the required items, and types per path whether the task asks for that narrowing, with the task's words it relies on and the files and rules they ask for (DESIGN §8 *A kept repair never narrows what a merge check examines*) — no tools, judgment, `medium` effort |
 | scope_judge | sonnet | on a report-pointer task, types each own-start-failing defect case of a valid held-out set (`origin`, typed params, `span_quote`) and the report's stated ranges; code decides which cases count as work (DESIGN §8 *A task that points at a report is bounded by the report's own scenarios*) — read-only judgment, `medium` effort |
 | pr_reviewer | **opus** | the advisory whole-PR review before the final conformer (DESIGN §9 *An advisory whole-PR review feeds the final conformer*) — read-only judgment, `high` effort. **The one tier exception**: an explicit `MODEL_DEFAULT_PER_WORKER["pr_reviewer"] = "opus"` entry, documented there — bench N2f, 66 calls per arm: opus high 38 verified findings naming no required item, sonnet high 8, sonnet medium 7; 18 opus findings hand-checked, 13 real, 5 plausible, 0 false |
 | intent_resolver | **opus** | answers one intent question — plan vs items, a conformer's set-aside of a finding on a required item, an unsettled contradiction, a falsifier's contested reading — from the task, its files, the base tree and its history and the web, settled or unsettled with verified quotes (DESIGN §11 *Intent conflicts are settled with evidence, else asked*) — read-only, `high` effort. Explicit `MODEL_DEFAULT_PER_WORKER["intent_resolver"] = "opus"`: bench B2, 6 samples per question, the 303 question answered correctly 6/6 on opus high against 2/6 on sonnet medium |
@@ -3676,7 +3678,7 @@ and `plan_item_checker` as `opus` (the documented exceptions above). `dep_captur
 `adherence_judge`, `classification_judge`, `wiring_judge`, `provision_judge`,
 `artifact_registry`, `task_coverage_judge`, `integration_judge`,
 `no_work_judge`, `delivery_judge`, `delivery_enumerator`, `delivery_break_check`, `defect_scope_auditor`, `rebaser`,
-`acceptance_writer`, `set_auditor`, `surrogate_fixer`, `ci_checks`, `ci_reading`, `scope_judge`, `contract_extractor`, `falsifier`, `verifiability_classifier`, `delivery_ratchet`, `forbidden_command_extractor`, `observability_judge`, `probe_tradeoff_judge` and `probe_objection_judge` are **absent** from `MODEL_DEFAULT_PER_WORKER` — their `sonnet`
+`acceptance_writer`, `set_auditor`, `surrogate_fixer`, `ci_checks`, `ci_reading`, `check_narrowing`, `scope_judge`, `contract_extractor`, `falsifier`, `verifiability_classifier`, `delivery_ratchet`, `forbidden_command_extractor`, `observability_judge`, `probe_tradeoff_judge` and `probe_objection_judge` are **absent** from `MODEL_DEFAULT_PER_WORKER` — their `sonnet`
 defaults come from the global `MODEL_DEFAULT` fallback.
 
 Resolution order for each worker type `W` (highest priority first):
@@ -3697,7 +3699,7 @@ reconciler, plan_overlap_judge, satisfied_probe, provision, implementer,
 integrator, conformer, fit_judge, splitter, adherence_judge,
 classification_judge, wiring_judge, provision_judge, task_coverage_judge,
 integration_judge, no_work_judge, delivery_judge, delivery_enumerator, delivery_break_check, defect_scope_auditor,
-artifact_registry, rebaser, acceptance_writer, set_auditor, surrogate_fixer, ci_checks, ci_reading, scope_judge, pr_reviewer, contract_extractor, falsifier, verifiability_classifier, delivery_ratchet, forbidden_command_extractor, observability_judge, contradiction_judge, task_contradiction_judge, intent_resolver, plan_item_checker, restatement_judge, tool_discovery, blt_discovery, probe_tradeoff_judge, probe_objection_judge. Global override: `LEERIE_MODEL` / `--model` / `model`.
+artifact_registry, rebaser, acceptance_writer, set_auditor, surrogate_fixer, ci_checks, ci_reading, check_narrowing, scope_judge, pr_reviewer, contract_extractor, falsifier, verifiability_classifier, delivery_ratchet, forbidden_command_extractor, observability_judge, contradiction_judge, task_contradiction_judge, intent_resolver, plan_item_checker, restatement_judge, tool_discovery, blt_discovery, probe_tradeoff_judge, probe_objection_judge. Global override: `LEERIE_MODEL` / `--model` / `model`.
 
 `judge`, `heal`, `pr_writer`, and `dep_capture` are post-run / finalize-time
 workers invoked outside the main orchestrate loop, so they don't follow that
@@ -3767,7 +3769,7 @@ differs:
 
 | Worker       | Default | Notes (where it diverges from the model-table rationale) |
 |--------------|---------|-----|
-| classifier, planner, reconciler, plan_overlap_judge, provision, integrator, pr_writer, dep_capture, fit_judge, splitter, adherence_judge, classification_judge, wiring_judge, provision_judge, task_coverage_judge, integration_judge, no_work_judge, delivery_judge, delivery_enumerator, delivery_break_check, defect_scope_auditor, artifact_registry, rebaser, acceptance_writer, set_auditor, surrogate_fixer, ci_checks, ci_reading, scope_judge, contract_extractor, falsifier, verifiability_classifier, delivery_ratchet, forbidden_command_extractor, observability_judge, restatement_judge, probe_tradeoff_judge, probe_objection_judge | medium | judgment/finalize workers; `medium` is the reproducibility dial, not a cost one |
+| classifier, planner, reconciler, plan_overlap_judge, provision, integrator, pr_writer, dep_capture, fit_judge, splitter, adherence_judge, classification_judge, wiring_judge, provision_judge, task_coverage_judge, integration_judge, no_work_judge, delivery_judge, delivery_enumerator, delivery_break_check, defect_scope_auditor, artifact_registry, rebaser, acceptance_writer, set_auditor, surrogate_fixer, ci_checks, ci_reading, check_narrowing, scope_judge, contract_extractor, falsifier, verifiability_classifier, delivery_ratchet, forbidden_command_extractor, observability_judge, restatement_judge, probe_tradeoff_judge, probe_objection_judge | medium | judgment/finalize workers; `medium` is the reproducibility dial, not a cost one |
 | pr_reviewer | high | the advisory whole-PR review, as benched (bench N2f arm R1, opus high) |
 | contradiction_judge | high | as benched (lane B3, opus high) |
 | task_contradiction_judge | high | as benched (2026-11-29, opus high) |
@@ -3783,8 +3785,8 @@ before reintroducing a blanket tier split if a gate regresses under `medium`.
 
 `EFFORT_DEFAULT` is `None` (meaning "don't pass `--effort`");
 `EFFORT_DEFAULT_PER_WORKER` overrides it per the table above — `"medium"`
-for the thirty-eight judgment/finalize/writer workers (including `acceptance_writer`,
-`set_auditor`, `surrogate_fixer`, `ci_checks`, `ci_reading`, `scope_judge`,
+for the forty-one judgment/finalize/writer workers (including `acceptance_writer`,
+`set_auditor`, `surrogate_fixer`, `ci_checks`, `ci_reading`, `check_narrowing`, `scope_judge`,
 `contract_extractor`, `falsifier`, `verifiability_classifier`,
 `delivery_ratchet`, `forbidden_command_extractor`, `observability_judge`, `restatement_judge`, `probe_tradeoff_judge` and `probe_objection_judge`), `"high"` for `pr_reviewer`, `contradiction_judge`, `task_contradiction_judge`, `intent_resolver` and `plan_item_checker`,
 `"low"` for `implementer` and `conformer` (a distinct, cost-motivated pin
@@ -4273,7 +4275,7 @@ another program's variable that leerie does not pass on
 | `LEERIE_SOURCE_OF_TRUTH` | `source_of_truth` | Sticky source-of-truth preference (`codebase` / `research` / `both`). Overridden by `--source-of-truth`. Unset → default `both`. |
 | `LEERIE_RUNTIME` | — (operator only) | Execution backend for per-subtask worker containers (`local` / `fly` / `ec2`). Overridden by `--runtime`. Unset → default `local`. |
 | `LEERIE_MODEL` | `model` | Model alias applied to every worker. Overridden by `--model` and per-worker overrides. Unset → every worker defaults to `sonnet`, except `pr_reviewer`, `contradiction_judge`, `task_contradiction_judge`, `intent_resolver` and `plan_item_checker` → `opus`. |
-| `LEERIE_MODEL_<WORKER>` | `model_<worker>` | Per-worker override (e.g. `LEERIE_MODEL_IMPLEMENTER=opus`). Overridden by `--model-<worker>`. `<worker>` ∈ every `WORKER_TYPES` entry: `classifier`, `planner`, `reconciler`, `plan_overlap_judge`, `satisfied_probe`, `provision`, `implementer`, `integrator`, `conformer`, `fit_judge`, `splitter`, `adherence_judge`, `classification_judge`, `wiring_judge`, `provision_judge`, `task_coverage_judge`, `artifact_registry`, `integration_judge`, `no_work_judge`, `delivery_judge`, `delivery_enumerator`, `delivery_break_check`, `defect_scope_auditor`, `rebaser`, `acceptance_writer`, `set_auditor`, `surrogate_fixer`, `ci_checks`, `ci_reading`, `scope_judge`, `pr_reviewer`, `contract_extractor`, `falsifier`, `verifiability_classifier`, `delivery_ratchet`, `forbidden_command_extractor`, `observability_judge`, `contradiction_judge`, `task_contradiction_judge`, `intent_resolver`, `plan_item_checker`, `restatement_judge`, `probe_tradeoff_judge`, `probe_objection_judge`. Unset → every worker → `sonnet`, except `pr_reviewer`, `contradiction_judge`, `task_contradiction_judge`, `intent_resolver` and `plan_item_checker` → `opus`. |
+| `LEERIE_MODEL_<WORKER>` | `model_<worker>` | Per-worker override (e.g. `LEERIE_MODEL_IMPLEMENTER=opus`). Overridden by `--model-<worker>`. `<worker>` ∈ every `WORKER_TYPES` entry: `classifier`, `planner`, `reconciler`, `plan_overlap_judge`, `satisfied_probe`, `provision`, `implementer`, `integrator`, `conformer`, `fit_judge`, `splitter`, `adherence_judge`, `classification_judge`, `wiring_judge`, `provision_judge`, `task_coverage_judge`, `artifact_registry`, `integration_judge`, `no_work_judge`, `delivery_judge`, `delivery_enumerator`, `delivery_break_check`, `defect_scope_auditor`, `rebaser`, `acceptance_writer`, `set_auditor`, `surrogate_fixer`, `ci_checks`, `ci_reading`, `check_narrowing`, `scope_judge`, `pr_reviewer`, `contract_extractor`, `falsifier`, `verifiability_classifier`, `delivery_ratchet`, `forbidden_command_extractor`, `observability_judge`, `contradiction_judge`, `task_contradiction_judge`, `intent_resolver`, `plan_item_checker`, `restatement_judge`, `probe_tradeoff_judge`, `probe_objection_judge`. Unset → every worker → `sonnet`, except `pr_reviewer`, `contradiction_judge`, `task_contradiction_judge`, `intent_resolver` and `plan_item_checker` → `opus`. |
 | `LEERIE_EFFORT` | `effort` | Reasoning-depth dial forwarded to `claude -p --effort` (`low` / `medium` / `high` / `xhigh` / `max`). Applies to every worker; overridden by `--effort` and per-worker overrides. Unset → judgment workers `medium`, implementer/conformer `low`, `pr_reviewer` `high`, everything else inherits Claude default. |
 | `LEERIE_EFFORT_<WORKER>` | `effort_<worker>` | Per-worker override (e.g. `LEERIE_EFFORT_PLANNER=max`). Overridden by `--effort-<worker>`. Same worker set as `LEERIE_MODEL_<WORKER>`. Unset → judgment workers `medium`; `pr_reviewer` `high`; implementer/conformer `low`; `satisfied_probe` unset. |
 | `LEERIE_CONFIDENCE_ROUNDS` | `confidence_rounds` | Evidence-gate rounds per worker (positive integer). Overridden by `--confidence-rounds`. Unset → default `8`. |
@@ -4516,6 +4518,7 @@ which are specified in their own sections.)
 | `surrogate_fixer` | `prompts/surrogate_fixer.md` | sonnet | 0 or 1 per acceptance gate (only when a set still fails after the repair rounds and neither M1/M2 nor the set audit fired) | `{summary, files_changed[]}` — acting (`ACT_TOOLS`, 150 turns, autonomous) in a ref-less clone of the own start; never sees a set (its grant names none, `_worker_grants`) |
 | `ci_checks` | `prompts/ci_checks.md` | sonnet | 0 or 1 per run (phase 4, `_discover_ci_checks`, before the base-health baseline; only when a file matching `CI_CONFIG_GLOBS` exists on the base, and not under `skip_base_baseline`), plus at most `judgment_check_rounds` − 1 re-asks of the same session shape while a toolchain entry is refused (`_ci_toolchain_settle`), plus at most 1 per selected check whose strict form could not launch at the baseline and at most 2 per selected check whose strict reading is red and locates no diagnostic (`_ci_respell_strict`, sid `ci-checks-strict-<id>[-<n>]`, in its own `_judge_checkout(st, staging, "ci-checks-strict", rev=base_sha)`) | `{checks[{id, kind, command, argv, shell[], cwd, env[{name, value}], other_job_inputs[{job, what}], prerequisites[{command, argv, shell[], cwd, root: none \| part \| all, rootless_argv[], leaves[tree \| tool_store \| database], uses_database}], trigger[], path_filters[], requires[], strict_argv[], strict_command, source{file, job, step}, coverage{summary_path, config_file, thresholds[{glob, metric, min}]}, notes, toolchain[{tool, version, source: setup_step \| version_file \| runner_image \| none, file, quote, url, label_url, label_quote}]}], excluded[{file, job, reason}]}` — read-only (`INSPECT_TOOLS`, 40 turns) in its own detached checkout of the staging base (`_judge_checkout(st, staging, "ci-checks")`, no install), never staging itself; code checks provenance and selects (see *CI parity* below) |
 | `ci_reading` | `prompts/ci_reading.md` | sonnet (effort medium) | at the CI-parity baseline, 1 per selected check whose strict run is red, launched and clean (`_ci_read`, sid `ci-reading-<id>`), plus 1 for its red plain run when the strict reading quoted nothing (`ci-reading-<id>-plain`), plus at most 1 send-back of a refused proposal (`ci-reading-<id>-2`) | `{omitted_line, strict_argv[]}` — no tools (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd(st)`, 4 turns), from `_ci_whole_strict`; code keeps `omitted_line` only when it is one line of the output and no located diagnostic (`_ci_omitted_pattern_from`), and runs `strict_argv` before keeping it (see *CI parity* below) |
+| `check_narrowing` | `prompts/check_narrowing.md` | sonnet (effort medium) | per round's merge-check measurement (`_ci_round_regressions` with `narrowing`), 1 per gating check or diagnostic ratchet whose whole commit reading lost a diagnostic key, in a file the round did not change, that its start reading held, or a gate whose start failed with a reading placing the failure in no file and whose commit passes (`_CI_FAILURE_KEY`) (`_ci_narrowing_paths`, sid `check-narrowing-<label>-<id>`); none when nothing vanished | `{narrowing: [{path, how, task_requires, task_quote, task_scope, task_rules}]}` — no tools (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd(st)`, 4 turns), from `_ci_narrowed`; code keeps a path only when the round changed it, licenses the files and rules its `task_scope` and `task_rules` name, each only as the quote writes it and a rule only as a vanished diagnostic's text holds it too, an empty scope only the files the quote writes (`_ci_licence_grounded`, `_ci_licensed`), when `task_requires` is true and `task_quote` is found verbatim in the task text shown (`_audit_quote_in`), and counts a narrowing only when the probe commit with every named path put back reports again a vanished key no licence covers (see *A kept round's merge checks* below) |
 | `integrator` | `prompts/integrator.md` | sonnet | on conflict during wave integration | resolved merge commit on `leerie/runs/<run-id>` |
 | `fit_judge` | `prompts/fit_judge.md` | sonnet | 0 or more per subtask (P1 recursive decomposition — one per `_recursive_decompose()` call) | P1 Task-Context Fit score (0–1) with rationale and diffuse analysis. DESIGN §5½ (P1) |
 | `splitter` | `prompts/splitter.md` | sonnet | 0 or more per subtask (P1 recursive decomposition — coupled-minority path only; migration sweeps use deterministic `_partition_files()`) | child subtask list with ids, titles, and success criteria. DESIGN §5½ (P1) |
@@ -4579,7 +4582,7 @@ Each worker is one `claude -p` headless process. Flags used:
 | `-p` | non-interactive single-shot |
 | `--output-format stream-json --verbose` | streams one JSON event per stdout line as the worker runs; the worker's `result` event is the envelope (same shape as `--output-format json`'s single output — `cost`, `usage`, `terminal_reason`, `structured_output`). `_invoke` writes raw events to `<run-dir>/logs/transcripts/<sid>.log` and emits per-event inline summaries gated by `state.json["verbosity"]`. The envelope is the first `result` event whose `origin.kind` is not `task-notification` (those, which the CLI emits when a session's background command finishes after its result, are skipped); on reading it `_read_stream` calls `_terminate_proc_tree(proc)` and stops reading, so a worker's process never outlives its result (DESIGN §6 *A worker ends at its result*) — a hard timeout can then no longer discard a delivered envelope |
 | `--json-schema <inline>` | the payload schema; serialized inline as a JSON string — a file path is silently ignored (verified against Claude Code 2.1.143) |
-| `--append-system-prompt` / `--append-system-prompt-file <path>` | the file form (gated on `_append_system_prompt_file_supported()`) stages the text with `_write_system_prompt_file(st.run_dir, text)` under `<run_dir>/sysprompt/` — never /tmp, which a host cleanup can clear under a live call (DESIGN §7) — and deletes it when the call ends. Every worker's grant reads `<run_dir>/sysprompt/` (its CLI reads its own file there); no deny rule hides it — it holds shipped prompts, which every worker reads under leerie's own code anyway (DESIGN §7 *The system prompt is staged in the run directory*). Injects the worker's role prompt — read from `prompts/*.md` for every `WORKER_TYPES` worker (classifier/planner/reconciler/plan_overlap_judge/satisfied_probe/provision/implementer/integrator/conformer/fit_judge/splitter/adherence_judge/classification_judge/wiring_judge/provision_judge/task_coverage_judge/artifact_registry/integration_judge/no_work_judge/delivery_judge/defect_scope_auditor/rebaser/acceptance_writer/set_auditor/surrogate_fixer/ci_checks/ci_reading/scope_judge/pr_reviewer/contract_extractor/falsifier/verifiability_classifier/delivery_ratchet/forbidden_command_extractor/observability_judge/contradiction_judge/task_contradiction_judge/intent_resolver/plan_item_checker), plus the post-run / finalize workers pr_writer, judge, dep_capture, and patch_generator |
+| `--append-system-prompt` / `--append-system-prompt-file <path>` | the file form (gated on `_append_system_prompt_file_supported()`) stages the text with `_write_system_prompt_file(st.run_dir, text)` under `<run_dir>/sysprompt/` — never /tmp, which a host cleanup can clear under a live call (DESIGN §7) — and deletes it when the call ends. Every worker's grant reads `<run_dir>/sysprompt/` (its CLI reads its own file there); no deny rule hides it — it holds shipped prompts, which every worker reads under leerie's own code anyway (DESIGN §7 *The system prompt is staged in the run directory*). Injects the worker's role prompt — read from `prompts/*.md` for every `WORKER_TYPES` worker (classifier/planner/reconciler/plan_overlap_judge/satisfied_probe/provision/implementer/integrator/conformer/fit_judge/splitter/adherence_judge/classification_judge/wiring_judge/provision_judge/task_coverage_judge/artifact_registry/integration_judge/no_work_judge/delivery_judge/defect_scope_auditor/rebaser/acceptance_writer/set_auditor/surrogate_fixer/ci_checks/ci_reading/check_narrowing/scope_judge/pr_reviewer/contract_extractor/falsifier/verifiability_classifier/delivery_ratchet/forbidden_command_extractor/observability_judge/contradiction_judge/task_contradiction_judge/intent_resolver/plan_item_checker), plus the post-run / finalize workers pr_writer, judge, dep_capture, and patch_generator |
 | `--allowedTools` | tool allowlist (soft — permission-tier pre-approval only); four profiles. The judgment profiles' read set is `_JUDGE_READ_BASE` (`WebSearch,WebFetch`). They have no blanket `Read`/`Grep`/`Glob` grant (the contradiction judge's and the intent resolver's own lists name them): the CLI allows `Read` inside the working directories and refuses it outside, so the run directory stays unreadable to a judgment worker granted no `Read` (those two are held off it by their Landlock grant instead, I5); `Grep` and `Glob` it leaves out of the worker's context altogether, so a prompt sent on a list that does not name them names neither (DESIGN §7 *The system prompt is staged in the run directory*, *A prompt names only the tools its worker can call*; `tests/test_prompts_name_only_granted_tools.py`). The acting profile's read set is `_READ_BASE` (`Read,Grep,Glob,WebSearch,WebFetch`). **inspect** (`INSPECT_TOOLS`: judgment read set + allowlisted `Bash(ls:*)` / `Bash(find:*)` / `Bash(cat:*)` / … and the read-only git verbs `log`, `show`, `diff`, `status`, `branch`, `ls-files` and `grep`, for cross-cwd read-only inspection, **no Write/Edit**) for classifier, planner, reconciler, plan_overlap_judge, and provision; **acting** (`ACT_TOOLS`: read set + Bash/Write/Edit/NotebookEdit/TaskStop — `TaskStop` so a worker stops its own `run_in_background` command instead of a pattern kill (DESIGN §9 *A worker never kills a process by name*); the notebook writer sits here rather than on the deny list, which is global and would strip it from every acting worker in every user repo) for implementer, integrator, conformer, **acceptance_writer** (DESIGN §8 *Held-out acceptance tests*; its `cwd` is a disposable ref-less clone (`_acceptance_writer_checkout`) at the validity base, `git worktree add --detach` only when the clone fails, created and removed per set), and **rebaser** (DESIGN §6 *Finalization* "Rebase-onto-base before push" — a scoped, fully-agentic §12 exception; unlike the other three, its `cwd` is a disposable `git worktree add` copy created and destroyed per finalize call, not a persistent per-subtask/staging worktree); **tree-reader** (`TREE_READER_TOOLS`: judgment read set + read-only Bash verbs (`ls`, `cat`, `head`, `wc`, `grep`, `rg`, `file`, `stat`, `pwd`, `echo`, `sed -n`, `awk`, `sort`, `cut`) + HEAD-scoped git only — `Bash(git show HEAD:**)`/`Bash(git diff:*)`/`Bash(git status:*)`/`Bash(git grep:*)`/`Bash(git ls-files:*)`, deliberately **no** history-spanning git; `git show HEAD:**` is a wildcard rule, `git show HEAD:` then anything, because the CLI reads a body ending `:*` as a prefix followed by a space, which never matches `git show HEAD:<path>` (DESIGN §8 *A reader's grant names the form its prompt prescribes, as the CLI reads it*); always with the tree reader's hook, below) — the one list of every base-tree reader: satisfied_probe (both call sites), delivery_enumerator, delivery_judge, delivery_ratchet, no_work_judge, forbidden_command_extractor, set_auditor, observability_judge and verifiability_classifier (DESIGN §8 *Already-satisfied subtask elimination*, *A base-tree reader has the verbs a reader reaches for*: no base-tree reader is given a narrower list, so a gate confirming a claim reads with at least the claimant's search verbs). The acting bucket keeps Bash unrestricted because its workers run with `--dangerously-skip-permissions`; the inspect and tree-reader profiles use `Bash(<verb>:*)` prefix patterns (and the tree-reader profile the one wildcard rule `Bash(git show HEAD:**)`) to pre-approve specific read-only verbs at the CLI level — no Write/Edit so the prompt's "you do not modify code" rule is enforced mechanically per DESIGN §12. **Note:** `--allowedTools` is bypassed entirely by `--dangerously-skip-permissions` (it is a permission pre-approval, not a visibility restriction). Without that flag, the CLI also leaves `Grep` and `Glob` out of the context of a worker whose list does not name them. The hard-deny layer below compensates. A fourth, **smoke** (`SMOKE_TOOLS` = `Read`), is used by `preflight`'s smoke test; it calls no tool, and `Read` is simply the narrowest profile that keeps the argv shape identical to every other invocation. |
 | Per-worker configuration and temporary directories | DESIGN §6 *Each worker's own configuration and temporary directories*. Every confined CLI spawn — `claude_p` (every worker call with a run directory), `preflight`'s smoke test (`sid="smoke"`, in its `finally`) and the Fly integrator (`scripts/worker-guard.py`) — takes its environment's own directories from the one builder `_confined_cli_env(run_dir, sid, resume_session=None, private_tmp=True) -> dict[str, str]`: `_worker_dirs(run_dir, sid, resume_session, private_tmp=True) -> (config, tmp)`, then every `_WORKER_ENV_DIRS` variable named — `CLAUDE_CONFIG_DIR=<config>`, `TMPDIR`/`TMP`/`TEMP`/`CLAUDE_CODE_TMPDIR=<tmp>` — merged into the spawn's `env_extra` before `_worker_grants` derives the grant from it (DESIGN §6 *Every confined CLI is given its own directories, by one builder*); `_worker_dirs` has no other caller. `claude_p` and the smoke test remove `tmp` (`_rmtree_owned`) when the call returns; `claude_p`'s `finally` covers everything from the making of the directories on, so a call that fails before its worker starts leaves none, and the session it was to resume is still free. `_append_system_prompt_file_supported`'s probe is unconfined and starts no session. Pinned by `tests/test_confined_cli_env.py`: every function that calls `_worker_grants` or `_contained_claude_argv` (and `worker-guard.py`) calls `_confined_cli_env`, and the environment a confined spawn's CLI receives — the smoke test's after `_use_run_tmp`, and `claude_p`'s — names no path in the state root outside its grant and every `_WORKER_ENV_DIRS` value inside `grants.rw`. Every directory `_worker_dirs` makes is 0700 (`_mkdir_private`). `_worker_dirs`: `<wid>` is `_resumed_wid(run_dir, resume_session)` — the `workers/<wid>` whose `config/projects/*/<session>.jsonl` exists — else `_call_name(sid)`, a directory no other call has, whatever its `sid` (DESIGN §6 *A path a call makes is the call's own*; #1296); `config` is made, for a worker that resumes none, from `_claude_config_template(run_dir)` (built in `_scratch_beside(config)` and renamed): a writable copy (mode `| 0o600`) of each top-level file, a symlink to each top-level directory, a symlink copied as a symlink, the marker left out; `tmp` is made with an exclusive `os.mkdir` (0700) and never cleared first — one already there is a running call's, and the resume raises `WorkerError`: `_worker_tmp(<run_dir>/workers/<wid>) -> Path` — `PRIVATE_TMP_ROOT / sha256(realpath(<wid dir>))[:16]`, under a 0700 `/tmp/l` (`_own_private_dir`), registered in `_PRIVATE_TMPS` (removed at this process's exit; `worker-guard.py` pops its own, which the collection removes) — or, with `private_tmp=False`, `<wid dir>/tmp/`; `claude_p` passes `private_tmp=not caps.get(HOST_SEAM_CAP)` (DESIGN §6 *A worker's temp directory is short and private too*). `worker-guard.py` also prints `guard_tmp=<TMPDIR>`; `scripts/remote/collect-subtrees.sh` removes it with `leerie_rm_owned` after each integrator returns and, for every one it recorded (`guard_tmps`), in `_drop_integrator_copies`. `_claude_config_template(run_dir) -> Path`: `<run_dir>/claude-config/`, made once per run (the marker `.leerie-template` says it is complete) from `$CLAUDE_CONFIG_DIR`, else `~/.claude`, with only the top-level names in the allowlist `_CLAUDE_CONFIG_READS` (what the CLI reads: settings, credentials, `agents`, `skills`, `commands`, `hooks`, `output-styles`, `plugins` manifests, seeded state files; every session store such as `projects`, `jobs`, `sessions` is absent by rule, not named; replaces the former name blacklist `_CLAUDE_CONFIG_SKIP`), plus `~/.claude.json` as `.claude.json` when the source has none; symlinks are copied as links; every file in it is made without write bits (`drop=0o222`), its directories with the source's mode and the owner's bits; it is built in `_scratch_beside(<run_dir>/claude-config)` and published with `_publish_dir`, so threads building it at once each build their own and the first rename wins (DESIGN §6 *A path a call makes is the call's own*; #1186). A state with no `run_dir` (a test double) gets no per-worker directories. `_remove_worker_dirs(run_dir) -> bool` removes `_worker_tmp(d)` for every directory `d` in `<run_dir>/workers/` first, then `<run_dir>/workers/`, `<run_dir>/claude-config/` and every `<run_dir>/.claude-config.tmp-*` (a stopped builder's scratch; copies of the credentials) with `_rmtree_owned`, logs each survivor by name, and returns whether both are gone. The process's exit owns their removal (DESIGN §6 *No copy of the credentials outlives its run's process*): `_own_run_dir_until_exit(run_dir, state=None)` registers `realpath(run_dir)` in `_OWNED_RUN_DIRS` with a weak reference to `state` and its pid (a later registration with a `State` replaces one without), and on the first registration registers `_release_owned_run_dirs` with `atexit`; only `State.__init__` calls it, once its lock is held and right after it calls `_release_run_dir(run_dir)`, which removes what an earlier owner left for its own use — one that ended without its exit handler (a SIGKILL, an OOM kill, a container torn down) — so a template it left is never reused as this process's (#634). `_release_owned_run_dirs()`, at exit, for each registered run directory whose pid is this process's, calls `_release_run_dir` under the run's lock — its `State`'s while that still holds it, else one taken with `LOCK_EX|LOCK_NB` (a directory another process holds is left) — never raising. The collection payload (`scripts/remote/collect-subtrees.sh`), whose integrators' configurations `worker-guard.py` makes and leaves, removes `workers/integrator-*` and `claude-config/` with `leerie_rm_owned` in an `EXIT` trap (`_drop_integrator_copies`). `_release_run_dir(run_dir) -> bool`: `_remove_worker_dirs`, then `_rmtree_owned` of each `_run_scratch_names()` entry — `measure/` (`MEASURE_DIRNAME`), `worktrees.<alias>/.stores/` (every store a tree installs from: `stores/`, `tree-stores/`, the workers' `cache/` and `cache-held-out/`), `worktrees.<alias>/.selfcheck/` (a self-check's copies, `SELFCHECK_COPIES_NAME`), `clone-gits.<alias>/` (`CLONE_GITS_NAME`), `reader-repos/` (`READER_REPOS_DIRNAME`, base-tree readers' repositories) — logging each survivor; True when all are gone. For each alias whose `worktrees.<alias>/` holds kept trees (`_kept_tree_names`, a tree with a persisted install record), it leaves `worktrees.<alias>/.stores/` and, in `clone-gits.<alias>/`, each kept tree's entry, removing the others: what a resume moves the tree with (DESIGN §8 *A kept tree's install survives a resume*; #810); a spared entry is not a survivor. Two sites call `_release_owned_run_dirs()` before the handler would: `_records_the_run_death`, right before it records the run's end (DESIGN §6 *A launch's host-side work starts when its run has ended*), and `_sleep_then_reexec`, right before its `os.execv` (an exec runs no `atexit` handler). `_reap_idle_worktrees` calls `_remove_worker_dirs` for each run it reaps — a run with only these left, no worktrees, included. A resume makes the template again at its first worker. The workers' caches are one set per run, `<run_dir>/worktrees.<alias>/.stores/cache/` (`_worker_cache_env`), not made here. |
 | A path a call makes is the call's own | DESIGN §6 *A path a call makes is the call's own*. `_CALL_IDS = itertools.count(1)`: one number per call of this process, the one source of every per-call name — `_judge_checkout`'s and the workspace checkout's `<name>-<n>`, a worker's directories `workers/<sid>-<pid>-<n>/` (`_worker_dirs`; #1296), `_hold_worker_link_views`' `worker:<n>` key (it replaces `_JUDGE_CHECKOUT_SEQ` and `_WORKER_LINK_HOLD_IDS`). `_call_name(stem) -> str`: `<stem>-<pid>-<n>`, the only place a name interpolates `os.getpid()`. `_scratch_beside(dest)`: a context manager yielding `dest.with_name(_call_name(f".{dest.name}.tmp"))`, the scratch every build-aside-and-rename uses — `_claude_config_template`, `_worker_dirs`' config, `_ensure_run_repo`, `_make_reader_repo`, `_take_run_settings`, `_take_host_settings` (its three files), `_record_run_id_for_launcher`, `_record_capture`, `apply_captured_deps` — and removes it (`_rmtree_owned`) when the build inside it raises (DESIGN §6 *A build that fails removes its scratch*; #1212: it replaces the per-site cleanups `_ensure_run_repo`, `_record_run_id_for_launcher` and `_make_reader_repo` had); `_reap_idle_worktrees`' trash is `_call_name(".worktrees.reap")`, `_set_aside`'s `_call_name(".gone")`. What calls share rather than own, a tree's measurement id, is decided once under `_MEASURE_DIR_LOCK` (`_measure_dir_at`; DESIGN §6 *What calls share is made once*; #1276). `_publish_dir(scratch, dest) -> None`: `os.rename(scratch, dest)`; when `dest` is already there (`EEXIST`/`ENOTEMPTY`: another call published it first) removes `scratch` (`_rmtree_owned`) instead, never `dest` — used by `_claude_config_template` and `_system_path_links`, the directories more than one call may build at once. Pinned by `tests/test_call_owned_paths.py`: eight threads building one run's template at once, and eight workers starting together with no template yet, of distinct ids or of one, all get the complete published copy, each in directories of its own, and raise nothing; a resume of a session whose call still runs is refused and leaves that call's temporary directory as it was; `_publish_dir` keeps what another call published (#1186: `File exists` on `.claude-config.tmp-1`), a stopped builder's `.claude-config.tmp-*` goes with `_remove_worker_dirs`, and no f-string in `orchestrator/leerie.py` outside `_call_name` interpolates `os.getpid()`; and, for what calls share, eight threads measuring one new tree at once get one directory no sweep takes, an id that cannot be written is the same for every call, and what one call sets aside no other call's removal takes. |
@@ -9502,9 +9505,10 @@ against the task before anything restores it*; rows below).
 | `_comment_gap_units(pre, post)` | DESIGN §8 *And the round's comments go back, unless a merge check needs them*. `[]` when the two gaps' bytes are equal; else, in opcode order, `("pre", k)` for each round-start comment in a non-`equal` opcode and `("post", k)` for each round comment in one; `[("ws", 0)]` when every opcode is `equal` (whitespace alone changed). |
 | `_comment_gap_merge(pre, post, back)` | One gap's bytes with the `back` units put back over the round's form. `back` empty: `post`'s bytes; `("ws", 0)` in `back`: `pre`'s. Else, per `_comment_gap_ops` opcode: an `equal` comment is emitted, each `("pre", k)` in `back` is emitted, then each `("post", k)` not in `back`. Each emitted comment carries the bytes after it from its own side; a matched comment is the `pre` one with `pre`'s following bytes unless the next emitted comment is a `post` one, then `post`'s. The gap's head is the side of the first emitted comment; with none emitted it is `pre`'s head + the bytes after `pre`'s last comment (`b""` when `pre` has none). Every unit in `back`: `pre`'s bytes exactly. |
 | `_comment_gap_join(toks, gaps)` | `gaps[0] + toks[0] + gaps[1] + … + toks[-1] + gaps[-1]`. |
-| `_commit_blobs(st, staging, parent, files, message, *, mode_from=None)` | A commit over `parent` whose tree is `parent`'s with each path of `files` replaced by its bytes, or added when `parent` lacks it (`hash-object -w --no-filters --stdin`, mode from `--literal-pathspecs ls-tree` of `parent`, else of `mode_from`), made through the throwaway index `<run_dir>/.comment-restore-index` (`read-tree parent`, `update-index -z --index-info`, `write-tree`, `-c commit.gpgSign=false commit-tree -p parent`, identity `_SYNTHETIC_GIT_ENV`), all in staging's repository (`_tree_git_args`), then `_bring_commit`; the index is removed afterwards (`_unlink_beneath(run_dir)`). `parent` when `files` is empty; None when a step fails. |
+| `_commit_index(st, staging, parent, info, message)` | A commit over `parent` whose tree is `parent`'s with the `update-index -z --index-info` lines `info(run)` returns applied (`run` runs git in staging's repository; None from it → None), made through a throwaway index of its own, `<run_dir>/.commit-index-<uuid4 hex>` (two rounds may make one at once) (`read-tree parent`, `update-index -z --index-info`, `write-tree`, `-c commit.gpgSign=false commit-tree -p parent`, identity `_SYNTHETIC_GIT_ENV`), all in staging's repository (`_tree_git_args`), then `_bring_commit`; the index is removed afterwards (`_unlink_beneath(run_dir)`). None when a step fails. |
+| `_commit_blobs(st, staging, parent, files, message, *, mode_from=None)` | `_commit_index` with each path of `files` replaced by its bytes, or added when `parent` lacks it (`hash-object -w --no-filters --stdin`, mode from `--literal-pathspecs ls-tree` of `parent`, else of `mode_from`; no mode → None). `parent` when `files` is empty. |
 | `_comment_unit_alone(sp, unit)` | DESIGN §8 *And the round's comments go back, unless a merge check needs them*, "A comment a check needs keeps the round's form only when it is alone with its stretch". `sp` a file's `_comment_gap_split` (or None), `unit` a `_comment_only_restore` unit `(f, i, side, k)` or `(f, None)`. True only for `(f, i, "post", k)` when gap `i` of the round-start side holds no comment, or `(f, i, "pre", k)` when gap `i` of the round-start side holds exactly that one comment and the round's holds none; False for `("ws", 0)`, a whole-file unit, or `sp` None. |
-| `_comment_only_restore(st, caps, staging, pre_sha, post_sha, verdicts, *, label, log_path)` | DESIGN §8 *And the round's comments go back, unless a merge check needs them*. `(head, verdicts, record)` over the files with `verdicts[f] is True`. Units: one per comment, never per gap — `(f, i, *u)` for each `u` of `_comment_gap_units` of each gap index `i` of `_comment_gap_split`, in order, or `(f, None)`, the whole file, when it does not split. A candidate is `_commit_blobs(post_sha, …)` with each such file rebuilt by `_comment_gap_join` over `_comment_gap_merge` of each gap with its chosen units (a whole-file unit: the `pre_sha` blob). `broke(start, X)` is the ids of `_ci_round_regressions(start, X, label=<label>-restore<k>)["broke"]` (empty when it returns `{}`). Every unit is chosen when `broke(post_sha, all)` is empty; else, with one unit, that unit needs those checks; else each unit in order is chosen when `broke(post_sha, chosen + unit)` is empty and needs its checks otherwise. A needing unit not `_comment_unit_alone` makes its file `False` (`record["breach"]` its checks) with nothing more measured for it. Of the rest, a needing unit whose checks meet `broke(pre_sha, chosen + unit)` makes its file `False` (`record["breach"]`). So does one whose checks are not all in `_ci_round_regressions(B, B + unit)["broke"]` (label `<label>-base<k>`), where `B` is `_commit_blobs(_diff_base(st), {file: its form with the chosen units}, mode_from=post_sha)` and `B + unit` the same with the unit put back too: the base's code with only that file swapped in (DESIGN §8 *And the round's comments go back, unless a merge check needs them*, "A check red at the round's start is no evidence either way"); with no `_diff_base`, or a base commit not made, every needing unit makes its file `False`. `head` is the chosen candidate (`post_sha` when none), and staging is moved there with `_restore_tree(where="re-drive comment restore")`. A needing file not a breach is measured again with `_comment_only_verdicts(pre_sha, head, label=<label>-kept, only=…)`; restored files leave the verdicts. A commit not made or `_restore_tree` False: `(post_sha, verdicts with each such file None, {sha, error})`. `record`: `{sha, base, restored, kept: [{file, units, checks}], breach}` (`base` the `_diff_base` measured on, `""` when none); `{}` and `verdicts` unchanged with no `True` file. |
+| `_comment_only_restore(st, caps, staging, pre_sha, post_sha, verdicts, *, label, log_path)` | DESIGN §8 *And the round's comments go back, unless a merge check needs them*. `(head, verdicts, record)` over the files with `verdicts[f] is True`. Units: one per comment, never per gap — `(f, i, *u)` for each `u` of `_comment_gap_units` of each gap index `i` of `_comment_gap_split`, in order, or `(f, None)`, the whole file, when it does not split. A candidate is `_commit_blobs(post_sha, …)` with each such file rebuilt by `_comment_gap_join` over `_comment_gap_merge` of each gap with its chosen units (a whole-file unit: the `pre_sha` blob). `broke(start, X)` is the ids of `_ci_round_regressions(start, X, label=<label>-restore<k>, narrowing=False)["broke"]` (empty when it returns `{}`). Every unit is chosen when `broke(post_sha, all)` is empty; else, with one unit, that unit needs those checks; else each unit in order is chosen when `broke(post_sha, chosen + unit)` is empty and needs its checks otherwise. A needing unit not `_comment_unit_alone` makes its file `False` (`record["breach"]` its checks) with nothing more measured for it. Of the rest, a needing unit whose checks meet `broke(pre_sha, chosen + unit)` makes its file `False` (`record["breach"]`). So does one whose checks are not all in `_ci_round_regressions(B, B + unit, narrowing=False)["broke"]` (label `<label>-base<k>`), where `B` is `_commit_blobs(_diff_base(st), {file: its form with the chosen units}, mode_from=post_sha)` and `B + unit` the same with the unit put back too: the base's code with only that file swapped in (DESIGN §8 *And the round's comments go back, unless a merge check needs them*, "A check red at the round's start is no evidence either way"); with no `_diff_base`, or a base commit not made, every needing unit makes its file `False`. `head` is the chosen candidate (`post_sha` when none), and staging is moved there with `_restore_tree(where="re-drive comment restore")`. A needing file not a breach is measured again with `_comment_only_verdicts(pre_sha, head, label=<label>-kept, only=…)`; restored files leave the verdicts. A commit not made or `_restore_tree` False: `(post_sha, verdicts with each such file None, {sha, error})`. `record`: `{sha, base, restored, kept: [{file, units, checks}], breach}` (`base` the `_diff_base` measured on, `""` when none); `{}` and `verdicts` unchanged with no `True` file. |
 | `_git_blob_bytes(repo, rev, rel)` | `git show rev:rel`'s raw stdout, None when it fails; `_git_blob_text` decodes it `utf-8` with `replace`. |
 | `_git_lines(text, keepends=False)` | DESIGN §12 *A line number is git's*. `text`'s lines (str or bytes, decoded without newline translation) as git numbers them: `text.split("\n")`, the empty piece after a final `\n` dropped, each line's one trailing `\r` removed — or, `keepends`, every piece but an empty last one with its `\n` (joining back to `text`). Never `splitlines`. Used wherever leerie numbers a file's lines, or git's output's lines, against a number git or a parser gave: `_redrive_run_test_site`, `_redrive_located_units` (bytes, `keepends`), `_task_contradiction_verdict`, `_redrive_schema_hits` (with `_sg_required_fields` reading blobs by `_git_blob_text`), `_changed_line_numbers`, `_added_line_numbers`, `_changed_definition_names`, `_redrive_located_test_spans`, `_lines_carried`, `_diff_added_lines`, `_diff_side_lines`, `_settled_change_hunks` (bytes, `keepends`), `_blamed_commits`, `_acceptance_mechanical_findings`, `_audit_case_key`, `_falsifier_quoted_assertion_lines`, `_unmet_attach`, `_unmet_falsifier_entry`, `_collect_unmet_evidence`; each reads git's output as bytes and a set file with `read_bytes`. So do `_probe_case_facts_placed` and `_rerun_probe_verdict` (the probe, `read_bytes`), and `_blob_at`, `_tree_blob`, `_record_pr_review_shown` and `_record_pr_review_shown_multi` (`git show` as bytes). |
 | `_runner_lines(text, n) -> list[int]` | DESIGN §12 *A line number is git's*. The git lines (`_git_lines` numbers) a runner's line `n` of `text` can be: every runner breaks at `\n` and at some of the Unicode line boundaries `str.splitlines` cuts at, so `[lo, …, n]` where `lo` is the git line on which `text.splitlines(keepends=True)`' `n`-th line starts (the end of `text` when it has fewer); `[n]` when no other boundary precedes it. No runner table. Read by `_falsifier_failed_at_assertion` (any candidate at the assertion), `_task_contradiction_verdict` and `_unmet_case` (the line only when there is one candidate; else the runner named no line they can place). |
@@ -11230,7 +11234,8 @@ DESIGN §8 *A rollback says why*.
   required: one or more of `ROLLBACK_CAUSES` (`interrupted`, `unclean_tree`,
   `protected_path`, `clobbered_work`, `worker_failed`, `no_progress`,
   `unfinished`, `broke_heldout_case`, `broke_existing_test`,
-  `regressed_met_item`, `regressed_unmet_item`, `red_merge_check`, `unchecked_met_item`,
+  `regressed_met_item`, `regressed_unmet_item`, `red_merge_check`,
+  `narrowed_merge_check`, `unchecked_met_item`,
   `evidence_leak`, `test_gate_void`, `heldout_unmeasurable`,
   `unchecked_existing_test`). A delivery
   group's come from `_redrive_rollback_why(ge)` (`[(cause, words)]`, the one
@@ -14105,7 +14110,7 @@ verdict of another tree*, below), never whether it vetoes.
 | V10 | `delivery_redrive.conflict.reason`, verbatim | `delivery_redrive.conflict` | none | no | the re-drive's own rule (the same trade recurred) |
 | V11 | `_residual_defects_reason(st)` | `_final_defects_record(st)`'s `residual_defects`: the finished re-decision of the tree that ships (`conformance._shipped` or `_shipped_earlier`), else the latest finished one, else `conformance._final` | that record's `tree` / `tree_sha` | for the wording only (below) | the final conformer's own list, on the tree that ships when `_redecide_final_defects` decided it again there |
 | V12 | `_unclean_reason("the <worker> at <where>", lines)`, one per record | `unclean_trees` | the worker's tree | n/a | the tree's porcelain |
-| V13 | `_unmeasured_on_shipping_tree(st)`, read only when `any_commits` is True | `test_id_diff` and `shipping_tests_gap` (only when the repository has a test command or a diff exists), `ci_parity.final` (its `budget_short_unsettled` checks, and its `unmeasured` ratchets: "<n> of the repository's own merge check(s) gave no measurement on the tree that ships, so whether the run added a diagnostic is unknown: <id> (<why>), …"), `acceptance.gate.final` and `final_unremeasured` (`_acceptance_unmeasured_lines`, nothing when `acceptance.skipped`), `existing_behaviour` (`_repo_behaviour_unmeasured`: its `unmeasured` files less `forbidden_by_task.files`, the task's own constraint, DESIGN §6 *`done` rests on measurements that ran*), and `delivery_gate.items` through `_items_unread_on_shipping_tree(st) -> list[int]` (the `item_index` of each row that is `unknown` with no record of a read — `test_id_diff` not in its `by`, no `judge` dict, no `unobservable`, no `redrive_recheck` dict, not in `delivery_ratchet.unverified` (V4u's): the rows a final judge that crashed on every attempt leaves — read only when `_delivery_latest_verdict` is final detection's and `_of_shipping(final_tree, _shipping_tree(st))`; reason `"<N> required item(s) were not read on the tree that ships: the final delivery judge read nothing for them (item <i>, …)"`, DESIGN §6 *`done` rests on measurements that ran*, #632) | — | yes: this row is the comparison | — |
+| V13 | `_unmeasured_on_shipping_tree(st)`, read only when `any_commits` is True | `test_id_diff` and `shipping_tests_gap` (only when the repository has a test command or a diff exists), `ci_parity.final` (its `budget_short_unsettled` checks, and its `unmeasured` ratchets: "<n> of the repository's own merge check(s) gave no measurement on the tree that ships, so whether the run added a diagnostic is unknown: <id> (<why>), …", and its `narrowing_unread` rounds: "<n> kept repair round(s) may have narrowed what the repository's merge checks examine, and whether they did was not measured: …"), `acceptance.gate.final` and `final_unremeasured` (`_acceptance_unmeasured_lines`, nothing when `acceptance.skipped`), `existing_behaviour` (`_repo_behaviour_unmeasured`: its `unmeasured` files less `forbidden_by_task.files`, the task's own constraint, DESIGN §6 *`done` rests on measurements that ran*), and `delivery_gate.items` through `_items_unread_on_shipping_tree(st) -> list[int]` (the `item_index` of each row that is `unknown` with no record of a read — `test_id_diff` not in its `by`, no `judge` dict, no `unobservable`, no `redrive_recheck` dict, not in `delivery_ratchet.unverified` (V4u's): the rows a final judge that crashed on every attempt leaves — read only when `_delivery_latest_verdict` is final detection's and `_of_shipping(final_tree, _shipping_tree(st))`; reason `"<N> required item(s) were not read on the tree that ships: the final delivery judge read nothing for them (item <i>, …)"`, DESIGN §6 *`done` rests on measurements that ran*, #632) | — | yes: this row is the comparison | — |
 
 Only when V5 holds, the decider also appends sentences about the unmet items
 themselves: the `unrouted_item` count and each one's reason, each contested
@@ -16526,8 +16531,8 @@ shape).
 ### A kept round's merge checks — `_ci_round_regressions`
 
 DESIGN §8 *A kept repair keeps the repository's merge checks green*.
-`_ci_round_regressions(st, caps, staging, pre_sha, post_sha, *, label) ->
-dict`, called by `_merge_check_gate` (below) right after a round's worker,
+`_ci_round_regressions(st, caps, staging, pre_sha, post_sha, *, label,
+narrowing=True) -> dict`, called by `_merge_check_gate` (below) right after a round's worker,
 and by `_delivery_ratchet` (below) for every round it gates, first, unless
 `exec_result` already carries `new` or `base_form_changed`, or already
 carries this commit's result (`exec_result.merge_checks.post_sha ==
@@ -16611,11 +16616,205 @@ fails here, what it prints names no file its run there did not (a tool may
 cap what it prints), the files changed since (`changed`), and to run the
 check on those files, named as operands.
 
+**Narrowing** (DESIGN §8 *A kept repair never narrows what a merge check
+examines*, #1485), with `narrowing=True` (the default; the two
+measurements of `_comment_only_restore` pass `False`), after the ratchets,
+still holding the commit's tree: every gate and diagnostic ratchet's
+start reading is `_ci_remembered(st, _ci_tree(pre_sha), [rec])[id]`, else
+the ratchets' start reading above (kept or measured, as they read it);
+else it is measured: `recs` up to the last such rec, in
+`_ci_worktree(st, "ci-round-pre", pre_sha)` (`_ci_prepare` and `_ci_measure`,
+label `<label>-start`, released after), kept with `_ci_remember(st,
+_ci_tree(pre_sha), …, "repair <label> start", prep)`; no worktree →
+`narrowing_unread[id] = "no worktree of the round's start"` for each.
+Then `_ci_narrowed(st, caps, staging, recs, pre_sha,
+post_sha, raw, start, _ci_touched(staging, pre_sha, post_sha), label=) ->
+(broke, unread, record)`, its `broke` appended to `out.broke`, its
+`unread` merged into `narrowing_unread` (set on `out` when not empty), its
+`record` (when not empty) as `narrowing`; then
+`_ci_keep_narrowing_unread(st, staging, pre_sha, post_sha, label,
+narrowing_unread)` (below). Per rec in recorded order, gate or diagnostic
+ratchet: a start result that is no measurement at all
+(`_ci_reading_unmeasured(rec, res)`: not a dict; a gate's `passed` not a
+bool or `_ci_run_unmeasured` not None; a diagnostic ratchet's
+`strict_unmeasured` or `diagnostics` not a dict) is `unread[id] = "no
+reading of the round's start"` unless it is a gate still not passing on
+the commit (next rec). A start reading that is not whole
+(`_ci_result_whole`) is, for a gate whose start `passed` is false and whose
+commit's is true, a failure gone: `_CI_FAILURE_KEY` (`"\t(the check failed
+at the round's start without naming a file, and passes on the round's
+commit)"`, its file part empty, so it lies at the rec's `cwd`) is a
+vanished key of count 1, returned when the probe's `passed` is false; for
+a gate otherwise it is read as its keys alone; for a diagnostic ratchet it
+is `unread[id] = "the start's reading is not whole"` when its row below
+ends with nothing vanished, nothing outside a licence, no path named or
+nothing returned (a broke settles it; any other error is the row's own).
+A rec with no start keys (`_ci_result_keys`: `gate_diagnostics` and
+`diagnostics` merged, each key at its higher count), no failure gone and
+no such ratchet start is next rec. Then:
+
+- the commit's raw result must be whole (`_ci_result_whole`: a gate's
+  `passed` a bool, `_ci_run_unmeasured` None, no `gate_partial`; a
+  diagnostic ratchet's `diagnostics` a dict with no `strict_unmeasured` or
+  `partial`), else `unread[id] = "the commit's reading is not whole"`;
+- `_ci_vanished_keys(rec, start, end, touched)`: the start's keys whose
+  count is higher than the commit's, whose file (the key's part before the
+  tab, under the rec's `cwd`, normalised) is not in `touched`. None → next
+  rec. Else a `record` row `{id, vanished}`;
+- `_ci_round_diff(staging, pre_sha, post_sha) -> (changed, diffs)`, read
+  once per call: `git diff --numstat -z --no-renames` names every changed
+  path (sorted) and its size (added + deleted lines; a binary file last);
+  diffs of the smallest first (`--literal-pathspecs diff --no-ext-diff
+  --no-color --no-renames`), each cut at `_CI_NARROWING_DIFF_FILE_MAX =
+  6000` characters, until `_CI_NARROWING_DIFF_MAX = 60000` are spent;
+- `_ci_narrowing_paths(st, caps, rec, vanished, changed, diffs, sid=
+  "check-narrowing-<label>-<id>") -> list[{path, how, task_asked,
+  task_quote?, task_scope?, task_rules?}] | None`: the `check_narrowing`
+  worker (prompt: the check's
+  argv — its strict argv for a diagnostic ratchet that does not gate, else
+  `_ci_gate_argv` — and cwd, the first `_CI_NARROWING_KEYS_SHOWN = 30`
+  vanished keys, the first `_CI_NARROWING_PATHS_SHOWN = 500` changed paths
+  — the diffed ones first — with how many more, the diffs; then the TASK,
+  `st.data["task"]` verbatim, each of leerie's copies of the files it
+  references (`_ci_narrowing_task_files(st.run_dir)`, off the loop: every
+  `_task_file_copies` file, sorted, its first `_CI_NARROWING_TASK_FILE_MAX
+  = 20000` bytes read through `_read_head_beneath` and decoded, until
+  `_CI_NARROWING_TASK_MAX = 60000` are spent, each under its path relative
+  to `<run_dir>/task-files`), and the REQUIRED ITEMS,
+  `st.data["required_items"]` as `[{item_index, item, parts?}]` through
+  `_delivery_norm_item`), each answer's `path` normalised and kept only when in
+  `changed`, once, `how` cut at 300; its `task_scope` and `task_rules`
+  each stripped, empty strings dropped, each cut at 300, the first
+  `_CI_NARROWING_LICENCE_MAX = 50` kept; `task_asked` is the answer's
+  `task_requires` being true, its `task_quote` passing
+  `_audit_quote_in(haystack, task_quote)`, where `haystack` is the task and
+  the shown file texts joined by newlines (never the required items), and
+  a `task_scope` or `task_rules` left not empty after
+  `_ci_licence_grounded(quote, scope, rules, reported) -> (scope, rules,
+  dropped)` (DESIGN §8 *A licence names only what its quote names*), with
+  `reported` the texts (after the tab) of the vanished keys but
+  `_CI_FAILURE_KEY`: a scope entry is kept when
+  `_ci_path_written(entry, quote) -> bool` — its normalised form
+  (stripped, a leading `./` removed, `os.path.normpath`) holds a letter
+  or digit and one of its spellings — as written, normalised, with a
+  trailing `/`, with a leading `./` — that holds a `/`, `.`, `*`, `?` or
+  `[` occurs in the quote as a whole token, `_ci_token_in(spelling,
+  quote, _CI_PATH_JOINERS)`; a rule is kept when it holds a letter or
+  digit, `_ci_token_in(rule, quote, _CI_RULE_JOINERS)` and
+  `_ci_token_in(rule, text, _CI_RULE_JOINERS)` for some `text` of
+  `reported` (a name the check reports, not any word of the quote); when the answer named scope entries and none is
+  kept, or rules and none is kept, both come back empty (void, never
+  wider); `dropped` is every entry not kept, in order. `_ci_token_in(token,
+  text, joiners) -> bool`: some occurrence of `token` in `text` (letter
+  case kept) whose preceding character is absent or neither alphanumeric
+  nor in `joiners`, and whose following character is absent, neither
+  alphanumeric nor in `joiners`, or a `.` or `:` followed by the end or a
+  character neither alphanumeric nor in `joiners`. `_CI_RULE_JOINERS =
+  "-_./@:"`; `_CI_PATH_JOINERS = _CI_RULE_JOINERS + "*?[]{}"`.
+  `task_quote` (cut at 500), `task_scope` and `task_rules` are kept only
+  when `task_asked`; an answer whose `task_requires` is true but whose
+  quote is not found carries `task_quote_unverified: true`, one whose
+  quote is found but whose scope and rules are both empty as answered
+  `task_licence_empty: true`, one whose quote is found but whose licence
+  is void after grounding `task_licence_ungrounded: true`; any answer with
+  a found quote whose `dropped` is not empty carries `task_ungrounded:
+  dropped`. `WorkerError` or a
+  timeout → None, the row's `error` and `unread[id]` "the check_narrowing
+  worker failed". The row's `paths`; the `task_asked` ones are the row's
+  `task_asked: [{path, quote, scope, rules}]`, its licences;
+- `outside`: the vanished keys no licence covers — `_ci_licensed(rec, key,
+  licences) -> bool`: for some licence with a scope or rules, the key's
+  file (its part before the tab, normalised as written and under the rec's
+  `cwd`) satisfies `_ci_path_in_scope(path, entry)` for an entry of its
+  `scope` — or, when `scope` is empty, `_ci_path_written(p, quote)` for
+  the licence's `quote` and `p` that file or a directory above it with a
+  trailing `/`, the root excepted (`_ci_path_and_parents(path) ->
+  list[str]`) (an empty scope is never every file: a quote writing no
+  file licenses none) — and its text (after the tab) holds one of
+  its `rules` as a whole token, `_ci_token_in(rule, text,
+  _CI_RULE_JOINERS)`, never as a substring (or `rules` is empty).
+  `_ci_path_in_scope`: the entry stripped of whitespace and a leading `./`
+  and normalised is the path, or a directory above it
+  (`path.startswith(entry + "/")`), or, only for an entry holding `*` or
+  `?` (a glob; any other entry is literal, its `[`, `]`, `{`, `}` its
+  name's own characters), `fnmatch.fnmatchcase(path, entry)`; `.` is no
+  scope (a grounded entry is never `.`).
+  `_CI_FAILURE_KEY` is never covered by a licence naming rules (its text
+  is leerie's). With licences and
+  `_CI_FAILURE_KEY` in `outside`, the row's `failure_in_licence` is
+  `_ci_failure_in_licence(st, caps, staging, recs[:i + 1], pre_sha,
+  licences, label=) -> bool | str`: a licence naming rules → `"the start's
+  failure names no file, and the task's licence names rules"`; else
+  `_commit_without_scope(st, staging, pre_sha, [every scope entry],
+  message) -> (commit, removed)` off the loop (`git --literal-pathspecs
+  ls-tree -r -z --name-only pre_sha`, every file `_ci_path_in_scope` of an
+  entry removed through `_commit_index`; `removed` 0 with none, -1 when
+  `ls-tree` fails, the commit None then or when a git step fails); 0 →
+  False; no commit → `"no commit of the start without the task's licensed
+  files"`; measured in `_ci_worktree(st, "ci-narrow", commit)` (none →
+  `"no worktree of the start without the task's licensed files"`),
+  `_ci_prepare` and `_ci_measure` of the set-up, label `<label>-licence`,
+  never kept, released after; `_ci_reading_unmeasured` → `"no reading of
+  the start without the task's licensed files"`; else its `passed` is
+  true. True → the key leaves `outside`; a string → it leaves `outside`
+  and is `unread[id]` (the row's `error` when nothing else is measured);
+  False → it stays. With licences, the row's `licensed` is how many
+  vanished keys they cover. `outside` empty, or no path named → next rec;
+- the probe commit: `_commit_restoring(st, staging, post_sha, pre_sha,
+  [every named path], "leerie: the check's configuration as the round
+  found it")` (below); None → the row's `error` and `unread[id]` "no commit
+  with those paths as at the round's start". The row's `probe`. Measured
+  in `_ci_worktree(st, "ci-narrow", probe)` (none → `error` and
+  `unread[id]` "no worktree of the probe commit"): `_ci_prepare` and
+  `_ci_measure` of `recs[:i + 1]`, label `<label>-narrow`, never kept;
+  released after;
+- `returned`: the `outside` keys whose probe count is higher than the
+  commit's, sorted, the row's `returned`. Empty with a probe reading that
+  is not whole (`_ci_result_whole`) → `error` and `unread[id]` "the probe
+  commit's reading is not whole"; empty otherwise → next rec. Not empty →
+  broke `{id, kind, why: "narrowed", argv (`_ci_gate_argv` for a gate,
+  else `strict_argv`), cwd, paths (every path put back, each `{path, how,
+  licence?: {scope, rules}}`, `licence` on a `task_asked` one),
+  diagnostics: returned, lines: ["<the paths put back, each backticked,
+  `, `-joined> stops it reporting: <key with its tab as ': '>" for the
+  first `_CI_ERROR_LINES`]}`.
+
+`_commit_restoring(st, staging, parent, source, paths, message) -> str |
+None`: through `_commit_index`, the `--index-info` lines are one removal
+(mode `0`, an all-zero object id) per path, sorted, then every row of `git
+--literal-pathspecs ls-tree -r -z source -- *paths` as it is (mode, kind,
+object, path; a directory at `source` gives its files), so each path is as
+at `source` whatever `parent` did to it, and one with no entry there is
+absent; a non-zero `ls-tree` → None (no commit, never a removal). None
+when `paths` is empty or a git step fails.
+
+**What is not read is kept** (DESIGN §8 *No verdict is never a pass*).
+`_ci_keep_narrowing_unread(st, staging, pre_sha, post_sha, label, unread)`:
+the entries of `ci_parity.narrowing_unread` with `pre_sha` whose `post_sha`
+`_staging_ancestry(staging, [them], post_sha)` gives 0 are dropped (the
+same round measured again); with `unread`, `{pre_sha, post_sha, label,
+checks: unread}` is appended, logged; saved when anything changed.
+`_staging_ancestry(staging, refs, rev) -> list[int]`: `git merge-base
+--is-ancestor <ref> <rev>`'s exit code for each ref in staging's own
+repository (`_tree_git_args`); 1 without running it when `git cat-file -e
+<ref>^{commit}` fails (a commit the repository does not hold is in no
+history of it); -1 when git could not be run.
+`_ci_narrowing_unread_shipping(st, staging, sha) -> list[{label, post_sha,
+checks}]`: the entries whose code against `sha` is not 1. The final pass
+(`_run_ci_parity_final`) sets it as `final.narrowing_unread` (when not
+empty) before it measures anything; `_repo_tests_ci_unmeasured` reads it
+for V13 (*The veto list*): "<n> kept repair round(s) may have narrowed what
+the repository's merge checks examine, and whether they did was not
+measured: <label>: <id> (<why>), …; …", when the final record is of the
+tree that ships, so the run is never `done` while one is listed.
+
 Returns `{pre_sha,
 post_sha, checks[], read, broke[], pre_existing[], resource_affected[],
 no_verdict[], budget_short_unsettled[], b_star?, unmeasured?,
-ratchets_unmeasured?}`. `_ci_broke_text(broke)` is each id with its first
-line in parentheses, `; `-joined.
+ratchets_unmeasured?, narrowing?, narrowing_unread?}`.
+`_ci_broke_split(broke) -> (red, narrowed)` splits `broke` on `why ==
+"narrowed"`, each in order. `_ci_broke_text(broke)` is each id with its
+first line in parentheses, `; `-joined.
 
 **Cheapest first** (DESIGN §8 *A round's checks run cheapest first*).
 `_ci_prepare(...) -> float` returns its wall seconds; `_ci_measure` gives
@@ -16745,7 +16944,26 @@ and measure again only when HEAD moved. A measurement that raises returns
   commit; never disable, skip or weaken a check, its rules or its
   configuration; keep the rest of the change; leerie runs each whole check
   itself, so run it on the files it names or the change touched, named as
-  operands, to confirm.
+  operands, to confirm. Only the `red` part of `_ci_broke_split(mc.broke)`
+  is rendered there.
+- `MERGE_CHECK_NARROWED_NOTE` — for the `narrowed` part (DESIGN §8 *A kept
+  repair never narrows what a merge check examines*), `{base}` as above
+  and `{checks}`: per check ``  - `<id>` ``, then per path ``      `<path>`:
+  <how>``, then per diagnostic (the first `_CI_ERROR_LINES`) ``      reports
+  again: <key, its tab as ': '>``. It says the commit narrowed what the
+  checks examine so they stop reporting diagnostics on files the round did
+  not change, that leerie put each path back as at `{base}` and the check
+  reports them again, and that the round is rolled back when its final
+  commit still narrows any; that a narrowing the task itself asks for
+  stays only for the files and rules it asks for, and the diagnostics
+  named are outside it; under a licensed path's row, ``        asked for:
+  files <scope, `, `-joined>; rules <rules>`` (each part only when not
+  empty); put each path back exactly as at `{base}` (`git checkout {base}
+  -- <path>`), make again in it only what its `asked for:` line names, fix
+  what the check reports in the code, or leave the check red when no change
+  the round may make fixes it; keep the rest, commit. `_merge_check_reask_note(mc)` is that note alone
+  when nothing turned red, else `MERGE_CHECK_REASK_NOTE`, a blank line and
+  it.
 - `_merge_checks_of(mc, pre_sha, post_sha) -> dict | None` — `mc` when it
   is a dict whose `pre_sha`/`post_sha` are those (both non-empty), else
   None.
@@ -17240,7 +17458,11 @@ unless `_rejected_first(held)`, then
 rejected first, else `_with_first_checks(<exec record>, held)`, and
 stores the result as `entry.ratchet`. A
 `_ratchet_rollback_why`'s words (`"turned the repository's merge check(s) red:
-<_ci_broke_text>"`, else `"regressed a previously met required item"`,
+<_ci_broke_text of the red part>"` plus, when any narrowed, `"; and narrowed
+what merge check(s) examine: <_ci_broke_text of the narrowed part>"`,
+cause `red_merge_check`; with only narrowed ones `"narrowed what the
+repository's merge check(s) examine: <_ci_broke_text>"`, cause
+`narrowed_merge_check`; else `"regressed a previously met required item"`,
 else `"broke an existing test"`) becomes the round's `rollback_reason` and
 `_undo_round` resets it like a no-gain round; a kept round calls
 `_ratchet_kept` (unless the ratchet raised) and then
@@ -17780,14 +18002,22 @@ nor void.
   item(s) from passing on its start to failing on its commit (B*): item <i>
   (<case_id>)"); the loop goes on with its next group. A group whose ratchet has
   `merge_checks_broke` records their ids as `merge_checks_broke`, is void
-  and rolled back (`_redrive_rollback_reason` adds "it turned the
-  repository's merge check(s) red: <_ci_broke_text>"), and each check not
+  and rolled back (`_redrive_rollback_why` adds `red_merge_check` "it
+  turned the repository's merge check(s) red: <_ci_broke_text>" for the red
+  part of `_ci_broke_split` and `narrowed_merge_check` "it narrowed what the
+  repository's merge check(s) examine: <_ci_broke_text>" for the narrowed
+  part, each when not empty), and each check not
   already pending becomes `_redrive_merge_check_note(b)`: `{kind:
   control_regression, key: ci-<id>, test: "merge check `<id>` (<command>)",
   detail}` — the detail says an earlier attempt turned it red, confirmed
   against the tree before it, and was reverted, "Keep it passing.", then
   "What it printed on that commit and not on the tree before it:" and
-  `_ci_red_rows(b)`, one per line.
+  `_ci_red_rows(b)`, one per line; for a `narrowed` `b`, that an earlier
+  attempt changed the check's configuration so that it stopped reporting
+  diagnostics on files the attempt did not change and was reverted, never
+  to narrow what it examines (its files or its rules) and to fix what it
+  reports in the code, then "What that attempt changed:", one
+  ``<`path`>: <how>`` line per path, then its `lines`.
 
 ### Delivery re-drive — `_run_delivery_redrive`
 
@@ -24498,6 +24728,7 @@ each other in both directions).
 | `blt_discovery` | `build`, `build.command`, `build.evidence`, `build.source_file`, `build.source`, `build.omitted_options`, `build.omitted_options[].option`, `build.omitted_options[].reason`, `build.install`, `lint`, `lint.command`, `lint.evidence`, `lint.source_file`, `lint.source`, `lint.omitted_options`, `lint.omitted_options[].option`, `lint.omitted_options[].reason`, `lint.install`, `test`, `test.command`, `test.evidence`, `test.source_file`, `test.source`, `test.omitted_options`, `test.omitted_options[].option`, `test.omitted_options[].reason`, `test.install` |
 | `ci_checks` | `checks`, `checks[].id`, `checks[].kind`, `checks[].command`, `checks[].argv`, `checks[].shell`, `checks[].cwd`, `checks[].env`, `checks[].env[].name`, `checks[].env[].value`, `checks[].runner_inputs`, `checks[].runner_inputs[].name`, `checks[].runner_inputs[].meaning`, `checks[].other_job_inputs`, `checks[].other_job_inputs[].job`, `checks[].other_job_inputs[].what`, `checks[].prerequisites`, `checks[].prerequisites[].command`, `checks[].prerequisites[].argv`, `checks[].prerequisites[].shell`, `checks[].prerequisites[].cwd`, `checks[].prerequisites[].root`, `checks[].prerequisites[].rootless_argv`, `checks[].prerequisites[].leaves`, `checks[].prerequisites[].uses_database`, `checks[].prerequisites[].runner_inputs`, `checks[].prerequisites[].runner_inputs[].name`, `checks[].prerequisites[].runner_inputs[].meaning`, `checks[].trigger`, `checks[].path_filters`, `checks[].requires`, `checks[].strict_argv`, `checks[].strict_command`, `checks[].source`, `checks[].source.file`, `checks[].source.job`, `checks[].source.step`, `checks[].coverage`, `checks[].coverage.summary_path`, `checks[].coverage.config_file`, `checks[].coverage.thresholds`, `checks[].coverage.thresholds[].glob`, `checks[].coverage.thresholds[].metric`, `checks[].coverage.thresholds[].min`, `checks[].notes`, `checks[].toolchain`, `checks[].toolchain[].tool`, `checks[].toolchain[].version`, `checks[].toolchain[].source`, `checks[].toolchain[].file`, `checks[].toolchain[].quote`, `checks[].toolchain[].url`, `checks[].toolchain[].label_url`, `checks[].toolchain[].label_quote`, `excluded`, `excluded[].file`, `excluded[].job`, `excluded[].reason` |
 | `ci_reading` | `omitted_line`, `strict_argv` |
+| `check_narrowing` | `narrowing`, `narrowing[].path`, `narrowing[].how`, `narrowing[].task_requires`, `narrowing[].task_quote`, `narrowing[].task_scope`, `narrowing[].task_rules` |
 | `classification_judge` | `categories_reviewed`, `miscategorizations`, `miscategorizations[].kind`, `miscategorizations[].category`, `miscategorizations[].concrete_work_evidence`, `rationale` |
 | `classifier` | `process_constraints.forbidden_commands`, `process_constraints.forbidden_commands[].command`, `process_constraints.forbidden_commands[].evidence_quote`, `process_constraints.forbidden_commands[].scope`, `process_constraints.test_selection_limit.limit`, `process_constraints.test_selection_limit.evidence_quote`, `fixes_issues[].reference`, `fixes_issues[].repository`, `fixes_issues[].number`, `categories`, `questions[].id`, `questions[].question`, `span_dispositions`, `span_dispositions[].span`, `span_dispositions[].disposition`, `span_dispositions[].reason`, `section_roles`, `section_roles[].section`, `section_roles[].role`, `section_roles[].reason`, `required_items`, `required_items[].item`, `required_items[].span`, `required_items[].verifiability`, `required_items[].part_checks[].part`, `required_items[].part_checks[].verifiability`, `required_items[].part_checks[].check`, `required_items[].sweeps[].pattern`, `required_items[].sweeps[].paths`, `required_items[].sweeps[].part`, `confidence.classification`, `confidence.basis` |
 | `conformer` | `subtask_id`, `rules_files_read`, `rule_violations`, `rule_violations[].status`, `rule_violations[].rule`, `file_updates`, `file_updates[].kind`, `file_updates[].path`, `file_updates[].reason`, `build`, `build.ran`, `build.passed`, `build.command`, `lint`, `lint.ran`, `lint.passed`, `lint.command`, `tests`, `tests.ran`, `tests.passed`, `tests.command`, `summary`, `solution_defects`, `solution_defects[].kind`, `solution_defects[].concrete_case`, `solution_defects[].where`, `solution_defects[].file`, `solution_defects[].why_ships_a_defect`, `set_aside[].finding_id`, `set_aside[].reason_kind`, `set_aside[].quote`, `confidence.conformance`, `confidence.basis`, `production_evidence.exercised` |
@@ -24734,6 +24965,7 @@ ever spawned without one, and no prompt is shared between call types.
 | `surrogate_fixer` | `prompts/surrogate_fixer.md` | test-blind independent fix, the surrogate witness (same section) |
 | `ci_checks` | `prompts/ci_checks.md` | the repository's own merge checks (DESIGN §9 *The repository's own merge checks run too*) |
 | `ci_reading` | `prompts/ci_reading.md` | whether a red merge-check run's output holds every diagnostic it found (DESIGN §9 *A check's diagnostics are compared only from a whole reading*) |
+| `check_narrowing` | `prompts/check_narrowing.md` | which of a round's changed paths narrow a merge check — make it examine fewer files or apply fewer or weaker rules (DESIGN §8 *A kept repair never narrows what a merge check examines*) |
 | `scope_judge` | `prompts/scope_judge.md` | report-bounded has-work typing (DESIGN §8 *A task that points at a report is bounded by the report's own scenarios*) |
 | `pr_reviewer` | `prompts/pr_reviewer.md` | advisory whole-PR review (DESIGN §9 *An advisory whole-PR review feeds the final conformer*) |
 | `intent_resolver` | `prompts/intent_resolver.md` | one intent question, answered from the task, its files, the repository and its history (DESIGN §11 *Intent conflicts are settled with evidence, else asked*) |

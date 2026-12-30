@@ -95,6 +95,21 @@ def test_ci_reading(check_contract):
         wrong=("strict_argv", "make lint --max-diagnostics=none"))
 
 
+@pytest.mark.covers("schema:check_narrowing")
+def test_check_narrowing(check_contract):
+    check_contract(
+        "check_narrowing",
+        {"narrowing": [{"path": ".fmtignore",
+                        "how": "ignores the run's two test files",
+                        "task_requires": True,
+                        "task_quote": "Exclude the generated files from "
+                                      "the format check.",
+                        "task_scope": ["generated/"],
+                        "task_rules": []}]},
+        missing="narrowing",
+        wrong=("narrowing", ".fmtignore"))
+
+
 @pytest.mark.covers("schema:pr_reviewer")
 def test_pr_reviewer(check_contract):
     finding = {"item_id": None, "kind": "bug", "path": "src/helper.py",

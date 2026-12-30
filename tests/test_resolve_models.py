@@ -31,7 +31,8 @@ WORKERS = ("classifier", "planner", "reconciler", "plan_overlap_judge",
            "task_coverage_judge", "artifact_registry", "integration_judge",
            "no_work_judge", "delivery_judge", "delivery_enumerator",
            "delivery_break_check", "defect_scope_auditor", "rebaser", "acceptance_writer",
-           "set_auditor", "surrogate_fixer", "ci_checks", "ci_reading", "scope_judge",
+           "set_auditor", "surrogate_fixer", "ci_checks", "ci_reading", "check_narrowing",
+           "scope_judge",
            "pr_reviewer",
            "contract_extractor", "falsifier", "verifiability_classifier",
            "delivery_ratchet", "forbidden_command_extractor",
@@ -82,6 +83,10 @@ DEFAULTS = {
     # §9 *A check's diagnostics are compared only from a whole reading*):
     # MODEL_DEFAULT.
     "ci_reading": "sonnet",
+    # Reads a round's diff for the changes that narrow a merge check (DESIGN
+    # §8 *A kept repair never narrows what a merge check examines*):
+    # MODEL_DEFAULT.
+    "check_narrowing": "sonnet",
     # The report-bounded scope judge (DESIGN §8 *A task that points at a
     # report is bounded by the report's own scenarios*): MODEL_DEFAULT.
     "scope_judge": "sonnet",
