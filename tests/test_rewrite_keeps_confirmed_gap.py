@@ -185,6 +185,126 @@ def test_a_rewrite_whose_failures_are_all_the_sets_own_keeps_the_original(
     assert not s.get("broken") and final == _failing()
 
 
+# One case reaches `label` through `api` (a confirmed gap of its own), the
+# other pins what no fix gives (its re-audit types it `set_defect`).
+MIXED = ("from api import show\n\n"
+         "def test_show_marks():\n    assert show(5) == '#5'\n\n"
+         "def test_show_pinned():\n    assert show.__doc__ == 'pinned'\n")
+MIXED_PINNED_LINE = "assert show.__doc__ == 'pinned'"
+
+
+@needs_parser
+def test_a_rewrite_its_reaudit_types_broken_keeps_the_original(
+        leerie, tmp_path, monkeypatch):
+    """The rewrite keeps a confirmed gap of its own and reaches `fmt`, but
+    its re-audit types its other failing case `set_defect`: kept, it would
+    be marked broken, and a broken set is settled whole — the confirmed gap
+    would stop gating. The original is kept, not broken, and gates."""
+    st, staging, sha = _world(leerie, tmp_path, monkeypatch)
+
+    def audit(kw, n):
+        if "acc2/test_defect_r.py" in kw["user_prompt"]:
+            return _typed_in(kw, "acc2/test_defect_r.py", MIXED_PINNED_LINE,
+                             "pinned")
+        return {"cases": []}
+    w = Workers(audit=audit, rewrite=_rewrite(MIXED))
+    final = _run(leerie, st, staging, sha, w, monkeypatch, final=_failing())
+    s = _set1(st)
+    rw = s["rewrite"]
+    assert (rw["outcome"], rw["reason"]) == ("kept_original",
+                                             "lost_confirmed_gap")
+    assert rw["rejected"]["lost"]["why"] == "broken"
+    rejected = rw["rejected"]["audit"]
+    assert [f["case"] for f in rejected["findings"]] == [
+        c for c in (x["case"] for x in rejected["failing_cases"])
+        if "pinned" in c]
+    assert any("show_marks" in c["case"] for c in rejected["failing_cases"])
+    assert s["defect_files"] == ["acc/test_defect_1.py"]
+    assert s["audit"]["findings"] == []
+    assert not s.get("broken") and not leerie._acceptance_set_broken(s)
+    assert final == _failing()
+    assert leerie._acceptance_result_has_work(
+        s, final[0]["failing_files"], final[0].get("failing_cases"))
+
+
+ORIGINAL_WITH_FINDING = ORIGINAL + ("\ndef test_add_pinned_orig():\n"
+                                    "    assert add.__doc__ == 'orig'\n")
+
+
+@needs_parser
+def test_an_original_its_audit_counted_keeps_no_gap_so_its_rewrite_stands(
+        leerie, tmp_path, monkeypatch):
+    """The original holds a confirmed gap (`label`) beside a case its audit
+    counted: kept, it would be marked broken and its gap settled with it.
+    So its clean rewrite — still failing, though no longer reaching `fmt` —
+    replaces it as before, unbroken, and gates."""
+    import tests.test_rewrite_keeps_confirmed_gap as here
+    monkeypatch.setattr(here, "ORIGINAL", ORIGINAL_WITH_FINDING)
+    st, staging, sha = _world(leerie, tmp_path, monkeypatch)
+
+    def audit(kw, n):
+        if "acc2/" not in kw["user_prompt"]:
+            return _typed_in(kw, "acc/test_defect_1.py",
+                             "assert add.__doc__ == 'orig'", "pinned_orig")
+        return {"cases": []}
+    w = Workers(audit=audit, rewrite=_rewrite(ADD_PINNED))
+    final = _run(leerie, st, staging, sha, w, monkeypatch, final=_failing())
+    s = _set1(st)
+    rw = s["rewrite"]
+    assert rw["triggers"] == ["mechanical", "set_audit"]
+    assert rw["outcome"] == "replaced" and "rejected" not in rw
+    assert s["defect_files"] == ["acc2/test_defect_r.py"]
+    assert final[0]["passed"] is False
+    assert not s.get("broken") and not leerie._acceptance_set_broken(s)
+
+
+class _Crash(Exception):
+    """The process ending mid-step."""
+
+
+def test_a_crash_before_the_rewrite_is_judged_keeps_the_original_and_redoes_it(
+        leerie, tmp_path, monkeypatch):
+    """A crash after the rewrite was written and measured but before it was
+    checked: the set on disk is still the original and the round's charge is open, so
+    the resume's load hands the round back. The resumed pass rewrites the
+    set again and judges it — and a rewrite that passes the tree with the
+    gap is not kept."""
+    st, staging, sha = _world(leerie, tmp_path, monkeypatch)
+    real = leerie._rewrite_lost_gap
+
+    def crash(*a, **k):
+        raise _Crash()
+    # The crash comes at the check, after the rewrite's measurement on the
+    # commit was recorded and saved.
+    monkeypatch.setattr(leerie, "_rewrite_lost_gap", crash)
+    w = Workers(rewrite=_rewrite(ADD_ONLY))
+    with pytest.raises(_Crash):
+        _run(leerie, st, staging, sha, w, monkeypatch, final=_failing())
+    assert len(w.of("acceptance_writer")) == 1
+    assert st.data.get("heldout_results")      # a save came after the write
+    # The resume: the state as saved, read back by the load every resume
+    # runs.
+    st.load()
+    s = _set1(st)
+    assert s["defect_files"] == ["acc/test_defect_1.py"]
+    assert s["dir"].endswith("set-1")
+    assert "outcome" not in s["rewrite"]
+    assert int(s.get("rewrite_rounds") or 0) == 0     # handed back once
+    monkeypatch.setattr(leerie, "_rewrite_lost_gap", real)
+    final = _run(leerie, st, staging, sha, w, monkeypatch, final=_failing())
+    s = _set1(st)
+    rw = s["rewrite"]
+    assert len(w.of("acceptance_writer")) == 2
+    assert (rw["outcome"], rw["reason"]) == ("kept_original",
+                                             "lost_confirmed_gap")
+    assert rw["rejected"]["lost"]["why"] == "passed"
+    assert rw["rejected"]["result"]["passed"] is True
+    assert s["defect_files"] == ["acc/test_defect_1.py"]
+    assert not s.get("broken") and final == _failing()
+    assert s["rewrite_rounds"] == 1
+    assert not st.data.get("round_charges")
+
+
 # --- no regression ------------------------------------------------------------
 
 @needs_parser
@@ -323,6 +443,26 @@ def test_an_unmeasured_rewrite_has_not_kept_the_gap(leerie, tmp_path):
         tmp_path, "HEAD", {"dir": str(tmp_path)}, audit, [],
         {"dir": str(tmp_path)}, {"passed": False, "unmeasured": True}, None)
     assert lost == {"why": "unmeasured", "confirmed": ["acc/t.py :: t"]}
+
+
+def test_a_reaudit_counting_a_finding_has_not_kept_the_gap(leerie,
+                                                           tmp_path):
+    """A rewrite failing with a confirmed gap of its own, but whose re-audit
+    counts another case, is settled whole if kept."""
+    audit = {"samples": 3, "findings": [],
+             "failing_cases": [{"case": "acc/t.py :: t", "file": "acc/t.py"}]}
+    reaudit = {"samples": 3, "findings": [{"case": "r.py :: b"}],
+               "failing_cases": [{"case": "r.py :: a", "file": "r.py"},
+                                 {"case": "r.py :: b", "file": "r.py"}]}
+    lost = leerie._rewrite_lost_gap(
+        tmp_path, "HEAD", {"dir": str(tmp_path)}, audit, [],
+        {"dir": str(tmp_path)}, {"passed": False}, reaudit)
+    assert lost == {"why": "broken", "confirmed": ["acc/t.py :: t"]}
+    # An original its audit counted a finding in keeps no gap if kept.
+    assert leerie._rewrite_lost_gap(
+        tmp_path, "HEAD", {"dir": str(tmp_path)},
+        {**audit, "findings": [{"case": "acc/t.py :: other"}]}, [],
+        {"dir": str(tmp_path)}, {"passed": True}, None) is None
 
 
 def test_an_audit_with_no_sample_confirms_nothing_to_keep(leerie, tmp_path):

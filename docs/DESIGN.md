@@ -30274,7 +30274,9 @@ control, an edited tracked file). A replaced set is judged again on the
 same integrated tree, under B*. A set still failing after its rewrite is
 audited once more, from that judgement; **a set the audit still types broken after its rewrite
 is marked `broken: true`** — so is a set the audit typed broken whose
-rewrite was not kept. A broken set is not chased again: no further
+rewrite was not kept — unless the original holds a confirmed gap, whose
+rewrite is then not kept (*A rewrite never loses a confirmed gap*,
+below). A broken set is not chased again: no further
 rewrite, it does not count as unfinished work in the run outcome (§6 *The
 run outcome is decided once*), and it is kept out of the next run's
 residual (below). Only the audit types a set broken; M1/M2 and the
@@ -30304,16 +30306,36 @@ through the set's own support files, closed over the repository's import
 graphs at that commit — the graphs every coupling rule reads. So a
 module a rewrite reaches through the public module that imports it is
 reached, which is the very rewrite M2 asks for, and a case no parser
-reads or a file no graph reads adds nothing to what is required.
-Otherwise the original set is restored — its files, scope, operator
-acceptance, task-required controls and audit — with its verdict on that
-commit; the rejected rewrite is recorded beside it, and the round stays
-spent. A set whose failing cases the audit counted has no confirmed gap
+reads or a file no graph reads adds nothing to what is required. And
+(4) its re-audit counts no finding: a set still typed broken after its
+rewrite is settled whole, which would stop its confirmed gap gating as
+surely as a passing rewrite. Keeping the original keeps the gap only
+when the original is not itself settled: an original whose audit
+counted a finding is marked broken if kept, so it keeps no gap, and its
+rewrite is judged as before. Otherwise the original set is kept — its
+files, scope, operator acceptance, task-required controls and audit —
+with its verdict on that commit; the rejected rewrite is recorded beside
+it, and the round stays spent. A confirmed gap therefore always keeps
+gating, unless the original's own finding settles the set — per-set
+settlement, which this rule does not change. A set whose failing cases
+the audit counted has no confirmed gap
 and is rewritten exactly as before, whether or not the rewrite then
 passes: a trigger the audit agrees with is the case a rewrite exists
-for. Reach is read at the level of modules, not cases: a rewrite
-importing the same modules with fewer cases is held to (1) and (2)
-alone. A wrongly confirmed gap with nothing against it costs a kept
+for.
+
+A rewrite's outcome is its verdict, so it is recorded only with that
+verdict. The rewrite is judged — measured on the commit, re-audited and
+checked against the original's confirmed gaps — as a candidate beside
+the set, and becomes the set only in the save that records its outcome;
+its round's charge stays open until then. A crash anywhere before that
+save leaves the original set and an open charge, which the resume's load
+hands back once (§13 *A round a crash interrupted hands its charge
+back, once*), so the set is rewritten and judged again. No resume can
+find a rewrite standing in the set unjudged — a resume whose verdict the
+unjudged rewrite passed would never reach the audit pass that could
+judge it. Reach is read at the level of modules, not cases: a rewrite
+importing the same modules with fewer cases is held to (1), (2) and
+(4) alone. A wrongly confirmed gap with nothing against it costs a kept
 failing set — an unconverged run at worst, never a false done. Measured
 (leerie 0.113.445, a TypeScript repository): before any repair round,
 all three samples typed every failing case of two sets — reading stored

@@ -80339,12 +80339,15 @@ def _rewrite_lost_gap(repo: str | Path, rev: str, original: dict,
                       result: dict, reaudit: dict | None) -> dict | None:
     """Whether a valid rewrite of a set lost a gap the audit confirmed on
     the original (DESIGN §8 *A rewrite never loses a confirmed gap*):
-    None when there is none to lose or the rewrite, judged on the same
-    commit `rev`, fails, fails with a confirmed gap of its own, and reaches
-    every production file the original's confirmed cases' own code imports
+    None when there is none to lose — no confirmed gap, or an original its
+    audit counted a finding in, which kept is settled as broken — or the
+    rewrite, judged on the same commit `rev`, fails, fails with a confirmed
+    gap of its own, is not typed broken by its re-audit, and reaches every
+    production file the original's confirmed cases' own code imports
     (`_case_import_text`); else `{why, confirmed}`, with `unreached` for a
     reach the rewrite lost."""
-    confirmed = _audit_confirmed_gaps(audit, triggers)
+    confirmed = ([] if (audit or {}).get("findings")
+                 else _audit_confirmed_gaps(audit, triggers))
     if not confirmed:
         return None
     lost = {"confirmed": sorted(c["case"] for c in confirmed)}
@@ -80355,6 +80358,10 @@ def _rewrite_lost_gap(repo: str | Path, rev: str, original: dict,
     theirs = _audit_confirmed_gaps(reaudit or {}, [])
     if not theirs:
         return {"why": "no_confirmed_gap", **lost}
+    # A set its re-audit types broken is settled whole: its own confirmed
+    # gap would stop gating with the rest of it.
+    if (reaudit or {}).get("findings"):
+        return {"why": "broken", **lost}
     # Production code only: a test or test-support module the original
     # imported is no code path of the gap.
     try:
@@ -86444,12 +86451,14 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
     exactly one rewrite at the run's own start (`acceptance_rewrite_rounds`);
     no trigger drops a case. The rewritten set is re-judged on the same
     tree; a set still typed broken (by the audit) after its rewrite is
-    marked `broken`. A rewrite that loses a gap the audit confirmed on the
-    original is not kept (`_rewrite_lost_gap`; DESIGN §8 *A rewrite never
-    loses a confirmed gap*). Returns `final` with each rewritten set's new
-    verdict.
-    State is saved after every step, so a resume never repeats a rewrite,
-    and a set's audit recorded on this commit is read, never taken again.
+    marked `broken`. A rewrite is judged as a candidate beside the set and
+    is not kept when it loses a gap the audit confirmed on the original
+    (`_rewrite_lost_gap`; DESIGN §8 *A rewrite never loses a confirmed
+    gap*). Returns `final` with each rewritten set's new verdict.
+    State is saved after every step, so a resume never repeats a rewrite
+    that reached its outcome — one cut off before it has its charge handed
+    back and is rewritten — and a set's audit recorded on this commit is
+    read, never taken again.
 
     `claims` (set index → a delivery re-drive fixer's claims about its
     cases; DESIGN §8 *A held-out case a fixer says is the set's own is
@@ -86630,36 +86639,28 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                 _rewrite_note(triggers))
             rw = s_["rewrite"]
             rw["retried_empty"] = bool(new.get("retried_empty"))
-            # The rewrite's outcome is its verdict: saved with it below.
-            _close_round_charge(st, rw.get("charge"))
+            broken = False
             if new.get("valid"):
-                rw["outcome"] = "replaced"
-                rw["original"] = {k: s_.get(k) for k in _SET_FIELDS}
-                for k in _SET_FIELDS:
-                    s_[k] = new.get(k)
+                # A rewrite's outcome is its verdict (DESIGN §8 *A rewrite
+                # never loses a confirmed gap*): it is judged as a
+                # candidate beside the set, which stays the original until
+                # the save that records the outcome. A crash before that
+                # save leaves the original and the round's charge open, so
+                # the resume's load hands the round back.
+                cand = {k: v for k, v in s_.items()
+                        if k not in ("scope", "operator_accepted",
+                                     "task_required")}
+                cand.update({k: new.get(k) for k in _SET_FIELDS})
                 # A replaced set is a new set: its scope is typed afresh.
-                rw["original"]["scope"] = s_.pop("scope", None)
-                # And the operator's acceptance stays with the tests it
-                # named (DESIGN §8 *An operator accepts a held-out case*).
-                if "operator_accepted" in s_:
-                    rw["original"]["operator_accepted"] = s_.pop(
-                        "operator_accepted")
-                # As do the control cases the task requires breaking
-                # (DESIGN §8 *A held-out control case a change breaks is
-                # judged against the task before any repair restores it*).
-                if "task_required" in s_:
-                    rw["original"]["task_required"] = s_.pop(
-                        "task_required")
                 await _acceptance_scope_judge_sets(
-                    task, st, caps, models, efforts, [s_])
-                _save()
+                    task, st, caps, models, efforts, [cand])
                 (res,) = await _evaluate_acceptance_sets(
-                    st, caps, staging, [s_], f"gate-rewrite-{idx}", rev=rev)
-                broken = False
+                    st, caps, staging, [cand], f"gate-rewrite-{idx}",
+                    rev=rev)
                 again: dict | None = None
                 if not res.get("passed") and not res.get("unmeasured"):
                     again = await _acceptance_audit_on_rev(
-                        st, caps, models, efforts, tree_of, rev, s_,
+                        st, caps, models, efforts, tree_of, rev, cand,
                         f"reaudit-{idx}", tree_note=tree_note)
                     # Reconciled against the other sets' recorded verdicts
                     # (copies: their own records stand as acted on).
@@ -86668,38 +86669,44 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                             if i != idx}, idx: again})
                     if more:
                         acc.setdefault("audit_conflicts", []).extend(more)
-                    s_["audit"] = _record(again)
-                    broken = bool(again["findings"])
-                # A rewrite never loses a gap the audit confirmed on the
-                # original (DESIGN §8 *A rewrite never loses a confirmed
-                # gap*): judged on this same commit, it must still catch it.
                 lost = await _off_loop(
-                    _rewrite_lost_gap, _run_repo(st), rev, rw["original"],
-                    audit, triggers, s_, res, again)
+                    _rewrite_lost_gap, _run_repo(st), rev,
+                    {k: s_.get(k) for k in _SET_FIELDS}, audit, triggers,
+                    cand, res, again)
                 if lost:
-                    original = rw.pop("original")
-                    rw["rejected"] = {
-                        "set": {k: s_.get(k) for k in _SET_FIELDS},
-                        "result": res, "lost": lost,
-                        **({"audit": _record(again)} if again else {})}
-                    for k in _SET_FIELDS:
-                        s_[k] = original.get(k)
-                    for k in ("scope", "operator_accepted",
-                              "task_required"):
-                        if original.get(k) is not None:
-                            s_[k] = original[k]
-                        else:
-                            s_.pop(k, None)
-                    s_["audit"] = _record(audit)
                     rw["outcome"] = "kept_original"
                     rw["reason"] = "lost_confirmed_gap"
+                    rw["rejected"] = {
+                        "set": {k: cand.get(k) for k in _SET_FIELDS},
+                        "result": res, "lost": lost,
+                        **({"audit": _record(again)} if again else {})}
                     res = results[idx]
-                    broken = bool(audit["findings"])
+                    # Found only for an original its audit counted nothing
+                    # in: kept, it is not broken, and its gap gates.
                     log(f"  acceptance set {idx}: its rewrite lost a gap "
                         f"the audit confirmed ({lost['why']}"
                         + (f": {', '.join(lost['unreached'])}"
                            if lost.get("unreached") else "")
                         + ") — the original set is kept")
+                else:
+                    rw["outcome"] = "replaced"
+                    rw["original"] = {k: s_.get(k) for k in _SET_FIELDS}
+                    rw["original"]["scope"] = s_.pop("scope", None)
+                    # The operator's acceptance stays with the tests it
+                    # named (DESIGN §8 *An operator accepts a held-out
+                    # case*), as do the control cases the task requires
+                    # breaking (DESIGN §8 *A held-out control case a change
+                    # breaks is judged against the task before any repair
+                    # restores it*).
+                    for k in ("operator_accepted", "task_required"):
+                        if k in s_:
+                            rw["original"][k] = s_.pop(k)
+                    for k in (*_SET_FIELDS, "scope"):
+                        if k in cand:
+                            s_[k] = cand[k]
+                    if again is not None:
+                        s_["audit"] = _record(again)
+                        broken = bool(again["findings"])
             else:
                 rw["outcome"] = "kept_original"
                 rw["reason"] = str(new.get("reason")
@@ -86711,6 +86718,9 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                 log(f"  acceptance set {idx}: still typed broken after its "
                     "rewrite — not chased again, kept out of the next run's "
                     "residual")
+            # The outcome is the round's verdict: its charge closes in the
+            # same save.
+            _close_round_charge(st, rw.get("charge"))
             rw["result"] = res
             results[idx] = res
             _save()
