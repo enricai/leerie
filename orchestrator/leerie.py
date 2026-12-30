@@ -1622,21 +1622,34 @@ _JUDGE_READ_BASE = "WebSearch,WebFetch"
 #   --disallowedTools (hard, DISALLOWED_TOOLS) — removes tools from the
 #       model's context; survives --dangerously-skip-permissions; a second
 #       layer under --tools.
+# The readers every read-only worker holds, whichever list it is on (DESIGN
+# §8 *A read-only worker has every reader*): a worker that reads pipes into
+# `tail`, slices with `sed -n` or `awk` and trims with `cut` on any list, and
+# a verb missing from one list was refused there at the permission prompt
+# while the worker beside it ran the same command (the base-tree list had no
+# `tail`, the inspect list no `sed -n`, `awk`, `sort` or `cut`). Each is a
+# `Bash(<verb>:*)` rule; the lists differ only where a discipline needs it.
+# Every one writes only where the worker's grant writes (I5); `ls`, `cat`
+# and `head` lead, as the reader payload states them.
+READER_VERBS = ("ls", "cat", "head", "tail", "wc", "grep", "rg", "file",
+                "stat", "echo", "sed -n", "awk", "sort", "cut")
+_READER_RULES = (",".join(f"Bash({v}:*)" for v in READER_VERBS)
+                 + ",Bash(pwd)")
+# The git verbs that read history — objects and refs — and write nothing,
+# for a worker not held to one tree (the inspect list). `git grep` searches
+# the tracked files, as `grep`/`rg` search the tree: without it a judge asked
+# to confirm "no site names in the code" was refused at the permission prompt
+# and voted unmet for want of the search (measured 2026-11-05: the refusal in
+# 13 runs' logs; 7f2dfa66's item 0 evidence reads "I could not run a
+# site-name search here, because git grep needed approval"). `cat-file`, `ls-tree`, `rev-parse`, `merge-base` and
+# `blame` read what `git show` and `git log` read, through the same
+# text-conversion drivers.
+INSPECT_GIT_VERBS = ("log", "show", "diff", "status", "branch", "ls-files",
+                     "grep", "cat-file", "ls-tree", "rev-parse", "merge-base",
+                     "blame")
 INSPECT_TOOLS = (
-    f"{_JUDGE_READ_BASE},"
-    "Bash(ls:*),Bash(find:*),Bash(cat:*),Bash(head:*),Bash(tail:*),"
-    "Bash(wc:*),Bash(grep:*),Bash(rg:*),Bash(file:*),Bash(stat:*),"
-    "Bash(tree:*),Bash(pwd),Bash(echo:*),"
-    "Bash(git log:*),Bash(git show:*),Bash(git diff:*),"
-    "Bash(git status:*),Bash(git branch:*),Bash(git ls-files:*),"
-    # `git grep` searches the tracked files, as `grep`/`rg` above search the
-    # tree, and reads nothing `git show` cannot. Without it a judge asked to
-    # confirm "no site names in the code" was refused at the permission
-    # prompt and voted unmet for want of the search (measured 2026-11-05:
-    # the refusal in 13 runs' logs; 7f2dfa66's item 0 evidence reads "I
-    # could not run a site-name search here, because git grep needed
-    # approval").
-    "Bash(git grep:*)"
+    f"{_JUDGE_READ_BASE},{_READER_RULES},Bash(find:*),Bash(tree:*),"
+    + ",".join(f"Bash(git {v}:*)" for v in INSPECT_GIT_VERBS)
 )
 # NotebookEdit sits here with Write/Edit rather than in DISALLOWED_TOOLS.
 # The tempting argument for denying it — judgment workers can reach a file
@@ -1709,26 +1722,23 @@ PAYLOAD_ONLY_TOOLS = "Read"
 # §8 *A reader's grant names the form its prompt prescribes, as the CLI
 # reads it*).
 TREE_READER_TOOLS = (
-    f"{_JUDGE_READ_BASE},"
-    "Bash(ls:*),Bash(cat:*),Bash(head:*),Bash(wc:*),Bash(grep:*),"
-    "Bash(rg:*),Bash(file:*),Bash(stat:*),Bash(pwd),Bash(echo:*),"
+    f"{_JUDGE_READ_BASE},{_READER_RULES},"
     "Bash(git show HEAD:**),Bash(git diff:*),Bash(git status:*),"
-    # The read-only verbs a reader of the tree reaches for. Never without the
-    # PreToolUse hook `_worker_guard` gives this exact list
-    # (`_tree_reader_hook_settings`): it drops a leading `cd` into the
+    # Never without the PreToolUse hook `_worker_guard` gives this exact
+    # list (`_tree_reader_hook_settings`): it drops a leading `cd` into the
     # worker's own cwd, which the CLI otherwise refuses as a compound. Its
     # `git grep` keeps discipline (1) above as every base-tree reader's git
     # does (`_base_tree_git_denial`).
-    # Measured (bench LB re-run 3, these verbs and the hook against the list
-    # without them, on the delivery judge): its unread item-samples 69 -> 17
-    # of 276, its refusals 53 -> 30, the hook denied no call. The verbs write
-    # nothing these workers could not write already: no base-tree reader
-    # commits, so its grant writes only its own directories
-    # (`_worker_grants`), and `awk`'s `system()`, `sed`'s `w`, `sort -o` and
-    # `git grep -O` reach no tree and no run state; and a git they start
-    # finds no commit but the reader's own (`_reader_repo_dir`).
-    "Bash(git grep:*),Bash(sed -n:*),Bash(awk:*),Bash(sort:*),Bash(cut:*),"
-    "Bash(git ls-files:*)"
+    # Measured (bench LB re-run 3, `git grep`, `git ls-files`, `sed -n`,
+    # `awk`, `sort`, `cut` and the hook against the list without them, on
+    # the delivery judge): its unread item-samples 69 -> 17 of 276, its
+    # refusals 53 -> 30, the hook denied no call. The verbs write nothing
+    # these workers could not write already: no base-tree reader commits, so
+    # its grant writes only its own directories (`_worker_grants`), and
+    # `awk`'s `system()`, `sed`'s `w`, `sort -o` and `git grep -O` reach no
+    # tree and no run state; and a git they start finds no commit but the
+    # reader's own (`_reader_repo_dir`).
+    "Bash(git grep:*),Bash(git ls-files:*)"
 )
 
 
@@ -41370,12 +41380,22 @@ def _reader_command_granted(command: object, reader: Mapping, *,
     §8 *A reader's grant holds in every shape the shell composes it*), or
     — with `runs` — one `runs(words, cwd)` grants, `cwd` being where a
     granted `cd` left the command (the falsifier's probe runs, DESIGN §8 *A
-    falsifier's shell runs its probe and reads*). Reads only shell-command
-    strings. False on anything it cannot read."""
+    falsifier's shell runs its probe and reads*). For a base-tree reader
+    (`reader["revisions"]` a list) a git rule is matched at its verb: the
+    commits it names are `_base_tree_git_denial`'s, applied first. Reads
+    only shell-command strings. False on anything it cannot read."""
     try:
         if not isinstance(command, str) or not command.strip():
             return False
         allow = [p for p in reader.get("allow") or [] if isinstance(p, str)]
+        if isinstance(reader.get("revisions"), list):
+            # A base-tree reader's git is granted at its verb: which commits
+            # it names is `_base_tree_git_denial`'s, which the hook applies
+            # before it allows anything, so `git show <its base>:<path>` is
+            # as granted as `git show HEAD:<path>`.
+            allow = [f"git {p.split()[1]} *"
+                     if len(p.split()) > 1 and p.split()[0] == "git" else p
+                     for p in allow]
         root_r = os.path.realpath(root)
         cur = cwd
         segs = _shell_subcommands(command)
@@ -94074,8 +94094,8 @@ def _format_pr_review_section(st: "State",
 # settled, trusted answer is applied; anything else stops and asks.
 #
 # The resolver's tools, as benched (B2 argv): the judges' inspect bucket
-# plus file reads and `git blame`.
-INTENT_RESOLVER_TOOLS = f"{INSPECT_TOOLS},Read,Grep,Glob,Bash(git blame:*)"
+# (whose history readers include `git blame`) plus file reads.
+INTENT_RESOLVER_TOOLS = f"{INSPECT_TOOLS},Read,Grep,Glob"
 INTENT_RESOLVER_MAX_TURNS = 60
 # DESIGN §9 (#1032): a set-aside's claim about the code (`incorrect`) is
 # decided by a strict majority of this many independent resolver draws, as

@@ -24,7 +24,10 @@ from tests.conftest import REPO_ROOT, fake_run_dir, fake_state_root, run_git_out
 HOOK = REPO_ROOT / "scripts" / "tree-reader-hook.py"
 WORKER_SHELL = REPO_ROOT / "scripts" / "worker-shell.py"
 
-# The verbs bench LB re-run 3 measured (arm RO+), in its order.
+# The verbs bench LB re-run 3 measured (arm RO+). Since every read-only list
+# shares one set of readers (DESIGN §8 *A read-only worker has every
+# reader*), `sed -n`, `awk`, `sort` and `cut` sit with the other readers:
+# the grant holds each, where in the list is not part of it.
 MEASURED_VERBS = ("Bash(git grep:*)", "Bash(sed -n:*)", "Bash(awk:*)",
                   "Bash(sort:*)", "Bash(cut:*)", "Bash(git ls-files:*)")
 
@@ -137,9 +140,9 @@ def test_the_hook_the_orchestrator_writes_is_leeries(leerie):
 # --- the list, and what reaches the worker's argv -------------------------------
 
 
-def test_the_list_ends_with_the_measured_verbs(leerie):
-    assert leerie.TREE_READER_TOOLS.split(",")[-len(MEASURED_VERBS):] == list(
-        MEASURED_VERBS)
+def test_the_list_holds_the_measured_verbs(leerie):
+    assert [v for v in MEASURED_VERBS
+            if v not in leerie.TREE_READER_TOOLS.split(",")] == []
 
 
 def _spawn(leerie, monkeypatch, tmp_path, *, allowed_tools, schema_key,
@@ -192,7 +195,7 @@ def test_a_tree_reader_gets_the_verbs_and_the_hook(
     allowed, settings = _spawn(leerie, monkeypatch, tmp_path,
                                allowed_tools=leerie.TREE_READER_TOOLS,
                                schema_key=worker)
-    assert allowed[-len(MEASURED_VERBS):] == list(MEASURED_VERBS)
+    assert [v for v in MEASURED_VERBS if v not in allowed] == []
     # The reader's grant hook (`forbidden-command-hook.py`, DESIGN §8 *A
     # reader's grant holds in every shape the shell composes it*), then the
     # tree reader's own.
