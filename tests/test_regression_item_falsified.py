@@ -123,10 +123,11 @@ def test_no_leads_leaves_the_payload_byte_for_byte(leerie):
 
 # === the real falsifier, base against head =================================
 
-def _repo(tmp_path: Path, own_src: str) -> tuple[Path, str, str]:
+def _repo(tmp_path: Path, own_src: str, *,
+          final_src: str = BUGGY) -> tuple[Path, str, str]:
     """A run that starts with `own_src` as calc.py and ends on a commit
-    where `add` subtracts, a lockfile-sized generated file and a test file
-    changed beside it."""
+    where it is `final_src` (`add` subtracts), a lockfile-sized generated
+    file and a test file changed beside it."""
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
@@ -145,7 +146,7 @@ def _repo(tmp_path: Path, own_src: str) -> tuple[Path, str, str]:
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "own start")
     own = _git(repo, "rev-parse", "HEAD")
-    (repo / "calc.py").write_text(BUGGY + "\n# CHANGEDMARK\n")
+    (repo / "calc.py").write_text(final_src + "\n# CHANGEDMARK\n")
     (repo / "generated.json").write_text(
         '{"first": 1,\n' + '"x": 1,\n' * 5000 + '"BIGMARK": 1}\n')
     (repo / "test_extra.py").write_text("# TESTMARK\n")
@@ -155,8 +156,8 @@ def _repo(tmp_path: Path, own_src: str) -> tuple[Path, str, str]:
 
 
 def _regression_env(leerie, tmp_path, monkeypatch, own_src: str, *,
-                    items=(TID,), findings=()):
-    repo, own, sha = _repo(tmp_path, own_src)
+                    items=(TID,), findings=(), final_src: str = BUGGY):
+    repo, own, sha = _repo(tmp_path, own_src, final_src=final_src)
     st = _st(leerie, tmp_path, repo, own, required_items=list(items))
     if findings:
         st.data["pr_review"] = {"findings": list(findings)}

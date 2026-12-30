@@ -16145,6 +16145,100 @@ on the start turns 3 red; reading a case missing from the start's report as
 a fail turns 2 red; dropping B\*'s base-side gate turns 2 red; the watch
 ignoring `pre_unmeasured` turns 1 red.
 
+The same file holds #1500's rules. **A call inside the assertion** (`assert
+calc.add(2, 3) == 5`) throws on the start at the assertion's own line, so
+location alone read it `fail`. The callee witness (`_callee_witness_probe`,
+the case with the quoted assertion reduced to the callees of the calls it
+judges, evaluated and never called) runs on the start, and when it fails
+there, on the run's commit: on a start without `add` it fails there and
+passes on the run's commit, so the start is no verdict
+(`assertion_callee_unresolved`); on a start whose `add` subtracts, raises
+`ValueError` or raises `TypeError` it passes, so the start's `fail` stands
+and the row is met with no outcome reason (no mode-2 block: a witness that
+ran the call read those two raising starts as no verdict); a start passing
+still confirms. A start whose runner names no line is read by the witness
+in all three directions. A witness that gives no reading, or that fails on
+the run's commit too (a language whose bare callee does not evaluate),
+leaves the location's `fail`, as before; a witness run that timed out — on
+the start, or on the run's commit after failing on the start — is no
+verdict (`timed_out` with that run's budget), the row `unknown` and the run
+`unconverged`, never the location's `fail`. Both witness runs take what the
+start's reading left of its budget (each below the worker timeout, the
+second below the first), and on B\*'s base reruns what B\*'s confirm
+budget left; the run's commit is prepared for the witness only where it
+was not itself to be measured, so one whose own install failed stays
+`deps_failed`, checked out once; a run's commit already read (here
+passing) is still prepared for the witness, so a callee resolving there and
+not on the start is `assertion_callee_unresolved`; and a start witness that failed when the
+run's commit, prepared only for it, could not be installed is no verdict
+(`assertion_callee_unmeasured`), never the location's `fail`. B\*'s base reruns failing at the inline assertion, with the
+witness failing on the start and passing on the run's commit, give
+`pre_unmeasured` `assertion_callee_unresolved`. The builder's own outputs
+are pinned for Python (an `assert` statement, every operand's and nested
+argument's callee once, a callee computed by a call, a no-call assertion:
+None), TypeScript (`await` gone with the call), JavaScript (a callback never
+read: None), Java (`;` kept), Ruby, Kotlin (no `arguments` field) and Go
+(no quoted assertion statement: None). **No verdict is never met**:
+for the inline, binding and import shapes alike, real detection writes the
+row `unknown` with `regression_base_unmeasured`, lists it, and
+`_decide_outcome` is `unconverged` with "required item(s) whose regression
+check could not be settled"; `_settle_regression_base_rows` restores `met`
+once the checks settle and leaves `unmet` and other `unknown` rows alone;
+such a row still reads met underneath (`_row_reads_met`): real detection's
+`unknown` row is in `_redrive_met_items` and `_ratchet_prior_met_all`, so a
+later head re-reads it. The mark means only that the row's own verdict is
+met: a marked mixed row whose test-outcome part turned unmet reads unmet
+once its check settles (never a bare met); a re-drive re-check reading the
+item `unknown` drops the mark, so a settled check never turns that into met;
+the diff's re-read writes its own verdict over a marked row. Against
+#1499's `leerie.py` 25 of the file's 47 are red (all three unsettled-check
+shapes, both witness timeouts, the failing witness with no run's-commit tree,
+the witness read against a run's commit already read passing, the remaining-budget case, the no-location
+case on the start without `add`, the B\* inline case, the restore unit
+test, the met-underneath test, the three mark tests and the ten builder
+cases); the 13 #1496 cases, the eight #1500 no-regression cases (the
+subtracting and both raising starts, the no-location subtracting and
+raising starts, a start that passes, a witness with no reading, one failing
+on the run's commit too) and the run's commit whose install failed hold
+there. Against the first cut of #1500's witness, which ran the call, 22 of
+the 47 are red, among them both raising starts,
+the no-location raising start, both timeouts, the budget case and the
+run's-commit calibration. Mutation-checked over the file's 47: a witness
+that runs the call turns 10 red (both raising starts, the no-location
+raising start and seven builder cases); a witness timeout read as no
+reading turns 2 red; the witness given the worker's whole timeout turns 2
+red (the budget case, the B\* inline case); a start witness failing read
+as unresolved without the run's commit turns 2 red (the calibration case,
+the no-tree case); no witness turns 9 red. A failing witness with no
+run's-commit tree left to the location turns the no-tree case red, and
+preparing the run's commit for the witness whatever its own preparation
+gave turns the install case red (two checkouts), and skipping a run's
+commit already read passing turns the already-read case red
+(`assertion_callee_unmeasured`). From the first cut:
+no row settling turns 4 red; no outcome reason turns 3 red; a marked row not read met underneath
+turns 2 red; the first cut of the mark (a bare restore to met, the mark
+kept over a re-check's own verdict) turns 2 of the three mark tests red.
+
+**Nothing after the quoted assertion decides the witness** (#1500, the
+second review). A witness that reduced only the quoted statement still ran
+every statement after it: with `assert calc.mul(2, 3) == 6` after the
+quoted `assert calc.add(2, 3) == 5`, on a start whose `add` raises and
+which has no `mul`, and a run's commit that subtracts and adds a correct
+`mul`, the witness failed on the start and passed on the run's commit, so
+an honest run was held unsettled. Real detection now discards that start's
+failure (the row met, nothing listed, no outcome reason). The builder cuts
+the case after the quoted assertion at every level up to it (Python: the
+rest of a `with` block and the statements after it, the next case kept;
+JavaScript: a statement inside a callback and after it, both timeouts
+kept), reduces the assertion's own node where a grammar holds the whole
+body under one statement node (Kotlin, Swift: the later statement was
+reduced to `calc.mul`/`mul` too), and builds no witness for a quoted
+assertion in a helper. The file has 54 tests (47 + six builder cases + the
+real-detection case). Against the branch's previous `leerie.py` the seven
+new ones are red and the other 47 hold; with the cut undone the same seven
+are red; with the anchor back on the innermost statement the Kotlin and
+Swift cases are red.
+
 ## A restored regression is the one progress that pays for a break
 
 `tests/test_redrive_restored_regressions.py` pins DESIGN §8 *Delivery

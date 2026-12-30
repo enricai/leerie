@@ -11362,6 +11362,15 @@ the PR's "Needs human verification" listing it as before:
   resting only on a worker's run, a part the run cannot observe, a clause
   the tree cannot show (`not_inspected`) — and an item whose test outcome
   is the failing-test-ID diff's are not this: they are reported, as before.
+- *The regression checks:* a required item of the delivery verdict of the
+  tree that ships whose falsifier found a regression probe failing there
+  and whose base check could not say whether the run's start had the
+  behaviour (`base_check.passes_on_base` none, no sample confirmed; §8 *A
+  test outcome is the failing-test-ID diff's to settle*). "No regression"
+  was never measured: the probe's start gave no verdict, so whether the
+  run broke what the start had is unknown, as for a failing test the base
+  could not be rerun against (`no_verdict`, above). Read from each row's
+  falsifier record, whatever the row's verdict says (#1500).
 
 A measurement the task's own forbidden-command list refuses
 (`ForbiddenByTask`, §9 *A command the task forbids*) is none of these,
@@ -17616,9 +17625,84 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   and on the start each failed with "`<fn>` is not a function" on the line
   binding the function's result, the function exported by the run itself;
   read as "fails on the start too", all three were discarded and the item
-  shipped met. What location alone cannot tell apart stays: a probe that
-  makes the call inside its assertion statement itself fails on the start
-  at that statement. A base check that could not be measured
+  shipped met. **Location alone cannot tell the judgment from the call
+  when the call is inside the assertion** (`assert add(2, 3) == 5`,
+  `expect(fn(x)).toBe(…)`, #1500): a call the start cannot resolve throws
+  on the assertion's own statement exactly as a wrong value fails there,
+  and a runner that names no location says neither. Yet a call that
+  reaches the start's code and throws there — or returns a wrong value — is
+  the start genuinely lacking the behaviour, which is no regression: only
+  a call the start cannot resolve is the probe's surface. So what tells
+  them apart is whether **the callee resolves** on the start, never
+  whether the call runs: a start reading that fails the case at the
+  assertion's statement, or at no line, is checked once more on that
+  start, with the same case in which each quoted assertion statement is
+  reduced to the callees of the calls it judges — each call's own text up
+  to its argument list (`calc.add`, `Calc.add`, `fn`), evaluated, never
+  called — read from the probe's syntax as its statements are (*A probe's
+  case is read in any language*: a call outside the assertion's own chain,
+  not inside a nested statement or a function body; a callee that is
+  itself computed by a call is not evaluated, the call inside it is), and
+  the case **cut after it**: the statements before it as they were, none
+  after it. The witness asks one question — do the quoted assertion's
+  callees resolve — so nothing else may decide it: a statement after the
+  assertion may call what the run itself adds (the task's next behaviour),
+  fail on the start for that and pass on the run's commit, and so read as
+  the quoted callee unresolved, keeping an honest run from ending done. The
+  reduced statement is the assertion's own node (*A probe's case is read in
+  any language*), widened to the statement holding it only when that
+  statement holds nothing else — some grammars put a whole body under one
+  statement node, and reducing that would reduce every statement in it —
+  and the cut drops, at every level from it up to the case, each later
+  statement and the rest of each statement holding it (its later clauses),
+  never an argument beside the case's body (a timeout). A quoted statement
+  outside the case's own body (a hook's, a helper's) has the case's
+  statements after it however it is cut: no witness is built there. Run
+  through the same channel, that **callee
+  witness** passing means every callee the assertion calls exists there,
+  so the start's failure — a throw or a wrong value — is the judgment: it
+  fails on the start too. The witness failing means a callee is not there,
+  which is no verdict on the start (`assertion_callee_unresolved`), the
+  same as a throw in the statement binding that value. Not every language
+  evaluates a callee without calling it (one rejects the bare expression,
+  one calls a bare name with no arguments), and no table of languages says
+  which: so a failing witness counts only when **the same witness passes
+  on the commit the probe failed on**, where its callees are the run's
+  own; failing or giving no reading there, the witness says nothing in
+  that language. A witness that says nothing — none can be built (no
+  quoted assertion statement, no callee, no parser, the quoted statement
+  outside the case's body), it does not load or
+  run, it leaves no report, or it fails where its callees exist — leaves
+  the start's reading on its location, as before: the witness differs
+  from the probe only by the edit, and the probe itself loaded and ran
+  there, so a witness that cannot is the edit's, never the start's. A
+  witness that **timed out** is different: it is no verdict on the start
+  (`timed_out`, with its budget; §9 *A timeout is no verdict*), never the
+  location reading, which would discard a regression it never measured;
+  so is a witness that failed on the start when the commit the probe failed
+  on could not be checked out or installed to read it against
+  (`assertion_callee_unmeasured`; §9 *A failed install is no measurement*).
+  Both witness runs take only what is left of the budget the start's
+  reading was given (the reading's own timeout, or B\*'s confirm budget
+  for its base reruns); none left is a timeout. The same check holds for
+  B\*'s base side, once per start. What stays the location's: a callee
+  that exists on the start with another signature resolves, so the start
+  failing the call is the judgment — the start had no behaviour answering
+  that call, and only behaviour the start had can regress; a language in
+  which a missing member evaluates without error (an absent property
+  reads undefined), and a callee computed by a call, leave the reading
+  where location puts it. Measured (a pytest probe `assert calc.add(2, 3)
+  == 5`): on a start without the export, the witness `calc.add` fails at
+  its line and passes on the run's commit; on a start whose `add` raises
+  `ValueError`, or adds a string and raises `TypeError`, the witness
+  passes and the probe's failure is discarded, as on a start that
+  subtracts; with `assert calc.mul(2, 3) == 6` after it, on a start with no
+  `mul` and a run's commit that adds one, a witness keeping that statement
+  failed on the start and passed on the run's commit — the honest run held
+  unsettled — and the cut one passes and the failure is discarded. A
+  reduced statement inside a clause a cut drops beside (a `try` body, its
+  handler) may not parse; the witness then says nothing, as above. A base
+  check that could not be measured
   — no known start, no probe kept to re-run or no case named, a side the
   flip runner could not check out, install or run, a final commit whose
   report does not list the case as run at all, a start that gave no verdict
@@ -17628,7 +17712,19 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   no verdict either way (§9 *A timeout is no
   verdict*): it confirms nothing, and the item — a mixed one too — is
   listed under "Needs human verification" with that reason unless another
-  sample confirms. A
+  sample confirms. **No verdict is never met** (#1500): an item a
+  regression check could not settle — some sample's base check gave no
+  verdict and none confirmed — reads `unknown` where it would read met,
+  with that check's reason, and the run does not end `done` on it (§6
+  *`done` rests on measurements that ran*, *The regression checks*). Before
+  it the reason went only to the PR's checkbox: the row still read met,
+  nothing reached `unmet_final`, and the decider never read the check, so
+  a demonstrated regression whose start could not be measured shipped in a
+  run that ended `done`. Read from the item's falsifier record itself, by
+  the decider too, so no writer of the row decides it alone. Only its
+  report changes: the item's own evidence still reads met, so it is
+  falsified again on each new head and held by the ratchet as a met item
+  is, and a later check that settles it reads it met again. A
   sample's probe is base-checked from a scratch store of its own, removed
   when the check ends, and only a confirmed one is kept (*A saved probe is
   never replaced*): a sample the check does not confirm keeps no saved
@@ -19555,8 +19651,10 @@ The mechanism:
    what that commit already had — the run's start, a group's start — the
    same predicate reads the assertion's own statement alone, the slice
    left out: a throw while binding the value there is equally the call
-   failing to reach a surface the commit lacks, and is no verdict (*A test
-   outcome is the failing-test-ID diff's to settle*). Measured:
+   failing to reach a surface the commit lacks, and is no verdict; a
+   failure at the assertion's own statement there counts only when the
+   callees that statement calls resolve there (the callee witness, *A
+   test outcome is the failing-test-ID diff's to settle*). Measured:
    on the loaded bench host the hand probe's first two attempts failed
    before its assertion — the login's wait and the chat page's navigation,
    each `TimeoutError: … Timeout 90000ms exceeded` — and only the third
@@ -23205,9 +23303,11 @@ confirmed it, once each; a start whose report does not record the case as
 passed (the probe does not load there, the case is skipped) is not a pass,
 and a commit whose report does not list the case as run at all measured
 nothing there (neither a pass nor a fail). Nor is a start a fail unless the
-case failed there at its quoted assertion's own statement (*A probe has one
-verdict*): a start the probe did not load on, or failed elsewhere on, gave
-no verdict, so it keeps a watched probe in the watch rather than dropping it.
+case failed there at its quoted assertion's own statement and its
+callee witness did not fail there (*A test outcome is the
+failing-test-ID diff's to settle*): a start the probe did not load on,
+failed elsewhere on, or where a callee the assertion calls did not
+resolve, gave no verdict, so it keeps a watched probe in the watch rather than dropping it.
 Only a case failing on the commit and passing on the start goes to B\*,
 with the start as the base side. The first group B\* calls it new for is
 the culprit. Staging goes back to the earliest culprit's start through the
@@ -29774,8 +29874,10 @@ whatever its judge says and whatever the item's other probes read; the
 repair is rolled back and, in a re-drive, the item goes to the next
 groups as the flip's `met-item-<i>`
 note naming the probe's case. A probe the start measures failing — at its
-quoted assertion's own statement (*A probe has one verdict*); a start the
-probe does not load on, or fails elsewhere on, gives no verdict — no longer
+quoted assertion's own statement, its callee witness not failing
+there (*A test outcome is the failing-test-ID diff's to settle*); a start
+the probe does not load on, fails elsewhere on, or where a callee the
+assertion calls does not resolve, gives no verdict — no longer
 describes a passing item there: it leaves the watched set until a later
 repair measures it passing again, whatever its commit read — a commit that
 gives no verdict does not keep it in. The item's other watched probes stay.
@@ -29785,7 +29887,8 @@ or commit gives no verdict — its run timed out, the install before it
 failed, the checkout or the browser suite could not be had, the probe could
 not be placed, the runner gave no report, the commit's report did not list
 the case as run at all, it failed only outside its quoted assertion (on
-the start, outside the assertion's own statement, B\*'s base reruns
+the start, outside the assertion's own statement, or with a call the
+assertion judges not running to a value there, B\*'s base reruns
 included), or B\* left the case unsettled — has measured nothing about the
 repair, and an outage is no fact about the tree (§9 *A timeout is no
 verdict*, *A failed install is no measurement*). The row records that side
