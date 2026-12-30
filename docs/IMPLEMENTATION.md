@@ -9492,7 +9492,7 @@ against the task before anything restores it*; rows below).
 | `_redrive_ci_unclosable(repo, base, head, note, reading, handed, globs=None)` | `_redrive_unclosable_files` of a red merge check (#958): `[]` unless `note` is a `ci_check` with `why` `red` or `new_diagnostics` and `reading` (its `_redrive_checks_read` entry of `head`) is a dict that is not green; its units are `reading`'s diagnostics, each to its file (before the tab, under the note's `cwd`, `os.path.normpath`). A coverage ratchet, a red gate that located nothing, no reading, a diagnostic not yet handed or a file outside the run's added tests: `[]`. |
 | `ITEM_UNCLOSABLE_REASON` | `"locations_only_in_run_added_tests"`: the `reason` of a `delivery_redrive.item_unclosable` entry (#1409). |
 | `_redrive_located_units(repo, at, note)` | A process `unmet_item` note's units at commit `at`, `{"<path>:<s>-<e>:<first 16 hex of sha256 of lines s..e of the blob at at>": path}` (`path` `os.path.normpath`; `end_line` below `start_line` or absent reads as it); `{}` when the note is not a process `unmet_item`, it carries a shown `probe` (a change to the code may close it), a location has no int `start_line` ≥ 1, or the blob at `at` is absent or shorter than `e` (#1409). |
-| `_redrive_located_attempts(ge, live)` | The notes of `live` a group attempted under the located licence (#1409): `[]` when `ge` is `rolled_back` with no `added_test_breach`; else each process `unmet_item` note with `locations` at least one of whose `_redrive_answer_keys` is not in `ge.untried.items`. |
+| `_redrive_located_attempts(ge, live)` | The notes of `live` a group attempted under the located licence (#1409): `[]` when `ge` is `rolled_back` with no `added_test_breach`; else each process `unmet_item` note with `locations` at least one of whose `_redrive_reading_keys` is not in `ge.untried.items` (a probe key's answer is no attempt under the licence). |
 | `async _redrive_record_located_handed(st, rec, ge, live, pre_sha)` | Adds the `_redrive_located_units(_run_repo(st), pre_sha, n)` (through `_off_loop`) of every `_redrive_located_attempts(ge, live)` note to `rec["located_handed"]` (sorted union); called by `_redrive_group_verdict` beside `_redrive_record_turn` when the worker did not fail, and by `_redrive_after_drive` when a decided breach rolled the group back (#1409). |
 | `_redrive_ci_record_handed(rec, notes)` | Adds every `ci_check` note's `diagnostics` in `notes` (all of them: the note shows the first `_CI_DIAG_LIMIT` and the rest are in its `diagnostics_file`) to `rec["ci_handed"][<check id>]` (sorted union); called by `_redrive_drive_and_gates` (the group loop's drive and a paused group's continuation) with the drive's `live` notes right after `_redrive_drive`, when it returned no `error` (a `WorkerError` or timeout is no attempt and hands nothing) (#958). |
 | `CI_UNCLOSABLE_REASON` | `"diagnostics_only_in_run_added_tests"`: the `reason` of a `delivery_redrive.ci_unclosable` entry (#958). |
@@ -9946,7 +9946,7 @@ Defaults in `DEFAULT_CAPS` and the per-worker `claude_p` call sites.
 | merge-check re-asks (`merge_check_reasks`) | 2 | `_merge_check_gate`: how many times a round's worker whose commit turned a gating merge check red (`_ci_round_regressions(…).broke`, B\* against the round's start) is re-asked — its own CLI session resumed by `_clean_tree_reasker` (`kind="checks"`), one worker each — before the ratchet decides the round (DESIGN §8 *A round's worker sees the merge checks its commit broke*). The ratchet still rolls back a final commit left red. |
 | commit-breach re-asks (`commit_breach_reasks`) | 1 | `_commit_breach_gate`: how many times a re-drive group's worker whose own commit holds a breach no later stage of the group can license (`_redrive_commit_breaches_at`: a test file the run added changed or deleted, a shown base-form case's test closure changed, a shown set's or probe's source or path in its history, on an escalated round a finding of its escalation gate) is re-asked — its own CLI session resumed by `_clean_tree_reasker` (`kind="breach"`) — before the group is rolled back unmeasured (DESIGN §8 *A breach the group's own commit made is decided, and given back, at once*). |
 | withheld-change re-asks (`withheld_probe_reasks`) | 1 | `_withheld_change_gate`: how many times a re-drive group's worker that left HEAD on the group's start and objected to a probe it was handed as `breaks_existing_test` alone (`_redrive_withheld_probes`), or answered a solution defect it was handed `withheld` (`_redrive_withheld_defects`, #1067), is re-asked — its own CLI session resumed by `_clean_tree_reasker` (`kind="probe"`, or `"defect"` when it withheld no probe), one re-ask naming every probe and defect it withheld — to commit the production change, before the group is measured as it is (DESIGN §8 *Delivery re-drive* rule 4, *A shown probe is contested only by a measured conflict with an existing test*, *A fixer that withholds its change is asked again*). The key keeps its first name. Drawn in the group's round: no re-drive counter moves. |
-| untried-target re-asks (`untried_target_reasks`) | 1 | `_untried_target_gate`: how many times a re-drive group's worker that left a handed target untried — a `solution_defect` answered `not_attempted` or not answered, a handed probe (`_redrive_probe_sets`) no self-check call ran, an item key handed on a reading answered `not_attempted` or not answered (#1104) (`_redrive_untried_targets`) — is re-asked, its own CLI session resumed by `_clean_tree_reasker` (`kind="untried"`), one re-ask naming every untried target, to attempt them before anything of its commit is measured (DESIGN §8 *Delivery re-drive* rule 1 *Handing a round a target is not attempting it*; #1088). Not asked when its worker's call failed. Drawn in the group's round: no re-drive counter moves. |
+| untried-target re-asks (`untried_target_reasks`) | 1 | `_untried_target_gate`: how many times a re-drive group's worker that left a handed target untried — a `solution_defect` answered `not_attempted` or not answered, a handed probe (`_redrive_probe_sets`) no self-check call ran, an item key — a probe's or a reading's — answered `not_attempted` or not answered (#1104, #1486) (`_redrive_untried_targets`) — is re-asked, its own CLI session resumed by `_clean_tree_reasker` (`kind="untried"`), one re-ask naming every untried target, to attempt them before anything of its commit is measured (DESIGN §8 *Delivery re-drive* rule 1 *Handing a round a target is not attempting it*; #1088). Not asked when its worker's call failed. Drawn in the group's round: no re-drive counter moves. |
 | final delivery judge crash retries (`delivery_judge_crash_retries`) | 1 | `_run_delivery_detection`: a `final` judge that raises `WorkerError` or times out is asked again up to this many more times, except a read refused at its own bound (`DeliveryJudgeBudgetExceeded`), which is never retried (DESIGN §13); then its unread items are `unknown` and listed under "Needs human verification" (`delivery_judge_unknown`), never `met` (DESIGN §8 *Every post-execution verdict is of the committed tree*; review round 13 claims M1). |
 | coverage re-drive threshold (`coverage_uncovered_share`) | 0.25 | `_redrive_uncovered_subtasks`: a completed subtask is re-driven when at least this share of its changed executable lines is executed by no test, after the importing-test settle (DESIGN §9 *Changed lines no test executes are re-driven*). Rounds come from `coverage_redrive_rounds`. |
 | coverage re-drive rounds per subtask (`coverage_redrive_rounds`) | 2 | `_redrive_uncovered_subtasks`'s own per-subtask counter, `coverage_redrive[sid].drawn`, drawn through `_charge_round` by `_consume_coverage_redrive` and admitted by `_coverage_redrive_allowed` (`drawn < coverage_redrive_rounds and _redrive_time_left`); never the shared `redrive_rounds[sid]` (DESIGN §13 *One re-drive budget per subtask*: an advisory re-drive draws only an advisory budget). Worker time charged to `redrive_spent_sec`, under `redrive_budget_sec`. Exhausted → `final: "untested"`. |
@@ -11367,7 +11367,7 @@ Where each round opens and settles:
 | `conformer` | `<sid> round <n>` | after its start is measured and the round is needed | the next round's start or the loop's end (`_settle_round`) | `_axis_verdicts`: `axis:<name>` → `pass` \| `fail` \| `unmeasured`, pre then post |
 | `final conformer` | `round <n>` | same (taken over by `_resume_round` when its `_round_record` holds a `worker`) | `_end_round`, as the round ends, before its record is dropped | `_final_round_targets`: `_axis_verdicts` plus each target its prompt is handed at `fail` — `item:<i>` (`unmet_required_items`), `defect:<key>` (the previous round's `_actionable_solution_defects`, `handed_defects`), `check:<id>` (`ci_unmet`), `base-form:<file>` (`base_form`, `_final_base_form_notes`); at the end (`after`, `round_after`: what the round's own commit still shows, by kind), axes post, a defect `fail` while the round's own result still names it actionable, a check while `ci_unmet` measured after its post still names it, a base form while that measurement's `base_form` still holds it, else `pass` — `unknown` for a kind its commit was not read for (a crashed or rolled-back round) — and an item `unknown` (nothing reads it on the round's commit before the next round's start) |
 | `acceptance repair` | `round <n>` | after `gate.round_pre` (`_round_record`; taken over by `_resume_round` when it holds a `worker`) | `_settle_round`, after its rollback, if any | `_acceptance_set_verdicts`: `set:<index>` → verdict, before and on its commit; plus `_acceptance_case_verdicts(results, keys)`: `case:<index>:<file>` per failing file and `case:<index>:<file>::<case>` per failing case of its start's results, `fail`; at the end the same keys (the open record's, `_open_round_items`) → `fail` still failing, `pass` its set measured and it no longer failing, `unknown` its set unmeasured |
-| `delivery re-drive` | `r<round>g<group>` | after `in_flight` and its charge | `_settle_redrive_group` (the group's three verdict exits and its unclean exit; `failed=<error>` hands back the charge of a group whose worker's call failed and left no commit, `_refund_round_charge(reason=…)`, DESIGN §8 rule 3 *A turn is taken once*) | `_redrive_group_items(live, failing, probes, ge=None)`: every handed note — `item:<i>` (`fail`, then its `probes_after`; at a kept group's end `unknown` when the note has answer keys, `_redrive_answer_keys` — a reading no check makes before the round ends, #1104), `case:<key>` (held-out failing map; `unknown` at the end with no map), `defect:<key>`, `check:<id>`, `base-form:<file>`, `keep_both:<i>` (each `fail` at the start); at the end (`ge`, the group's entry) a rolled-back group's notes `fail`, a kept group's base form `pass` when every case is in `base_form_fixed`, keep-both `pass` when `_redrive_keep_both_kept(ge)`, a defect or check `unknown` (read only after the round) |
+| `delivery re-drive` | `r<round>g<group>` | after `in_flight` and its charge | `_settle_redrive_group` (the group's three verdict exits and its unclean exit; `failed=<error>` hands back the charge of a group whose worker's call failed and left no commit, `_refund_round_charge(reason=…)`, DESIGN §8 rule 3 *A turn is taken once*) | `_redrive_group_items(live, failing, probes, ge=None)`: every handed note — `item:<i>` (`fail`, then its `probes_after`; at a kept group's end `unknown` when the note has reading keys, `_redrive_reading_keys` — a reading no check makes before the round ends, #1104), `case:<key>` (held-out failing map; `unknown` at the end with no map), `defect:<key>`, `check:<id>`, `base-form:<file>`, `keep_both:<i>` (each `fail` at the start); at the end (`ge`, the group's entry) a rolled-back group's notes `fail`, a kept group's base form `pass` when every case is in `base_form_fixed`, keep-both `pass` when `_redrive_keep_both_kept(ge)`, a defect or check `unknown` (read only after the round) |
 | `blocked` / `coverage` / `completeness re-drive` | `<sid> round <n>` | `_mark_redrive_in_flight` | `_clear_redrive_in_flight` (`_close_redrive_round`), or the next completeness draw of the same attempt | `subtask:<sid>` → status |
 | `integration repair` | `<sid> round <n>` | after `in_round` | after `in_round` is popped | `subtask:<sid>` → `defects`, then `accepted` \| `defects` \| the verdict |
 
@@ -14882,13 +14882,17 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   recorded as `rec["base_check"] = {passes_on_base, pre, post,
   pre_unmeasured?, post_unmeasured?, reason?}`
   and `gates.passes_on_base`: True when `_redrive_probe_flips(st, caps,
-  rec, own, sha)` flips; False when measured otherwise (`pre == "fail"`,
-  `post == "pass"`, or B\* calls the case `pre_existing`), read before any
+  rec, own, sha)` flips; False when measured otherwise (`pre == "fail"` —
+  which the flip runner reads only at the quoted assertion's own statement,
+  `_rerun_probe_verdict(..., start=True)` —, `post == "pass"`, or B\* calls
+  the case `pre_existing` with no `pre_unmeasured`), read before any
   unmeasured side; None — unmeasured, with its `reason` — without a start,
   a saved probe or a `case_id`, when the flip runner raises `WorkerError`
   or `subprocess.TimeoutExpired` (reason `"the base check could not run:
   <_brief_worker_exc>"`) or raises anything else (reason `"the base check
-  raised <type name>"`), when either side is `"unmeasured"` (the reason
+  raised <type name>"`), when either side is `"unmeasured"` or carries
+  `<side>_unmeasured` (a `pre` of `pass` whose B\* `pre_existing` was not
+  at the assertion) (the reason
   names each such side, the run's start before the final tree, with the
   runner's typed `<side>_unmeasured.reason`, which `base_check` keeps as
   `pre_unmeasured?` / `post_unmeasured?`), or when B\* gave no verdict. Only True confirms. The sample's probe is saved first
@@ -16107,7 +16111,16 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   slice when it starts before that anchor, in the same function, and binds
   a name the slice reads, to a fixpoint. With no
   `steps` (facts that carry none) the slice is empty: the line rule alone,
-  as before. `confirmed` is the conjunction of every gate.
+  as before. `_falsifier_assertion_slice(steps, quoted, *, reads=True)`
+  with `reads=False` returns the anchors alone;
+  `_falsifier_failed_at_assertion(..., start=True)`,
+  `_probe_verdict(..., start=True)` and
+  `_rerun_probe_verdict(..., start=True)` read a start — a commit the probe
+  is run on to show what it already had, `_redrive_probe_flips`' `pre` —
+  through the anchors alone (DESIGN §8 *A test outcome is the
+  failing-test-ID diff's to settle*); there `_rerun_probe_verdict` returns
+  `"unread"` (never `fail`) when the probe's source or facts cannot be read
+  or no failing run is given. `confirmed` is the conjunction of every gate.
 - **Final** — `_run_ci_parity_final(leerie_dir, st, caps) -> list[dict]`,
   called by `_run_final_conformance` on each tree a round starts from and
   leaves (DESIGN §9 *A merge check's verdict reaches the final
@@ -16919,14 +16932,16 @@ stage of the group can license, keyed by the group-record field
   (`_selfcheck_calls`) ran — none when a call has an empty `subset` (it ran
   every file), and none when `calls` is None (no self-check command);
   `items`, `_redrive_untried_item_keys(live, item_answers)` — each item
-  key handed on a reading answered `not_attempted` or not at all (#1104).
+  key, a probe's or a reading's, answered `not_attempted` or not at all
+  (#1104, #1486).
 - `_untried_target_reask_note(untried) -> str` — the re-ask: nothing it
   committed has been measured yet; each defect named (`` `<key>` ``) was
   answered `not_attempted` or not answered — make the change that fixes
   it, commit it and answer it again in `defect_answers`; each probe file
   named was never run by the self-check — run it, make it pass, commit;
   each item key named was answered `not_attempted` or not answered — make
-  the change its evidence says is missing, commit it and answer it again in
+  the change its evidence says is missing (when a named key is a probe's,
+  "for a `falsifier…` key, the change that makes its probe pass"), commit it and answer it again in
   `item_answers`; never editing, skipping or loosening a test; a target attempted and not
   fixable is said in its typed answer.
 - `async _untried_target_gate(tree, live, probe_sets, answers, calls,
@@ -16948,9 +16963,10 @@ stage of the group can license, keyed by the group-record field
   group's `defect_answers` and `item_answers` through
   `_redrive_answering_reasker`); a non-empty `untried` → `ge["untried"]`.
 - `_redrive_untried_after(ge) -> {defects, probes, items}` —
-  `ge["untried"]` at the group's verdict, less each probe whose item's
-  `probes_after` reads `pass`; its `items` stay (only the judge's re-read
-  measures a reading).
+  `ge["untried"]` at the group's verdict, less each probe, and each
+  `<item>:falsifier…` key of `items`, whose item's `probes_after` reads
+  `pass`; a reading's key of `items` stays (only the judge's re-read
+  measures a reading; #1486).
 - `_redrive_untried_hand_back(rec, ge, live, charge) -> list[str]` —
   a kept group's untried targets go back: of `charge` (its
   `in_flight.handed`), the entries whose key is an untried defect, an
@@ -17038,7 +17054,7 @@ Functions:
   `other` with no row), `message` the base-form row's or
   `newv["messages"][id]`, `weighed` the case's `weighed` rows (`[]`).
 - `_redrive_unmeasured_sides(live) -> list[str]`: sorted, each
-  `solution_defect` note's `key` and each `_redrive_answer_keys(n)` of
+  `solution_defect` note's `key` and each `_redrive_reading_keys(n)` of
   `live` — the sides no check of a commit measures; a group with any never
   has its breaks handed back.
 - `_redrive_weighed_verdicts(rec, cases, sides) -> (weighed, contested)`:
@@ -17692,7 +17708,9 @@ nor void.
   probe_saved, pre, post, flip, b_star?, pre_unmeasured?, post_unmeasured?,
   error?, unchecked, unmeasured, accepted}`. `unchecked` only when it raised
   (`watch_unchecked`, a rollback). Without a flip, a side that is
-  `unmeasured` — or a `post` of `fail` with `pre` `unmeasured`, or the case
+  `unmeasured` — or a `post` of `fail` with `pre` `unmeasured`, or a
+  `pre_unmeasured` the flip runner gave a `pre` of `pass` (B\*'s base reruns
+  failed the case only outside its assertion's own statement), or the case
   in B\*'s `no_verdict` or `budget_short_unsettled` (then `post_unmeasured`
   is `{reason: "b_star_unsettled", budget_sec}`, `confirm_budget_sec`) — puts
   the item in `watch_unmeasured`: no rollback, the row not `accepted`.
@@ -18410,8 +18428,8 @@ and saved as it finishes:
   `judge.unmet_parts`), each `{requirement, kind, cites}`; `[]` for a row
   whose `verdict` is not `unmet`. At each group's start, beside
   `handed_probes`, the round records `handed_parts` — `_redrive_read_parts`
-  of the row of every item of an `unmet_item` note with answer keys in its
-  live notes. Right after `_redrive_group_verdict`
+  of the row of every item of an `unmet_item` note with reading keys
+  (`_redrive_reading_keys`) in its live notes. Right after `_redrive_group_verdict`
   returns for a group with either list that is not `rolled_back`, the round
   loop awaits `judge_defects()` (with `zero_progress_deferred`), then the
   closure `judge_items(ge)` — `_redrive_recheck_items(…,
@@ -18620,7 +18638,7 @@ and saved as it finishes:
     notes with a `reading`: nothing for a group rolled back with a commit; a
     note with a `probe` only when `probes_after` reads the item `pass`; with
     a commit, not a `solution_defect` (`defects_driven` holds it) nor an
-    item with an answer key in `untried.items`. A `keep_both_case` adds its
+    item with a reading key (`_redrive_reading_keys`) in `untried.items`. A `keep_both_case` adds its
     `item_asks` (`{ask: reading}` of the item's current note) to both.
     `roll_back_kept_from` drops `answered` of a group whose commit it
     undoes.
@@ -19077,17 +19095,25 @@ and saved as it finishes:
   and `_redrive_defect_claims` hands the three claims to the
   re-decision's adjudication.
   `_redrive_answer_keys(n) -> list[str]` is, for an `unmet_item` note,
-  `"<item_index>:<key>"` of each of its `evidence_keys` that does not start
-  with `falsifier` (the judge's reading, `untouched_paths`,
-  `passing_command`), else `[]`. `_redrive_item_answers(raw, live) ->
+  `"<item_index>:<key>"` of each of its `evidence_keys` — its probe's
+  (`falsifier…`) and each reading's (the judge's, `untouched_paths`,
+  `passing_command`) — else `[]` (#1104, #1486).
+  `_redrive_reading_keys(n) -> list[str]` is those of them that do not
+  start with `falsifier`: the keys only the judge's re-read measures, read
+  wherever an item handed on a reading is meant (`judge_items` and
+  `zero_progress_deferred_items`, the ledger's `unknown`,
+  `_redrive_unmeasured_sides`, `handed_parts`, `_redrive_record_turn`,
+  `_redrive_located_attempts`). `_redrive_item_answers(raw, live) ->
   dict[str, dict]` keeps, by key, the first entry per `item_key` that is an
   answer key of `live` and whose `answer` is in `REDRIVE_ITEM_ANSWERS =
-  ("fixed", "not_attempted", "contested_reading", "in_run_test")`, as
-  `{answer, reason?}` (`reason` cut to 1200) — an `in_run_test` answer only
-  with `_in_run_test_answer_site`'s lines, carrying them too (#1471) —,
-  recorded on the group as `item_answers` by
+  ("fixed", "not_attempted", "cannot_fix", "contested_reading",
+  "in_run_test")`, as `{answer, reason?}` (`reason` cut to 1200) — an
+  `in_run_test` answer only with `_in_run_test_answer_site`'s lines,
+  carrying them too (#1471) —, recorded on the group as `item_answers` by
   `_redrive_drive_and_gates` (DESIGN §8 rule 1, *A fixer answers every item
-  it is handed on a reading, typed*; #1104).
+  key it is handed, typed*; #1104, #1486). No answer is a measurement:
+  `cannot_fix` and `contested_reading` are recorded for a person and count
+  as tried; `in_run_test` is neither tried nor untried.
   `_redrive_untried_item_keys(live, answers) -> list[str]` is the sorted
   answer keys of `live` whose answer is `not_attempted` or absent — the
   `items` of `_redrive_untried_targets`, so they are re-asked by
@@ -19096,12 +19122,16 @@ and saved as it finishes:
   `unmet_item` note with answer keys every evidence key of which is in the
   group's `untried.items` does not join `items_driven`. `_redrive_note` lists an
   `unmet_item` note's answer keys as `item_keys` on its entry and, when any
-  note has them, adds the ITEM ANSWERS paragraph: the judge reads the item
-  again on the commit, a commit that fixes no case and leaves every such
-  item unmet is rolled back, answer each key in `item_answers` (`fixed`,
-  `not_attempted`, `contested_reading` with `reason`, `in_run_test` with
-  its `test_file`, `start_line` and `end_line`), and an item key not
-  attempted or not answered is asked again before the commit is measured. `_redrive_note(notes, *,
+  note has them, adds the ITEM ANSWERS paragraph: answer each key in
+  `item_answers` (`fixed` — naming a `falsifier…` key's probe only when a
+  probe key is handed, so a probe the fixer may not see is never hinted at —,
+  `not_attempted`, `cannot_fix` with `reason`, `contested_reading` with
+  `reason`, `in_run_test` with its `test_file`, `start_line` and
+  `end_line`); a key not attempted or not answered is asked again before the
+  commit is measured and never counted as tried; and, when a note has
+  reading keys, the judge reads the item again on the
+  commit, and a commit that fixes no case and leaves every such item unmet
+  is rolled back. `_redrive_note(notes, *,
   rnd, merged, held_names, defect_shape, selfcheck, held_previous_fix=None,
   diff_base=None)` (`diff_base` the run's base, `_diff_base(st)`, for the
   held-back control paragraph's `git diff`) opens `DELIVERY
@@ -19238,7 +19268,7 @@ and saved as it finishes:
   not `zero_progress` at its verdict, and records the sorted keys of the
   `solution_defect` notes it was handed as `zero_progress_deferred`, to be
   decided by the next judgment (`_redrive_unfixed_groups`, below); an
-  `unmet_item` note with answer keys (`_redrive_answer_keys`) counts as
+  `unmet_item` note with reading keys (`_redrive_reading_keys`) counts as
   measured too, and a group handed one that fixed nothing is not
   `zero_progress` either but records the sorted indices of those items as
   `zero_progress_deferred_items` (removed when a later take of the verdict
@@ -20008,9 +20038,11 @@ and saved as it finishes:
   sample has `via_browser_suite`; no channel then: no verdict), run by
   `_capture_failing_test_ids(serial=True, files=[rel], db=True, place=)`
   under `_held_out_section` — once on `post_sha`, then on `pre_sha` (a
-  start whose report does not list the case as `passed` is a fail; a
-  `post_sha` whose report lists it neither failing nor `passed` is
-  `"unmeasured"`) — and
+  commit whose report lists the case neither failing nor `passed` is
+  `"unmeasured"` there, `case_not_run`; a failing `pre` is `fail` only when
+  `_rerun_probe_verdict(..., start=True)` reads `fail` over its message —
+  the quoted assertion's own statement —, else `"unmeasured"`,
+  `outside_assertion`, or `facts_failed` when it reads `"unread"`) — and
   only `post: fail, pre: pass` goes to `_confirm_new_failures([case_id],
   <pre runner>, <post runner>, caps, observed="pair",
   absent_on_base="fail")` (the pre runner returns a `_SideResult`); `flip`
@@ -20023,9 +20055,13 @@ and saved as it finishes:
   `worker_timeout_sec` budget its run spent), `forbidden_by_task` (the
   task forbids the run, with `forbidden`), `no_runner_verdict` (no
   command, no report or a spawn failure), `outside_assertion`
-  (`post` failed only outside the quoted assertion, `_rerun_probe_verdict`),
-  `case_not_run` (`post`'s report lists the case neither failing nor
-  `passed`) or `b_star_unsettled` (with `confirm_budget_sec`). DESIGN §9 *A timeout is
+  (`post` failed only outside the quoted assertion, `_rerun_probe_verdict`;
+  `pre` failed outside its assertion's own statement, `start=True`; or every
+  B\* base rerun that failed the case `pre_existing` did so there, `pre`
+  then staying `pass`), `facts_failed` (`pre`: the start gate could not read
+  the probe's facts), `case_not_run` (the side's report lists the case
+  neither failing nor `passed`; on `pre` also a B\* `pre_existing` with no
+  base rerun failing the case by name) or `b_star_unsettled` (with `confirm_budget_sec`). DESIGN §9 *A timeout is
   no verdict*: before a side runs, a record in `blt_timeouts` under
   `_flip_probe_timeout_key(probe bytes, channel, sha, budget)` (axis
   `flip-probe`; no case: the run is the whole probe file, the same for every
@@ -20039,11 +20075,17 @@ and saved as it finishes:
   channel, sha)` (no budget) serves its `verdict` (`pass` | `fail`) without
   its checkout, install or run (logged "the probe's case already read
   <verdict> on <sha> [under B*] — not re-running"); each side measured
-  `pass` or `fail` (a `post` fail only after `_rerun_probe_verdict`) writes `_probe_result_put(st, key, verdict,
+  `pass` or `fail` (a `fail` only after `_rerun_probe_verdict`, `start=True`
+  on `pre`) writes `_probe_result_put(st, key, verdict,
   sha=, case_id=, by="flip")`, and every other case the side's report lists
   `passed` is written `pass` under its own key, so the next case of the
   same probe on that commit is served (`_probe_cases`: one check per case); after B\*, a case `new` puts `post` `fail`
-  and one `pre_existing` puts `pre` `fail`, both `settled: True`. Inside
+  and one `pre_existing` puts `pre` `fail` unless its gate left a
+  `pre_unmeasured`, both `settled: True`. The `pre` runner keeps the
+  case's message from every run that failed it by name, the first
+  reading's and B\*'s base reruns' apart (the `post` runner keeps each
+  case's latest message): a B\* `pre_existing` is gated by
+  `_rerun_probe_verdict(..., start=True)` over the base reruns' messages. Inside
   B\*, a side whose record is `settled` is served by its runner — `{cid}`
   for `post`, `_SideResult({cid}, ∅)` for `pre` — and runs nothing; a side
   whose record is a single reading (`settled` False) is run by B\* as
@@ -23777,7 +23819,7 @@ command line overrides it.
 | `plan_item_check` | dict | the plan-versus-items check (DESIGN §11 *Intent conflicts are settled with evidence, else asked*), written once by `_run_plan_item_check`: `{conflicts[{item_index, item_quote, subtask_id, field, plan_quote, kind, test_file}], rejected, model, effort, error?}` — `conflicts` the verified ones only, `rejected` how many failed `_verify_plan_conflict`. Its presence is the resume sentinel. |
 | `intent_questions` | dict | every intent question, by id (`intent-plan-<sid>`, `intent-finding-<finding_id>`, `intent-finding-shipped-<16 hex>` (`_shipped_set_aside_qid`), the contradiction hook's id, `intent-base-form-<cause key>`, `intent-reading-<name>-s<n>-<sha[:12]>`, `intent-split-<item>-<16 hex>` (`_split_qid`), or `intent-carry-<16 hex>` (`_split_carry_qid`)): `{qid, source: plan\|set_aside\|contradiction\|base_form\|reading\|split, question, context, at, verdict?{decision, answer, task_asks, base_has_it, status, evidence[{source, quote, locator, ok}], trusted, model, effort, at, lines_required?, lines_witness?, same_reading_as?, reverses?{qid, decision}} \| {error, at}, driven?, reads_dropped?, asked_at?}`; a `reading` question's `context` is `{name, sha, item_index, item_text, settled_readings, sample, input_class?}` (`input_class: true` when the question asks whether the probe's input lies within the task's input class, #1480); a `split` question's is `{item_index, lines, unmet_parts, reads}`, plus `carries` (the ruling it was carried from) and `at` (the commit the carried lines were read at) for a carried one (#1404). The decision is `answers[qid]` when that is in `INTENT_ANSWERS`; else none when `verdict.reverses` is set; else the decision of `verdict.same_reading_as` when that is set; else `verdict.answer` when `verdict.status == "settled"` and `verdict.trusted`, else none (`_intent_decision`). Read by `_apply_plan_intent_rulings`, `_adjudicate_set_asides`, `_apply_set_aside_answers`, `_settle_reading_splits` and `_split_standing` (a `split` question's `context.lines`, `carries` and decision, and a `set_aside` question's when it carries a reading, `_set_aside_reading`), `_stop_for_intent_questions` and `_pr_intent_lines`. |
 | `item_reads` | dict | per required item (`str` index), the last judge read (the delivery judge's or the delivery ratchet's) that reached each verdict, `{met?, unmet?}`, each `{sha, verdict, phase, parts[], evidence, lines[{path, text, sha, first, last}] \| null, at}` (`_judge_read`): `lines` the whole lines its verified file citations quote at `sha`, each with its place (`sha` and its 1-based `first`/`last` line there; DESIGN §8 rule 1, #1448) — an unmet read's unmet parts' less the record-only ones (null unless every one of those has one, and there is one), a met read's met votes' parts' — `parts` an unmet read's `_delivery_unmet_parts` less those resting only on the executed record, `evidence` a met read's last met vote's. Written by `_settle_reading_splits` on every judge read, the delivery ratchet's included (phase `ratchet-<label>`); read only by it (DESIGN §8 *Reads that split on unchanged lines are a reading of the task, asked once*). |
-| `acceptance` | dict | the held-out acceptance record (DESIGN §8 *Held-out acceptance tests*): `{validity_base, report_base, written, sets[], discarded[{index, reason}], unmeasured?[{index, error}], audit_conflicts?[], skipped?, gate?, settled_bar_key?, settled_bar?, settled_bar_recorded?}` — `settled_bar_key` is `_settled_bar_key` at the run's start, `settled_bar` is `_settled_bar_check`'s record at the own start, `settled_bar_recorded` `{entries, cases}` what `_record_settled_bar` kept when the run ended `done` (both: §6 *The settled bar*); `validity_base` is the run's own start, `report_base` the earliest same-task base (informational). Each valid set `{index, valid, dir, defect_files[], control_files[], support_files[], cases{file: [names]}, modes{defect file: "assertion" | "import" (observed failing to load on the base)}, base_failing_cases{defect file: [runner case IDs that failed at the own start]}, report_reproduced: bool | null, base_case_status{defect file: {case id: status}}, base_failure_messages{defect file: {case id: message}}, scope?, own_start_rewrite?, rewrite_rounds?, audit?, rewrite?, broken?, operator_accepted?, task_required?}`, stored under `<run_dir>/acceptance/set-<k>/` (a replacing rewrite under `set-<k>-rw/`) — `own_start_rewrite: true` when the writer's one own-start retry produced it; `rewrite_rounds` the `acceptance_rewrite_rounds` counter; `audit` the latest set audit `{findings[{case, defect_kind, test_quote, prod_quote, reason, sample}], kinds[], sample_kinds[[kind]], samples, skipped?, verdicts?{case: set_defect|implementation_gap}, case_keys?{case: {key, assertion, target[]}}, reconciled?[case]}` (only quote-verified `set_defect` cases, minus any `_reconcile_audit_verdicts` withdrew; `sample_kinds` the verified kinds of each sample that answered, what the delivery re-drive's escalation gate counts a majority over); `rewrite` `{triggers[mechanical | set_audit | surrogate_witness], charge, outcome: replaced | kept_original, reason?, retried_empty, original?{dir, defect_files, control_files, support_files, cases, modes, base_failing_cases, base_case_status, base_failure_messages, scope}, result}` (`result` the set's verdict on the integrated tree after the rewrite, carrying the `sha` it was measured on, which replaces its entry in the verdict of that commit's audit pass); `broken: true` (written only by `_acceptance_audit_and_rewrite`; read only through `_acceptance_set_broken`) keeps the set out of the next run's residual and out of `_decide_outcome`'s failing count. `scope` (report-pointer tasks only, `_acceptance_scope_judge_sets`) is `{bounded: true, counted_cases{file: [case ids]}, judged{file: {case id: {origin, in_range, quote_ok, typed, counted}}}}` or `{bounded: false, error}`; a bounded set with no counted case is a variant set — repaired, never work (`_acceptance_result_has_work`). `task_required` (written only by `_heldout_control_task_required`, DESIGN §8 *A held-out control case a change breaks is judged against the task before any repair restores it*) is `[{file, case, task_quote, term, line, key}]`: control cases the `task_contradiction_judge` ruled `exclusive` on the gate's integrated tree — not repaired, named, audited or counted as work (`_acceptance_excused`, `_acceptance_control_file_excused`), listed by `_pr_heldout_task_required_lines`; a replacing rewrite moves it to `rewrite.original.task_required`. `operator_accepted` (written only by the launcher's `accept-heldout` mutator, DESIGN §8 *An operator accepts a held-out case the task does not require*) is `{cases[{file, case, at, was_counted}], whole_set: {at} | null, scope_before, pending?}`: each accepted case was withdrawn from `scope.counted_cases` (a whole set leaves `counted_cases` empty, and a set that was not bounded becomes `{bounded: true, by: "operator", judged: {}, unbounded_error, counted_cases: {}}`); `scope_before` is the scope the first acceptance found; `pending: true` until `_decide_outcome` next runs. A replacing rewrite moves it to `rewrite.original.operator_accepted`. An invalid set from the writer's own-start retry whose defect files all still pass carries `reason: "fixed_on_head_by_execution"`. `{"skipped": reason}` when the run is not a defect fix (no `bug-fixing` category), there is no scoped test command (also `skip_kind: "no_scoped_runner"`, `reason`, `test_command`), `--skip-acceptance-check` is set, or writing raised anything but a budget-exhaustion `WorkerError` (which stops the run). `gate` is `{initial[], initial_sha?, rounds[{round, results?, sha?, error?, retried?, pre_sha?, merge_check_reasks?, fixed_cases?, ratchet?, rollback_reason?, rolled_back?, flip_regressed?}], round_pre?{round, sha, worker?{sha, error, merge_check_reasks?}, results?, results_sha?, retried?, exec?, merge_checks?}, test_ids?{sha: {ids[], files{}, kind, messages{}, command} | {unmeasured: true}}, final[], final_sha?, before_sha?, pre_tests_passed?, post_tests_confirm?, residual?, rolled_back?, rollback_reason?, final_unremeasured?{sha, label}, final_lacks?[set indices], item_flips?[{round, rollback_to, from_sha, culprits[], reason, notes[], landed}], item_flip_checked?, pre_audited?, audited?}` (`pre_audited`/`audited`: the audit pass before the first repair round / after the repair rounds has run, so a resume does not run it again) (`item_flips`: each `_acceptance_item_flips` decision, saved before its reset, `landed` None until the reset ran; `item_flip_checked`: the HEAD on which that check last found no flip) (`final_lacks` the valid sets the `final` verdict was taken without, written by `_acceptance_measure_unmeasured` and cleared as `_acceptance_remeasure_final` measures them) (`final_unremeasured` written by `_acceptance_remeasure_final` when re-measuring `sha` measured no set, so `final` stays of `final_sha`; dropped when a re-measure succeeds) (`round_pre` the in-flight round's own start, saved before its worker runs, with each of its steps added as it ends (the worker's end and commit, the held-out verdict of that commit, the ratchet's `exec` and `merge_checks`) so a resume continues the round, and dropped when the round is recorded; a round's `pre_sha` is that start, `fixed_cases` `_acceptance_fixed_cases(verdict before, its verdict)`, `ratchet` the round's `_delivery_ratchet` result (or `{error}`), `test_ids` the test axis's failing IDs per measured commit, and `rollback_reason: "fixed no failing case"` | `"regressed a previously met required item"` | `"broke an existing test"` | an `_acceptance_item_flips` reason (with `flip_regressed[]` on the culprit round) marks a round reset to `pre_sha` — `rolled_back` the confirmed reset, absent while the decision is on disk but the reset not yet done, which a resume finishes; `_acceptance_round_kept` skips such a round wherever the latest or last measured verdict is read) (`initial` persisted before any repair — the gate's first measurement, replaced by the pre-repair audit pass's verdict once that pass ran; `initial_sha`/`rounds[].sha` the commit each verdict was measured on, `final_sha` the staging HEAD when `final` was written — rewritten with `final` by the delivery re-drive, and by `_acceptance_remeasure_final` when a resumed gate finds `final` of another commit than staging's HEAD: the sets are measured again on HEAD with no repair round, and the gate otherwise skips only while `final_sha` is HEAD and `final` holds every valid set (`_acceptance_final_cover`) — absent from a state saved before they existed, which then always counts as moved), each result `{index, passed, unmeasured, failing_files[], failing_cases?{file: [case ids]}, resource_affected_files?[], intermittent_cases?{file: [held case ids]}, budget_short_files?[], budget_short_unsettled_files?[], no_case_evidence_files?[], discovery?, unmeasured_reason?, unmeasured_files?{file: reason}}` (`failing_files` confirmed under B*; on an unmeasured result, `unmeasured_reason` a whole-set cause and `unmeasured_files` the per-file causes, both codes of `ACCEPTANCE_UNMEASURED_WHY`; `failing_cases` the runner report's failing case IDs per confirmed failing file, where one was readable); `residual` `{failing_sets, held_back_failing_sets, total_sets, cases[], sets[], files_by_set{index: [failing files]}, failing_cases_by_set{index: {file: [case ids]}}, intermittent?[set indices whose failure is a held case seen failing only with resource signatures], unmeasured_final?}` — from the last MEASURED verdict when the final one measured nothing (`unmeasured_final: true`, forwarded to the planner) — feeds the next same-task run via `_prior_delivery_residual` as `acceptance_unmet`, after `_acceptance_residual_unbroken` drops the sets typed broken, and the variant sets (no counted case among their `files_by_set` files), at read time (None when none is left and no rollback failed; a residual without `sets` is used with `cases` emptied). `cases` holds the shown sets' measured failing cases only (`_acceptance_shown_indices(sets)`, `_measured_case_names`; never a file's declared cases), a failing held-back set counted in `held_back_failing_sets`; `_acceptance_residual_unbroken` re-derives `cases` (and `held_back_failing_sets`) from the shown sets' `failing_cases_by_set` at read time, so a residual recorded before that rule hands on no held-back name, and `acceptance_unmet` carries `held_back_failing_sets` beside `cases` (DESIGN §8 *Nothing a held-out evaluation produces reaches a fixer*). Presence of the key is the write half's resume checkpoint (skipped when `plans_after_plan` is present, like `defect_scope`), except that a record with `unmeasured` entries is unfinished (`_acceptance_unfinished`) and every resume measures those indices again (`_acceptance_measure_unmeasured`), whatever later checkpoint exists; `gate.final` is the gate half's sentinel, covering every valid set (`_acceptance_final_cover`). |
+| `acceptance` | dict | the held-out acceptance record (DESIGN §8 *Held-out acceptance tests*): `{validity_base, report_base, written, sets[], discarded[{index, reason}], unmeasured?[{index, error}], audit_conflicts?[], skipped?, gate?, settled_bar_key?, settled_bar?, settled_bar_recorded?}` — `settled_bar_key` is `_settled_bar_key` at the run's start, `settled_bar` is `_settled_bar_check`'s record at the own start, `settled_bar_recorded` `{entries, cases}` what `_record_settled_bar` kept when the run ended `done` (both: §6 *The settled bar*); `validity_base` is the run's own start, `report_base` the earliest same-task base (informational). Each valid set `{index, valid, dir, defect_files[], control_files[], support_files[], cases{file: [names]}, modes{defect file: "assertion" | "import" (observed failing to load on the base)}, base_failing_cases{defect file: [runner case IDs that failed at the own start]}, report_reproduced: bool | null, base_case_status{defect file: {case id: status}}, base_failure_messages{defect file: {case id: message}}, scope?, own_start_rewrite?, rewrite_rounds?, audit?, rewrite?, broken?, operator_accepted?, task_required?}`, stored under `<run_dir>/acceptance/set-<k>/` (a replacing rewrite under `set-<k>-rw/`) — `own_start_rewrite: true` when the writer's one own-start retry produced it; `rewrite_rounds` the `acceptance_rewrite_rounds` counter; `audit` the latest set audit `{findings[{case, defect_kind, test_quote, prod_quote, reason, sample}], kinds[], sample_kinds[[kind]], samples, skipped?, verdicts?{case: set_defect|implementation_gap}, case_keys?{case: {key, assertion, target[]}}, reconciled?[case], failing_cases?[{case, file, kind}]}` (only quote-verified `set_defect` cases, minus any `_reconcile_audit_verdicts` withdrew; `sample_kinds` the verified kinds of each sample that answered, what the delivery re-drive's escalation gate counts a majority over); `rewrite` `{triggers[mechanical | set_audit | surrogate_witness], charge, outcome: replaced | kept_original, reason? (`lost_confirmed_gap` when the rewrite was valid but, judged as a candidate, lost a confirmed gap, DESIGN §8 *A rewrite never loses a confirmed gap*), retried_empty, original?{dir, defect_files, control_files, support_files, cases, modes, base_failing_cases, base_case_status, base_failure_messages, scope}, rejected?{set{dir, defect_files, control_files, support_files, cases, modes, base_failing_cases, base_case_status, base_failure_messages}, result, audit?, lost{why: unmeasured | passed | no_confirmed_gap | broken | unreached, confirmed[], unreached?[]}}, result}` (`result` the set's verdict on the integrated tree after the rewrite, carrying the `sha` it was measured on, which replaces its entry in the verdict of that commit's audit pass); `broken: true` (written only by `_acceptance_audit_and_rewrite`; read only through `_acceptance_set_broken`) keeps the set out of the next run's residual and out of `_decide_outcome`'s failing count. `scope` (report-pointer tasks only, `_acceptance_scope_judge_sets`) is `{bounded: true, counted_cases{file: [case ids]}, judged{file: {case id: {origin, in_range, quote_ok, typed, counted}}}}` or `{bounded: false, error}`; a bounded set with no counted case is a variant set — repaired, never work (`_acceptance_result_has_work`). `task_required` (written only by `_heldout_control_task_required`, DESIGN §8 *A held-out control case a change breaks is judged against the task before any repair restores it*) is `[{file, case, task_quote, term, line, key}]`: control cases the `task_contradiction_judge` ruled `exclusive` on the gate's integrated tree — not repaired, named, audited or counted as work (`_acceptance_excused`, `_acceptance_control_file_excused`), listed by `_pr_heldout_task_required_lines`; a replacing rewrite moves it to `rewrite.original.task_required`. `operator_accepted` (written only by the launcher's `accept-heldout` mutator, DESIGN §8 *An operator accepts a held-out case the task does not require*) is `{cases[{file, case, at, was_counted}], whole_set: {at} | null, scope_before, pending?}`: each accepted case was withdrawn from `scope.counted_cases` (a whole set leaves `counted_cases` empty, and a set that was not bounded becomes `{bounded: true, by: "operator", judged: {}, unbounded_error, counted_cases: {}}`); `scope_before` is the scope the first acceptance found; `pending: true` until `_decide_outcome` next runs. A replacing rewrite moves it to `rewrite.original.operator_accepted`. An invalid set from the writer's own-start retry whose defect files all still pass carries `reason: "fixed_on_head_by_execution"`. `{"skipped": reason}` when the run is not a defect fix (no `bug-fixing` category), there is no scoped test command (also `skip_kind: "no_scoped_runner"`, `reason`, `test_command`), `--skip-acceptance-check` is set, or writing raised anything but a budget-exhaustion `WorkerError` (which stops the run). `gate` is `{initial[], initial_sha?, rounds[{round, results?, sha?, error?, retried?, pre_sha?, merge_check_reasks?, fixed_cases?, ratchet?, rollback_reason?, rolled_back?, flip_regressed?}], round_pre?{round, sha, worker?{sha, error, merge_check_reasks?}, results?, results_sha?, retried?, exec?, merge_checks?}, test_ids?{sha: {ids[], files{}, kind, messages{}, command} | {unmeasured: true}}, final[], final_sha?, before_sha?, pre_tests_passed?, post_tests_confirm?, residual?, rolled_back?, rollback_reason?, final_unremeasured?{sha, label}, final_lacks?[set indices], item_flips?[{round, rollback_to, from_sha, culprits[], reason, notes[], landed}], item_flip_checked?, pre_audited?, audited?}` (`pre_audited`/`audited`: the audit pass before the first repair round / after the repair rounds has run, so a resume does not run it again) (`item_flips`: each `_acceptance_item_flips` decision, saved before its reset, `landed` None until the reset ran; `item_flip_checked`: the HEAD on which that check last found no flip) (`final_lacks` the valid sets the `final` verdict was taken without, written by `_acceptance_measure_unmeasured` and cleared as `_acceptance_remeasure_final` measures them) (`final_unremeasured` written by `_acceptance_remeasure_final` when re-measuring `sha` measured no set, so `final` stays of `final_sha`; dropped when a re-measure succeeds) (`round_pre` the in-flight round's own start, saved before its worker runs, with each of its steps added as it ends (the worker's end and commit, the held-out verdict of that commit, the ratchet's `exec` and `merge_checks`) so a resume continues the round, and dropped when the round is recorded; a round's `pre_sha` is that start, `fixed_cases` `_acceptance_fixed_cases(verdict before, its verdict)`, `ratchet` the round's `_delivery_ratchet` result (or `{error}`), `test_ids` the test axis's failing IDs per measured commit, and `rollback_reason: "fixed no failing case"` | `"regressed a previously met required item"` | `"broke an existing test"` | an `_acceptance_item_flips` reason (with `flip_regressed[]` on the culprit round) marks a round reset to `pre_sha` — `rolled_back` the confirmed reset, absent while the decision is on disk but the reset not yet done, which a resume finishes; `_acceptance_round_kept` skips such a round wherever the latest or last measured verdict is read) (`initial` persisted before any repair — the gate's first measurement, replaced by the pre-repair audit pass's verdict once that pass ran; `initial_sha`/`rounds[].sha` the commit each verdict was measured on, `final_sha` the staging HEAD when `final` was written — rewritten with `final` by the delivery re-drive, and by `_acceptance_remeasure_final` when a resumed gate finds `final` of another commit than staging's HEAD: the sets are measured again on HEAD with no repair round, and the gate otherwise skips only while `final_sha` is HEAD and `final` holds every valid set (`_acceptance_final_cover`) — absent from a state saved before they existed, which then always counts as moved), each result `{index, passed, unmeasured, failing_files[], failing_cases?{file: [case ids]}, resource_affected_files?[], intermittent_cases?{file: [held case ids]}, budget_short_files?[], budget_short_unsettled_files?[], no_case_evidence_files?[], discovery?, unmeasured_reason?, unmeasured_files?{file: reason}}` (`failing_files` confirmed under B*; on an unmeasured result, `unmeasured_reason` a whole-set cause and `unmeasured_files` the per-file causes, both codes of `ACCEPTANCE_UNMEASURED_WHY`; `failing_cases` the runner report's failing case IDs per confirmed failing file, where one was readable); `residual` `{failing_sets, held_back_failing_sets, total_sets, cases[], sets[], files_by_set{index: [failing files]}, failing_cases_by_set{index: {file: [case ids]}}, intermittent?[set indices whose failure is a held case seen failing only with resource signatures], unmeasured_final?}` — from the last MEASURED verdict when the final one measured nothing (`unmeasured_final: true`, forwarded to the planner) — feeds the next same-task run via `_prior_delivery_residual` as `acceptance_unmet`, after `_acceptance_residual_unbroken` drops the sets typed broken, and the variant sets (no counted case among their `files_by_set` files), at read time (None when none is left and no rollback failed; a residual without `sets` is used with `cases` emptied). `cases` holds the shown sets' measured failing cases only (`_acceptance_shown_indices(sets)`, `_measured_case_names`; never a file's declared cases), a failing held-back set counted in `held_back_failing_sets`; `_acceptance_residual_unbroken` re-derives `cases` (and `held_back_failing_sets`) from the shown sets' `failing_cases_by_set` at read time, so a residual recorded before that rule hands on no held-back name, and `acceptance_unmet` carries `held_back_failing_sets` beside `cases` (DESIGN §8 *Nothing a held-out evaluation produces reaches a fixer*). Presence of the key is the write half's resume checkpoint (skipped when `plans_after_plan` is present, like `defect_scope`), except that a record with `unmeasured` entries is unfinished (`_acceptance_unfinished`) and every resume measures those indices again (`_acceptance_measure_unmeasured`), whatever later checkpoint exists; `gate.final` is the gate half's sentinel, covering every valid set (`_acceptance_final_cover`). |
 | `settled_bar_own_start` | dict \| absent | `_settled_bar_own_start_once`'s record (DESIGN §8 *Done is a fixed bar per task*): `{bar: None}` when no check applies, else `{base, key, bar, sets[]}` — `bar` `_settled_bar_check`'s record at the own start, taken before any held-out set is written, `sets` a regressed bar's injected sets. Per repository (`_repo_record`). Its presence is the resume checkpoint; dropped by `_acceptance_write_every_repo` in the save that records the repository's `acceptance`. |
 | `acceptance_written` | dict \| absent | the held-out sets already settled while phase 2's writing (or `_acceptance_measure_unmeasured`'s re-write) is in flight (DESIGN §8 *A held-out set that is written is kept, whatever stops the phase*): `{base, sets[]}` — `base` the commit they were validated at, `sets` each finished `_write_acceptance_set` result (a copy taken when it settled, `declared_defect` dropped). Written and read by `_acceptance_write_indices`, which writes only the indices with no verdict entry (valid, or discarded on its own verdict) at the same `base` — an `infrastructure` (unmeasured) entry is no verdict and is written again; dropped by `_run_phases` in the save that records `acceptance` (`_acceptance_write_every_repo`), and by `_acceptance_measure_unmeasured` in the save that records its merge. Absent once the record is saved. At N>1 it is the bound repository's (`_repo_record`), beside its `acceptance`. |
 | `skip_acceptance_check` | bool | whether the held-out acceptance sets and gate are suppressed. Resolved from `--skip-acceptance-check` / `LEERIE_SKIP_ACCEPTANCE_CHECK` / default `False`; seeded in both the fresh and resume branches. |
@@ -24161,11 +24203,71 @@ Required fields, current shape:
     key, `{key, assertion, target, cases[{set, case, verdict}], kept:
     "implementation_gap"}`, appended to `acceptance.audit_conflicts`.
   - `_AUDIT_RECORD_KEYS` names what a set's `audit` record keeps, its
-    `claims` (a re-drive fixer's, `[{case, defect_kind}]`, absent at the
-    gate) and `failing_source` among them: `{reused: true, sha}` for a result
-    recorded on the commit, `{reused: true, label: "surrogate-<k>", sha}`
-    for the witness's own run, `{reused: false, label, sha}` for a set the
-    audit had to measure.
+    `failing_cases` (what `_audit_confirmed_gaps` reads from a reused
+    record), its `claims` (a re-drive fixer's, `[{case, defect_kind}]`,
+    absent at the gate) and `failing_source` among them: `{reused: true,
+    sha}` for a result recorded on the commit, `{reused: true, label:
+    "surrogate-<k>", sha}` for the witness's own run, `{reused: false,
+    label, sha}` for a set the audit had to measure.
+  A rewrite never loses a confirmed gap (DESIGN §8 *A rewrite never loses
+  a confirmed gap*):
+  - `_audit_confirmed_gaps(audit, triggers)` returns the failing cases
+    (`{case, file, kind}`) of an audit that took at least one sample, minus
+    the cases with a counted finding, minus every case a
+    `surrogate_witness` trigger's `failing_on_an_independent_fix` names (a
+    case ID, or a file, which removes each of its cases). `[]` for an
+    audit with no sample.
+  - `_case_import_text(path, text, case)` returns the import statements of
+    a test file whose bound names (`_cs_stmt_imports`, the per-statement
+    form `_cs_imports` delegates to) meet the identifiers (`_cs_names`) of
+    the case's reachable code (`_cs_reach` of `_cs_find_case`) — a word in
+    a string literal is none — as program text one per line; None when no
+    parser reads the file or the case is not found.
+  - `_set_files_reach(repo, rev, set_, files, *, transitive, texts=None)`
+    returns the repository source files reached from the set files `files`
+    (a set file named in `texts` read as that text): each set file's
+    imports, resolved over the union of the repository's graph files
+    and the set's own files, under `_js_source_graph(repo, rev)` (JS/TS
+    files, `_js_resolve`) and `_py_source_graph(repo, rev)` (`.py` files,
+    `_py_imports`). A set file reached is followed in turn; a repository
+    file is added and, with `transitive`, followed over that graph's
+    `imp`. A graph that cannot be read adds nothing.
+  - `_rewrite_lost_gap(repo, rev, original, audit, triggers, rewrite,
+    result, reaudit)` returns None when `audit` counted a finding (the
+    original, kept, would be `broken`, so it keeps no gap), when
+    `_audit_confirmed_gaps` is empty, or when the rewrite keeps them; else
+    `{why, confirmed[]}`: `why` is
+    `unmeasured` when `result` is unmeasured, `passed` when it passed,
+    `no_confirmed_gap` when `_audit_confirmed_gaps(reaudit, [])` is empty,
+    `broken` when `reaudit` counted a finding (the rewrite would be marked
+    `broken`, settling the set whole),
+    else `unreached` with `unreached[]`: the repository files, neither
+    test files nor JS test-support modules, that `_set_files_reach(original,
+    <the confirmed gaps' files>, transitive=False, texts=<each file as the
+    `_case_import_text` of its confirmed cases (by the case ID after
+    " :: ")>)` returns and `_set_files_reach(rewrite, <its confirmed gaps'
+    files>, transitive=True)` does not. A confirmed case whose text is None
+    adds nothing. Run off the loop
+    (it reads the graphs).
+  - `_acceptance_audit_and_rewrite` judges a valid rewrite as a
+    candidate: a copy of the set with the rewrite's `_SET_FIELDS` and no
+    `scope`, `operator_accepted` or `task_required`, scope-typed
+    (`_acceptance_scope_judge_sets`), measured on the commit and, failing,
+    re-audited there — all on the copy, never in the set record. It calls
+    `_rewrite_lost_gap` on the candidate's verdict and re-audit. On a loss
+    the set record is untouched: `rewrite.outcome` is `kept_original`,
+    `reason` `lost_confirmed_gap`, the candidate goes to
+    `rewrite.rejected{set, result, audit?, lost}`, and the set's verdict on
+    the commit stays the original's; the original is not `broken` (a loss
+    is found only when its audit counted no finding). Otherwise the
+    candidate becomes the set — `rewrite.original` takes the set's
+    `_SET_FIELDS`, `scope`, `operator_accepted` and `task_required` — with
+    `outcome: replaced`, the re-audit as its `audit` and `broken` when the
+    re-audit counted a finding. The rewrite's round charge is closed only
+    in that same save: a crash before it leaves the original set and an
+    open charge, which `State.load` hands back once, so the resume
+    rewrites the set again (DESIGN §8 *A rewrite never loses a confirmed
+    gap*).
 - **surrogate_fixer** — required: `summary`, `files_changed[]`.
 - **ci_checks** — required: `checks[]` and `excluded[]`, every field of both
   required (shape in the worker table). `kind`: `CI_CHECK_KINDS`; `trigger`:

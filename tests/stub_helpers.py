@@ -267,10 +267,11 @@ def _falsifier_checked_item(user_prompt: str) -> str:
 
 
 def _attempted_items(prompt: str) -> list[dict]:
-    """The `item_answers` of a fixer that works every item it is handed on a
-    reading (DESIGN §8 *Delivery re-drive* rule 1; #1104): `fixed` for each
-    `item_keys` key its note shows. The harness's drives model a worker that
-    attempted what it was handed; a test of an untried item says so."""
+    """The `item_answers` of a fixer that works every item key it is handed,
+    its probe's and each reading's (DESIGN §8 *Delivery re-drive* rule 1;
+    #1104, #1486): `fixed` for each `item_keys` key its note shows. The
+    harness's drives model a worker that attempted what it was handed; a
+    test of an untried item says so."""
     import json
     if "DELIVERY RE-DRIVE" not in prompt:
         return []

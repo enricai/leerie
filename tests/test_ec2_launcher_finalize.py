@@ -40,7 +40,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from tests.ec2_stub import _stub_aws, read_log, read_state
+from tests.ec2_stub import _stub_aws, build_ec2_launcher_env, read_log, read_state
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
@@ -84,19 +84,7 @@ def _fixture(tmp_path: Path, *, instance_state: str = "stopped",
          "repos": {"repo": {"branch": f"leerie/runs/{RUN_ID}"}},
          **({"ec2_instance_id": iid} if with_iid else {})}))
 
-    home = tmp_path / "home"
-    home.mkdir()
-    env = {
-        "PATH": f"{aws_dir}:/usr/bin:/bin",
-        "USER_REPO": str(tmp_path),
-        "LEERIE_REPO": str(REPO_ROOT),
-        "HOME": str(home),
-        "LEERIE_STATE_HOST_DIR": str(state_dir),
-        "LEERIE_STATE_DIR": str(state_dir),
-        "AWS_ACCESS_KEY_ID": "AKIASTUBFIXTURE",
-        "AWS_SECRET_ACCESS_KEY": "stubfixturesecret",
-        "AWS_REGION": "us-east-1",
-    }
+    env, _ = build_ec2_launcher_env(tmp_path, aws_dir)
     return env, aws_dir, run_dir, iid
 
 

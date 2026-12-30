@@ -29,6 +29,7 @@ from pathlib import Path
 
 from tests.ec2_stub import (
     _stub_aws,
+    build_ec2_launcher_env,
     read_log,
     read_state,
     run_launcher as _run_launcher_shared,
@@ -332,23 +333,6 @@ def test_resume_never_ready_failure_path_never_terminates_or_deletes_volume(tmp_
 # dispatch behaviour, it was in the seam.
 
 
-def _seam_env(tmp_path: Path, aws_dir: Path) -> tuple[dict, Path]:
-    state_dir = tmp_path / ".leerie" / "myrepo"
-    home = tmp_path / "home"
-    home.mkdir(parents=True, exist_ok=True)
-    return {
-        "PATH": f"{aws_dir}:/usr/bin:/bin",
-        "USER_REPO": str(tmp_path),
-        "LEERIE_REPO": str(REPO_ROOT),
-        "HOME": str(home),
-        "LEERIE_STATE_HOST_DIR": str(state_dir),
-        "LEERIE_STATE_DIR": str(state_dir),
-        "AWS_ACCESS_KEY_ID": "AKIASTUBFIXTURE",
-        "AWS_SECRET_ACCESS_KEY": "stubfixturesecret",
-        "AWS_REGION": "us-east-1",
-    }, state_dir
-
-
 def _paused_ec2_run(state_dir: Path, run_id: str, iid: str) -> None:
     run_dir = state_dir / "runs" / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -370,7 +354,7 @@ def test_real_launcher_promotes_runtime_for_a_paused_ec2_run(tmp_path: Path):
     aws_dir = tmp_path / "bin"
     aws_dir.mkdir()
     _stub_aws(aws_dir)
-    env, state_dir = _seam_env(tmp_path, aws_dir)
+    env, state_dir = build_ec2_launcher_env(tmp_path, aws_dir)
     _paused_ec2_run(state_dir, RUN_ID, "i-00000000000000042")
 
     err = (_launcher(["resume", RUN_ID], env).stderr or "")
@@ -383,7 +367,7 @@ def test_real_launcher_no_longer_fails_closed_on_ec2_resume(tmp_path: Path):
     aws_dir = tmp_path / "bin"
     aws_dir.mkdir()
     _stub_aws(aws_dir)
-    env, state_dir = _seam_env(tmp_path, aws_dir)
+    env, state_dir = build_ec2_launcher_env(tmp_path, aws_dir)
     _paused_ec2_run(state_dir, RUN_ID, "i-00000000000000043")
 
     err = (_launcher(["resume", RUN_ID], env).stderr or "")
@@ -397,7 +381,7 @@ def test_fly_resume_promotion_is_unchanged(tmp_path: Path):
     aws_dir = tmp_path / "bin"
     aws_dir.mkdir()
     _stub_aws(aws_dir)
-    env, state_dir = _seam_env(tmp_path, aws_dir)
+    env, state_dir = build_ec2_launcher_env(tmp_path, aws_dir)
     run_dir = state_dir / "runs" / "fly-run-0001"
     run_dir.mkdir(parents=True)
     (run_dir / "fly-machine.json").write_text(json.dumps(
