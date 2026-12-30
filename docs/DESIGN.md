@@ -38813,9 +38813,30 @@ the licence, read from git's hunks, was line 9 — a ruling over a line the
 resolver was never shown (§8 *A note located in a test the run wrote is
 a question about that test*). The same count holds wherever a number
 crosses between leerie and git or a parser: a located range's digest, a
-carried line, a diff's hunk counters, an assertion's rows, an excerpt
-around a runner's line. It is the same for every language: bytes and
-one byte value.
+carried line, a diff's hunk counters, an assertion's rows, the lines a
+worker cites (a worker's file reader numbers at `\n` too). It is the same
+for every language: bytes and one byte value. Reading the text is part of
+counting it: a file, a blob or git's output is read as bytes and decoded,
+never through a read that translates newlines, wherever its lines are
+numbered — a probe's facts (`_probe_case_facts_placed`, and the effects
+script, which numbers its parse at `\n` and not as TypeScript does), a
+re-run probe's source, a review's file at a commit.
+
+A runner's line is the one number leerie cannot count git's way. A
+runner numbers a file as its language does, and languages differ: V8
+also breaks at a lone `\r`, `\u2028` and `\u2029`, CPython at a lone
+`\r`, neither at a form feed. Every one breaks at `\n` and at some of
+the Unicode line boundaries `str.splitlines` cuts at, so a runner's line
+`n` of a text is one of git's lines from the one on which `splitlines`'
+`n`-th line starts to `n` (`_runner_lines`), and exactly `n` when no
+other boundary comes before it — the common case, unchanged. No table of
+runners: the boundaries are Unicode's. A check that asks whether the
+runner failed at a line takes every line it can be (the at-assertion
+gate, §8 *The quoted assertion is one the test framework makes*); a
+check that names one line names it only when there is one (a broken
+pinned case's failing line, an unmet entry's failing assertion), and
+otherwise the runner named no line it can place, as when it names
+none.
 
 ### Opus-judgment, sonnet-workhorse (historical) — now sonnet for both
 

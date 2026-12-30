@@ -91763,11 +91763,13 @@ def _tree_blob(tree: str | Path, rev: str, path: str) -> str | None:
     may not have yet (`_bring_commit`)."""
     if not rev or not path:
         return None
+    # Bytes, decoded: a newline-translating read makes a lone `\r` a line
+    # off every number git or a worker gives (DESIGN §12 *A line number is
+    # git's*).
     r = subprocess.run(["git", *_tree_git_args(tree), "show",
                         f"{rev}:{path}"],
-                       capture_output=True, text=True, errors="replace",
-                       check=False)
-    return r.stdout if r.returncode == 0 else None
+                       capture_output=True, check=False)
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
 
 
 def _verify_pr_finding(f: dict, staging: Path, items: list[dict]) -> dict:
@@ -92016,13 +92018,8 @@ def _record_pr_review_shown_multi(st: "State") -> None:
                 gone += 1
                 continue
             with _bound_repo(alias):
-                blob = subprocess.run(
-                    ["git", *_git_at(_run_repo(st)), "show",
-                     f"{commits[alias]}:{_pr_finding_path(f)}"],
-                    capture_output=True, text=True, errors="replace",
-                    check=False)
-            quote_ok, line_ok = _pr_quote_check(
-                f, blob.stdout if blob.returncode == 0 else None)
+                blob = _blob_at(st, commits[alias], _pr_finding_path(f))
+            quote_ok, line_ok = _pr_quote_check(f, blob)
             if quote_ok:
                 found.append({**f, "line_ok": line_ok})
             else:
@@ -92086,12 +92083,8 @@ def _record_pr_review_shown(st: "State") -> None:
         for f in rec.get("findings") or []:
             if not isinstance(f, dict) or f.get("verified") is not True:
                 continue
-            blob = subprocess.run(
-                ["git", *_git_at(_run_repo(st)), "show",
-                 f"{commit}:{_pr_finding_path(f)}"],
-                capture_output=True, text=True, errors="replace", check=False)
             quote_ok, line_ok = _pr_quote_check(
-                f, blob.stdout if blob.returncode == 0 else None)
+                f, _blob_at(st, commit, _pr_finding_path(f)))
             if quote_ok:
                 found.append({**f, "line_ok": line_ok})
             else:
@@ -95329,8 +95322,12 @@ async def _probe_case_facts_placed(st: "State", tree: str | Path, src: str,
     content). The shape's `{"error": …}` when the case is not found or no
     parser reads the file; `{"error": "facts_failed…"}` when the effects
     script could not run or wrote no JSON."""
+    # Bytes, decoded: a newline-translating read makes a lone `\r` a line,
+    # and the shape's rows are compared with `_git_lines` numbers (DESIGN §12
+    # *A line number is git's*).
     try:
-        text = await _off_loop(Path(src).read_text, errors="replace")
+        text = (await _off_loop(Path(src).read_bytes)).decode(
+            "utf-8", "replace")
     except OSError as e:
         return {"error": f"facts_failed: {type(e).__name__}"}
     shape = await _off_loop(_case_shape_facts, rel, text, case)
@@ -96661,7 +96658,10 @@ def _falsifier_failed_at_assertion(messages: list[str], rel: str,
         n = _evidence_line(m, rel)
         if n is None:
             return True
-        if quoted(n) or any(a <= n <= b for a, b in spans):
+        # The runner numbers the probe as its language does: any line it
+        # can be is its line (DESIGN §12 *A line number is git's*).
+        if any(quoted(k) or any(a <= k <= b for a, b in spans)
+               for k in _runner_lines(source, n)):
             return True
     return False
 
@@ -100453,7 +100453,7 @@ async def _rerun_probe_verdict(st: "State", tree: str | Path, src: str,
     or facts cannot be read, or a re-run that carried no message, reads
     `fail`, as before this verdict was shared."""
     try:
-        source = Path(src).read_text(errors="replace")
+        source = Path(src).read_bytes().decode("utf-8", "replace")
     except OSError:
         return "fail"
     if not failing:
@@ -109660,6 +109660,21 @@ def _git_lines(text: str | bytes, keepends: bool = False) -> list:
     return out
 
 
+def _runner_lines(text: str, n: int) -> list[int]:
+    """The git lines (`_git_lines` numbers) a runner's line `n` of `text`
+    can be (DESIGN §12 *A line number is git's*). A runner numbers a file
+    as its language does — V8 also breaks at a lone `\\r`, `\\u2028` and
+    `\\u2029`, CPython at a lone `\\r` — and every one breaks at `\\n` and
+    at some of the Unicode line boundaries `str.splitlines` cuts at: so
+    from the git line on which `splitlines`' `n`-th line starts to `n`,
+    and just `[n]` when no other boundary comes before it."""
+    if n < 1:
+        return [n]
+    pieces = text.splitlines(keepends=True)
+    start = sum(len(p) for p in pieces[:n - 1])
+    return list(range(text.count("\n", 0, start) + 1, n + 1))
+
+
 def _redrive_base_form_merge(rec: dict, notes: list[dict]) -> list[str]:
     """Merge `notes` (`_redrive_base_form_note`) into `rec["base_form_open"]`:
     each case not already in its key's note joins it, with its message; a
@@ -111272,6 +111287,11 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
               else await _off_loop(_git_blob_text, repo, base, rel)
               if rel and base else None)
     lines = _git_lines(pinned or "")
+    # The runner's line names one line of the file only when its language's
+    # count cannot place it elsewhere (DESIGN §12 *A line number is git's*).
+    if (isinstance(n, int) and not isinstance(n, bool)
+            and len(_runner_lines(pinned or "", n)) > 1):
+        n = None
     if (not task.strip() or pinned is None or not isinstance(n, int)
             or isinstance(n, bool) or not 1 <= n <= len(lines)
             or not lines[n - 1].strip()):
@@ -119832,11 +119852,13 @@ def _blob_at(st: "State", rev: str, path: str) -> str | None:
     repository, or None when it has no such file."""
     if not rev or not path:
         return None
+    # Bytes, decoded: a newline-translating read makes a lone `\r` a line
+    # off every number git or a worker gives (DESIGN §12 *A line number is
+    # git's*).
     r = subprocess.run(["git", *_git_at(_run_repo(st)), "show",
                         f"{rev}:{path}"],
-                       capture_output=True, text=True, errors="replace",
-                       check=False)
-    return r.stdout if r.returncode == 0 else None
+                       capture_output=True, check=False)
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
 
 
 def _quote_in_tree(st: "State", rev: str, quote: str) -> bool:
@@ -129646,12 +129668,17 @@ def _unmet_attach(st: "State", entry: dict, dst: Path,
         entry["cmd"] = cmd
 
 
-def _unmet_case(lines: list[str], case: str | None, line: object,
+def _unmet_case(text: str, case: str | None, line: object,
                 message: object, quote: str = "") -> dict:
-    """One failing case of an `unmet_evidence` entry: its failing assertion
-    is the line the runner's message named, else the first line holding
-    `quote` (a falsifier's `assertion_quote`), else `quote` itself."""
-    ln = line if isinstance(line, int) and 1 <= line <= len(lines) else None
+    """One failing case of an `unmet_evidence` entry over its file's `text`:
+    its failing assertion is the line the runner's message named, when that
+    names one line of the file (`_runner_lines`; DESIGN §12 *A line number
+    is git's*), else the first line holding `quote` (a falsifier's
+    `assertion_quote`), else `quote` itself."""
+    lines = _git_lines(text)
+    ln = (line if isinstance(line, int) and not isinstance(line, bool)
+          and 1 <= line <= len(lines) and _runner_lines(text, line) == [line]
+          else None)
     q = _scope_norm(quote)
     if ln is None and q:
         ln = next((k + 1 for k, t in enumerate(lines)
@@ -129680,7 +129707,6 @@ def _unmet_falsifier_entry(st: "State", u: dict, samples: list[dict],
     saved = s_.get("probe_saved") or {}
     rel = str(saved.get("file") or s_.get("probe_path") or "")
     text = _unmet_copy(st, dst, saved.get("dir"), rel)
-    lines = _git_lines(text or "")
     cases: dict[str, dict] = {}
     for x in samples:
         for one in _probe_cases(x):
@@ -129688,7 +129714,7 @@ def _unmet_falsifier_entry(st: "State", u: dict, samples: list[dict],
             if cid in cases:
                 continue
             cases[cid] = _unmet_case(
-                lines, one.get("case_name"), one.get("failure_line"),
+                text or "", one.get("case_name"), one.get("failure_line"),
                 one.get("failure_message"),
                 str(one.get("assertion_quote") or ""))
     entry = {"kind": "falsifier", "item_index": i,
@@ -129821,12 +129847,11 @@ def _collect_unmet_evidence(st: "State",
                 text = texts.get(rel)
                 if text is None and rel not in texts:
                     text = _unmet_copy(st, dst, set_.get("dir"), rel)
-                lines = _git_lines(text or "")
-                cases = [_unmet_case(lines,
+                cases = [_unmet_case(text or "",
                                      c.split(" :: ", 1)[1] if " :: " in c else c,
                                      (ev.get(c) or {}).get("line"),
                                      (ev.get(c) or {}).get("message"))
-                         for c in ids] or [_unmet_case(lines, None, None, None)]
+                         for c in ids] or [_unmet_case(text or "", None, None, None)]
                 entry = {"kind": "held_out", "set_index": k,
                          **({"repo": alias} if alias else {}),
                          "label": ("Held-out set "

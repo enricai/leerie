@@ -1,20 +1,26 @@
 """A line number is git's (DESIGN §12 *A line number is git's*; #1471).
 
-Leerie compares the line numbers it counts with numbers git, a parser or a
-runner counted: a `git diff -U0` hunk, a located note's lines, a parser's
-rows. Git counts lines at `\\n` alone. `str.splitlines` also cuts at a form
+Leerie compares the line numbers it counts with numbers git, a parser, a
+worker or a runner counted: a `git diff -U0` hunk, a located note's lines, a
+parser's rows, a review's cited lines. Git counts lines at `\\n` alone. `str.splitlines` also cuts at a form
 feed, a vertical tab, a lone carriage return, `\\x1c`-`\\x1e`, NEL and the
 Unicode line and paragraph separators (`bytes.splitlines` at a lone `\\r`),
 and a newline-translating read (`subprocess.run(text=True)`,
 `Path.read_text`) turns a lone `\\r` into a line: each shifts every later
 line one number from git's. `_git_lines` counts as git does, and every site
-that numbers lines against such a number uses it on untranslated text.
+that numbers lines against such a number uses it on untranslated text,
+read as bytes. A runner counts as its language does (V8 also at a lone
+`\\r`, `\\u2028`, `\\u2029`): its line is any of `_runner_lines`.
 
 Real git and the real functions; synthetic text.
 """
 from __future__ import annotations
 
 import hashlib
+import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -63,6 +69,7 @@ def test_keepends_keeps_every_byte(leerie, data):
                                             and data != b"")
 
 
+@pytest.mark.covers("check:a-line-number-is-git-s")
 @pytest.mark.parametrize("sep", ["\x0c", "\r", " "])
 def test_a_located_unit_digests_gits_lines(leerie, tmp_path, sep):
     """A located note naming line 3 is the digest of git's line 3 — the
@@ -122,12 +129,26 @@ def test_an_assertions_rows_are_gits_lines(leerie, sep):
     assert got == {3}
 
 
-@pytest.mark.parametrize("sep", ["\x0c", "\r", " "])
-def test_a_runners_line_is_gits_line_in_the_unmet_evidence(leerie, sep):
-    """A runner's failing line 3 is the assertion on git's line 3."""
-    lines = leerie._git_lines(f"a{sep}b\nprep()\nexpect(x).toBe(1)\n")
-    got = leerie._unmet_case(lines, "c", 3, "boom")
-    assert got["assertion"] == "expect(x).toBe(1)"
+def test_a_runners_line_is_gits_line_in_the_unmet_evidence(leerie):
+    """With no other line boundary before it, a runner's failing line 3 is
+    the assertion on git's line 3."""
+    got = leerie._unmet_case("a b\nprep()\nexpect(x).toBe(1)\n", "c", 3,
+                             "boom")
+    assert got["line"] == 3 and got["assertion"] == "expect(x).toBe(1)"
+
+
+@pytest.mark.parametrize("sep", ["\x0c", "\r", "\u2028"])
+def test_a_runners_line_a_boundary_makes_ambiguous_names_no_line(leerie,
+                                                                  sep):
+    """After a lone `\\r` (V8 and CPython count it), `\\u2028` (V8) or any
+    other Unicode line boundary (no runner table is kept), the runner's
+    line 3 can be git's line 2 or 3: it names no line, and the quote finds
+    the assertion."""
+    text = f"a{sep}b\nexpect(x).toBe(1)\nmore()\n"
+    got = leerie._unmet_case(text, "c", 3, "boom", "expect(x).toBe(1)")
+    assert got["line"] == 2 and got["assertion"] == "expect(x).toBe(1)"
+    bare = leerie._unmet_case(text, "c", 3, "boom")
+    assert "line" not in bare and "assertion" not in bare
 
 
 def test_a_blob_read_for_the_schema_gate_is_untranslated(leerie, tmp_path):
@@ -140,3 +161,222 @@ def test_a_blob_read_for_the_schema_gate_is_untranslated(leerie, tmp_path):
     *_rest, base_src = leerie._sg_required_fields(repo, base, head, "s.ts",
                                                   {})
     assert base_src == "a\rb\n"
+
+
+# === a runner's line =======================================================
+
+@pytest.mark.parametrize("text,n,want", [
+    ("a\nb\nc\n", 3, [3]),
+    ("a\r\nb\r\nc\r\n", 3, [3]),
+    ("a\rb\nc\n", 3, [2, 3]),
+    ("a\rb\rc\nd\n", 4, [2, 3, 4]),
+    ("a b\nc\n", 3, [2, 3]),
+    ("a\nb\rc\n", 2, [2]),
+    ("a\n", 5, [2, 3, 4, 5]),
+])
+def test_a_runners_line_is_any_line_between_gits_and_unicodes(leerie, text,
+                                                               n, want):
+    """Line `n` as a runner counts it is git's line `n` when no other
+    boundary precedes it, else any line from the one on which
+    `splitlines`' `n`-th line starts to `n`."""
+    assert leerie._runner_lines(text, n) == want
+
+
+def test_v8_and_cpython_lines_are_among_the_candidates(leerie, tmp_path):
+    """The real runners: a lone `\\r` on line 1 and an error raised on git's
+    line 2 — node and python3 report line 3; git's 2 is a candidate of each
+    file's own text."""
+    runs = []
+    if shutil.which("node"):
+        js = tmp_path / "cr.js"
+        js.write_bytes(b'const a = 1;\r// x\nthrow new Error("boom");\n')
+        r = subprocess.run(["node", str(js)], capture_output=True, text=True)
+        runs.append((js, re.search(r"cr\.js:(\d+)", r.stderr)))
+    py = tmp_path / "cr.py"
+    py.write_bytes(b"x = 1\r# c\nraise ValueError('boom')\n")
+    r = subprocess.run([sys.executable, str(py)], capture_output=True,
+                       text=True)
+    runs.append((py, re.search(r"line (\d+)", r.stderr)))
+    for path, m in runs:
+        n = int(m.group(1))
+        assert n == 3
+        assert leerie._git_lines(path.read_bytes())[1].startswith(
+            b"throw" if path.suffix == ".js" else b"raise")
+        assert 2 in leerie._runner_lines(path.read_bytes().decode(), n)
+
+
+@pytest.mark.covers("check:a-line-number-is-git-s")
+def test_a_runners_line_past_a_lone_cr_is_at_the_assertion(leerie):
+    """The at-assertion gate takes the runner's line as any line it can be:
+    the runner's line 4 after a lone `\\r` is the quoted assertion on git's
+    line 3; a setup line it cannot be is still not at the assertion."""
+    source = ('import x from "y";\r// c\n'
+              'it("t", () => {\n  expect(v).toBe(2);\n});\n')
+    asserts = [{"start": 3, "end": 3}]
+    q = "expect(v).toBe(2);"
+    assert leerie._falsifier_quoted_assertion_lines(source, q, asserts) == {3}
+    at = leerie._falsifier_failed_at_assertion
+    assert at(["Error\n    at /w/p.test.ts:4:3"], "p.test.ts", source, q,
+              asserts=asserts)
+    assert not at(["Error\n    at /w/p.test.ts:6:1"], "p.test.ts", source, q,
+                  asserts=asserts)
+
+
+@pytest.mark.parametrize("sep", ["\r", " "])
+def test_a_pinned_line_a_runner_cannot_place_asks_nothing(leerie, tmp_path,
+                                                          monkeypatch, sep):
+    """A broken pinned case's failing line names a line only when the
+    runner's count cannot place it elsewhere: line 3 after a lone `\\r` or
+    `\\u2028` is "no failing line"; line 3 with none before it is the line
+    the judge is asked about."""
+    import asyncio
+    from tests.test_delivery_detection import _repo, _st
+    repo, head = _repo(tmp_path)
+    st = _st(leerie, tmp_path, repo, head)
+    asked = []
+
+    async def judge(**kw):
+        asked.append(kw["user_prompt"])
+        raise leerie.WorkerError("stub")
+    monkeypatch.setattr(leerie, "claude_p", judge)
+
+    def verdict(text):
+        return asyncio.run(leerie._task_contradiction_verdict(
+            st, dict(leerie.DEFAULT_CAPS), {}, {},
+            {"id": "t.test.ts :: c", "file": "t.test.ts", "message": "x",
+             "line": 3}, base=head, head=head, pinned_text=text))
+    amb = verdict(f"a{sep}b\nexpect(add(2, 3)).toBe(5);\nx\n")
+    assert amb["failures"] == ["no failing line of the base form, or no task"]
+    assert asked == []
+    one = verdict("a b\nc\nexpect(add(2, 3)).toBe(5);\n")
+    assert one["line"] == 3
+    assert one["line_text"] == "expect(add(2, 3)).toBe(5);"
+    assert len(asked) == 1
+
+
+# === readers that number lines read bytes ==================================
+
+@pytest.mark.covers("check:a-line-number-is-git-s")
+def test_a_review_quote_is_carried_past_a_lone_cr(leerie, tmp_path,
+                                                  monkeypatch):
+    """`_review_lines_carried` numbers a finding's file at a commit
+    (`_blob_at`) against `_lines_carried`'s git hunks: with a lone `\\r` on
+    line 1, the quote on git's line 8 at the new commit is line 7 at the
+    old one, where it is."""
+    work = init_git_repo(tmp_path / "w")
+    rows = ["a\r b"] + [f"line{i}" for i in range(2, 11)]
+    old = _commit_bytes(work, "f.py", ("\n".join(rows) + "\n").encode(), "o")
+    new = _commit_bytes(work, "f.py",
+                        ("\n".join(["top"] + rows) + "\n").encode(), "n")
+    monkeypatch.setattr(leerie, "_run_repo", lambda st: work)
+    f = {"path": "f.py", "quote": "line7", "line_start": 8, "line_end": 8}
+    assert leerie._blob_at(None, old, "f.py").startswith("a\r b\n")
+    assert leerie._review_lines_carried(None, f, old, new) == (7, 7)
+    assert leerie._tree_blob(work, old, "f.py").startswith("a\r b\n")
+
+
+# === a probe's facts are git's lines (the real facts read) =================
+
+def _ts_tree(tmp_path: Path) -> Path:
+    import os
+    from tests.test_delivery_detection import _ts_dir
+    tree = tmp_path / "tree"
+    (tree / "node_modules").mkdir(parents=True)
+    os.symlink(_ts_dir(), tree / "node_modules" / "typescript")
+    return tree
+
+
+def _needs_ts():
+    from tests.test_delivery_detection import _ts_dir
+    return pytest.mark.skipif(_ts_dir() is None,
+                              reason="node or the typescript package "
+                              "unavailable")
+
+
+PROBE = ('import { it, expect } from "vitest";{sep}// note\n'
+         'it("adds", () => {\n'
+         '  const v = 1 + 1;\n'
+         '  expect(v).toBe(2);\n'
+         '});\n')
+
+
+def _placed(leerie, tmp_path: Path, text: str, case: str,
+            rel: str = "probe/p.test.ts") -> dict:
+    from tests.test_delivery_detection import _placed_facts
+    src = tmp_path / "src.test.ts"
+    src.write_bytes(text.encode())
+    return _placed_facts(leerie, tmp_path, _ts_tree(tmp_path), src, rel,
+                         case)
+
+
+@pytest.mark.covers("check:a-line-number-is-git-s")
+@_needs_ts()
+@pytest.mark.parametrize("sep", ["\r", " "])
+def test_a_probes_facts_are_gits_lines(leerie, tmp_path, sep):
+    """The falsifier's facts read (`_probe_case_facts_placed`, its sandboxed
+    effects script) of a probe with a lone `\\r` or `\\u2028` on line 1: the
+    case is git's lines 2-5, its assertion git's line 4 — the line
+    `_falsifier_quoted_assertion_lines` numbers, so the quote is an
+    assertion (`assertion_in_case`, `at_assertion`)."""
+    text = PROBE.replace("{sep}", sep)
+    facts = _placed(leerie, tmp_path, text, "adds")
+    assert "error" not in facts, facts
+    assert (facts["start"], facts["end"]) == (2, 5)
+    assert facts["asserts"] == [{"start": 4, "end": 4}]
+    assert leerie._git_lines(text)[3].strip() == "expect(v).toBe(2);"
+    assert leerie._falsifier_quoted_assertion_lines(
+        text, "expect(v).toBe(2);", facts["asserts"]) == {4}
+
+
+@_needs_ts()
+def test_a_rerun_probe_past_a_lone_cr_fails_at_its_assertion(leerie,
+                                                             tmp_path):
+    """`_rerun_probe_verdict` reads the saved probe as bytes: the runner's
+    line 5 (V8 counts the lone `\\r`) is git's assertion line 4 — `fail`;
+    its line 2 (git's 1 or 2: the import or the case's opening), which no
+    count makes the assertion or a statement it reads, is `broken`."""
+    import asyncio
+    from tests.test_delivery_detection import _repo, _st
+    text = PROBE.replace("{sep}", "\r")
+    src = tmp_path / "saved" / "p.test.ts"
+    src.parent.mkdir()
+    src.write_bytes(text.encode())
+    repo, head = _repo(tmp_path)
+    st = _st(leerie, tmp_path, repo, head)
+    tree = _ts_tree(tmp_path)
+    q = "expect(v).toBe(2);"
+
+    def verdict(line):
+        return asyncio.run(leerie._rerun_probe_verdict(
+            st, tree, str(src), "probe/p.test.ts", q,
+            {"probe/p.test.ts :: adds":
+             [f"AssertionError\n    at /w/probe/p.test.ts:{line}:13"]}))
+    assert verdict(5) == "fail"
+    assert verdict(2) == "broken"
+
+
+@_needs_ts()
+def test_a_contradiction_quote_past_a_lone_cr_is_an_assertion(leerie,
+                                                              tmp_path):
+    """`_contradiction_check` with the real facts of a pinned and an
+    independent case, each with a lone `\\r` before it: each side's
+    assertion quote names a line in its case's assertions — verified."""
+    pinned = PROBE.replace("{sep}", "\r")
+    indep = ('import { it, expect } from "vitest";\r\r// two\n'
+             'it("sums", () => {\n'
+             '  expect(1 + 2).toBe(3);\n'
+             '});\n')
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fa = _placed(leerie, tmp_path / "a", pinned, "adds")
+    fb = _placed(leerie, tmp_path / "b", indep, "sums")
+    assert "error" not in fa and "error" not in fb, (fa, fb)
+    res = {"evidence": [
+        {"test": "pinned", "quote": "expect(v).toBe(2);"},
+        {"test": "independent", "quote": "expect(1 + 2).toBe(3);"}]}
+    fails, first = leerie._contradiction_check(
+        res, {"pinned": pinned, "independent": indep}, {},
+        {"pinned": fa["asserts"], "independent": fb["asserts"]})
+    assert fails == []
+    assert first == {"pinned": "expect(v).toBe(2);",
+                     "independent": "expect(1 + 2).toBe(3);"}

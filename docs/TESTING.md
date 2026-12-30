@@ -18420,12 +18420,36 @@ git's line 9, the ruling is (9, 9), a commit changing line 9 is inside
 `_redrive_located_test_licence` and one changing line 8 outside; all 5 fail on
 the branch's prior head. `tests/test_git_lines.py` (32) holds `_git_lines` to
 every separator and to `keepends` round-trips, and each other site that
-numbers lines against git, a tree-sitter row or a runner's line on real git or
-real input: a located unit's digest, a carried line past a lone `\r` before a
-hunk header's text, an added line, a patch hunk, an assertion's rows, a
-runner's line in the unmet evidence, the schema gate's untranslated blob. 30
+numbers lines against git or a tree-sitter row on real git or real input: a
+located unit's digest, a carried line past a lone `\r` before a hunk header's
+text, an added line, a patch hunk, an assertion's rows, the schema gate's
+untranslated blob (a runner's line is not git's: see the next paragraph). 30
 of the 32 fail on origin/main. Mutations: `_git_lines` back to `splitlines` —
 23 of the 32 and all 5 fail; the three newline-translating reads restored — 3.
+
+Reading is part of counting, and a runner counts as its language does (DESIGN
+§12 *A line number is git's*): `tests/test_git_lines.py` (now 49) adds 19
+tests and rewrites the unmet-evidence one. A probe with a lone `\r` or
+`\u2028` on line 1 through the real facts read (`_probe_case_facts_placed`,
+its sandboxed effects script, which numbers lines at `\n`): the case is git's
+lines 2-5, its assertion git's line 4, the line
+`_falsifier_quoted_assertion_lines` numbers; `_rerun_probe_verdict` on such a
+probe reads V8's line 5 as `fail` and its line 2 as `broken`;
+`_contradiction_check` over the real facts of two such cases verifies both
+quotes; `_review_lines_carried` carries a quote past a lone `\r` to old line 7
+on real git (`_blob_at`, `_tree_blob` keep the `\r`). `_runner_lines` on seven
+texts; node and python3 report line 3 for an error on git's line 2 after a
+lone `\r`, and 2 is a candidate; the at-assertion gate takes the runner's
+line 4 after a lone `\r` as the assertion on git's line 3 and not a line no
+count makes it; `_task_contradiction_verdict` asks nothing of a line a lone
+`\r` or `\u2028` makes ambiguous and asks about line 3 otherwise; `_unmet_case`
+names no line from an ambiguous number and finds the assertion by its quote.
+19 of the 20 new or rewritten fail on the branch's prior head (the re-run test
+passes there: it read the probe and its facts translated alike), 18 on
+origin/main (the re-run and contradiction tests pass there). Mutations: the
+probe facts read back to `read_text` — 3 fail; the re-run read — 1; the
+effects script back to TypeScript's line count — 4; `_runner_lines` to `[n]`
+— 12; `_blob_at` back to `text=True` — 1.
 
 ## A turn is taken once (#1285)
 
@@ -19558,6 +19582,7 @@ on a stale `CHECK_EXEMPTIONS` key.
 | `check:an-independent-semantic-judge-is-the-secondary-layer-for-the` | `tests/test_enforcement_checks_isolation.py::test_judge_alone_rejects_a_plan_the_floor_passes`<br>`tests/test_phase_adherence_gate.py::test_clean_plan_passes_without_replanning`<br>`tests/test_phase_adherence_gate.py::test_short_circuits_when_not_prescribed_returns_plans_unchanged` |
 | `check:on-violation-the-plan-is-not-silently-accepted-or-silently` | `tests/test_phase_adherence_gate.py::test_clean_plan_passes_without_replanning`<br>`tests/test_phase_adherence_gate.py::test_exhaustion_dies`<br>`tests/test_phase_adherence_gate.py::test_low_adherence_triggers_replan_then_converges` |
 | `check:language-to-json-natural-language-interpretation-is-never-regex` | `tests/test_protocol_markup_guard.py::test_claude_p_reprompts_a_leaked_answer_and_returns_the_clean_retry`<br>`tests/test_protocol_markup_guard.py::test_claude_p_returns_a_clean_answer_on_the_first_attempt` |
+| `check:a-line-number-is-git-s` | `tests/test_git_lines.py::test_a_located_unit_digests_gits_lines`<br>`tests/test_git_lines.py::test_a_probes_facts_are_gits_lines`<br>`tests/test_git_lines.py::test_a_review_quote_is_carried_past_a_lone_cr`<br>`tests/test_git_lines.py::test_a_runners_line_past_a_lone_cr_is_at_the_assertion` |
 
 ## Failure-mode scenarios (`tests/scenarios/`)
 
