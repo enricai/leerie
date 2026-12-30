@@ -31769,22 +31769,35 @@ Two further disciplines sit at the §12 axis:
   that finding's lines, of the commit the review read. Its typed lines are
   of the tree it was found on, and a later change moves the code under them.
   So a defect keeps `quote`, the code it was found at — a finding's own
-  quote, or, for a row the conformer reports, the text of its typed lines on
-  the tree of the record that first holds it — and every report of where it
-  is (the run's outcome and so the PR, the conflicts the delivery re-drive
-  declares, the final conformance's warnings and log) finds that code on
-  the tree the report is of: at its typed lines, else at its one place in
-  its file, and names those lines. When its file there does not hold the
-  code, the report names the file and says the code it was found at moved
-  or is gone; when the code is at several places, it names the file and
-  says so; a defect with no `quote` is reported by its file alone, never by
-  lines of an unknown tree. `where` is words, not a location, and is not
-  what a report names for a defect with a `file`. Before this, a defect
-  found at lines 32945-32950 was reported there on a tree that held
-  unrelated code at those lines, its own code rewritten 115 lines lower
-  (#1481). Only the report re-locates: a defect's stored lines, its
-  identity and every decision about it are unchanged, and no worker's
-  prompt carries `quote`.
+  quote, or, for a row the conformer reports, the text of its typed lines —
+  and `quote_rev`, the tree that quote was read on: the tree of the record
+  that first holds the row, when the quote stands there at its typed lines
+  or at its one place in its file. Every report of where it is (the run's
+  outcome and so the PR's `## Unconverged`, each conflict and contested
+  probe the delivery re-drive declares, the final conformance's warnings
+  and log) asks git where those lines are on the tree the report is of
+  (§12 *A line number is git's*): the lines the quote stands on in
+  `quote_rev`, carried through git's diff of the file from `quote_rev` to
+  that tree. Lines git carries unchanged are named there. When git changed
+  or deleted one of them, or the file is not there, the report names the
+  file and says the code it was found at moved or is gone — never another
+  place where the same text happens to stand, which may be unrelated code
+  (a text search would point a deleted defect at it). A defect with no
+  `quote_rev`, or a tree that cannot be read, is reported by its file
+  alone, never by lines of an unknown tree and never as moved. "Moved or
+  gone" is a report, never a verdict: the defect is still a row. A report
+  names a defect's `where` too, the words it was reported with, labelled
+  as where it was found (they are words, never parsed for a location). The
+  PR's outcome text is decided from the typed rows on the tree that ships,
+  not copied from a sentence written on a re-drive round's commit. Before
+  this, a defect found at lines 32945-32950 was reported there on a tree
+  that held unrelated code at those lines, its own code rewritten 115 lines
+  lower (#1481). Only the report re-locates: a defect's stored lines, its
+  identity and every decision about it are unchanged. A defect row reaches
+  a worker's prompt only as one row shape without `quote` and `quote_rev`
+  (`_defect_prompt_row`) — on every side of every prompt, the rows it is
+  asked about and the rows it is asked to compare — so a field only a
+  report reads never changes what a judge or worker sees.
   **The location is of the tree judged.** A re-decision of the tree that
   ships runs its round in a checkout of that tree whose change never ships
   (*The final conformance's verdict is of the tree that ships*), so every

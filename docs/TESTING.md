@@ -3239,32 +3239,45 @@ where they held unrelated code). Real path: `_run_pr_review`,
 `_run_final_conformance`, a later commit, `_redecide_final_defects`,
 `_residual_defects_reason` and `_decide_outcome` on the
 `tests/test_delivery_redrive.py` `World`; only `claude_p` is stubbed. Paths
-covered: the replay (the flagged code moves 115 lines, the re-decision
-answers `holds`: the outcome and the re-decision's log name `src/b.ts:117`,
-never line 2; the pass's row keeps its quote and line, and the shipped row
-its line, `where` and key); code rewritten by the later step (the outcome
-names the file and says the code moved or is gone, the run still not
-`done`); the re-decision's note carries no `quote`; `_defect_quote_lines` (at
-its lines, else its one place, `several`, absent, a diff-marked quote); a
-finding-built row keeps its quote while its key, identity,
-`_standing_defect_finding`, `_defect_prompt_row`, the restatement prompt and
-the final-defects note are what they were without it; a group's row with no
-file takes a member's quote with its lines (`_group_members`,
-`_fill_group_anchors`); no commit to read names the file, never "moved or
-gone"; and the conflict reason names a defect as `at` gives it, else by its
-file. `tests/test_redrive_own_defect_in_round.py` asserts the real
-re-drive's conflict reason names the defect at its lines on the round's
-commit. Five of the first six fail on main (the replay on `src/b.ts:2:` in
-the reason); with `_defect_at` returning `where`, the replay and the
-rewritten-code test fail; with `_own_defect_settle` passed no `at`, the
-re-drive conflict assertion fails. Pins updated for the new wording or row
-shape: `test_delivery_redrive.py`, `test_incorrect_set_aside_asks_the_code.py`,
-`test_new_rows_of_one_defect_one_row.py`,
-`test_set_aside_restating_standing_defect_one_row.py`,
-`test_unanswered_finding_is_a_defect.py`,
-`test_shipped_review_findings_are_never_scoped_out.py`,
-`test_standing_defect_typed_location.py`.
+covered: the replay (the flagged code moves 115 lines: the outcome and the
+re-decision's log name `src/b.ts:117` with the defect's `where` words, never
+line 2; the pass's row keeps its quote, line and `quote_rev`, the pass's
+tree; the shipped row its line, `where`, `quote_rev` and key); code
+rewritten by the later step, and code deleted while another function holds
+the identical line once (both: the file and "moved or gone", never the
+other function's line, the run still not `done`); a tree the repository
+cannot read (the file and words, never "moved or gone"); an own-defect
+conflict declared on a round's commit, whose outcome reason (and so the
+PR's `## Unconverged`) is made again on the tree that ships, and its contest
+text; `_lines_through` on real git (lines added far above carried 115
+lower, a function deleted below the context carried as is; rewritten,
+duplicated-elsewhere, a line added right beside it and a deleted file are
+None; an unreadable tree `"unread"`); the re-decision's note carries no
+report field; `_defect_quote_lines`; a finding-built row keeps its quote and
+`quote_rev` while its key, identity, `_standing_defect_finding`,
+`_defect_prompt_row`, the restatement prompt and the final-defects note are
+what they were without them; a group's row with no file takes a member's
+quote and `quote_rev` with its lines; a refused set-aside applied to
+`_shipped` keeps that record's commit as its `quote_rev`; no tree read names
+the file and words. `tests/test_redrive_own_defect_in_round.py` asserts the
+real re-drive's conflict reason names the defect at its lines on the
+round's commit.
 
+`tests/test_defect_report_fields_reach_no_prompt.py` (repo-wide guard) pins
+that no report field (`_DEFECT_REPORT_FIELDS`) reaches a worker's prompt:
+the callers of `_restatement_links` and of `_defect_prompt_row` read from
+the source must equal the covered sets; no `json.dumps` argument holds a
+`_residual_defect_row(...)` call; the after-pass answers' `restatement_judge`
+prompt on the real path (`_answered_after_the_pass`), a round's restatement
+prompt and every note of defect rows show neither field. On the PR's first
+commit (54c4468) the after-pass judge saw the refused set-asides' quote.
+
+Red before, green after (against 54c4468): 10 of the 12 tests of the
+relocation file that existed before its last test was added, and 3 of the
+guard's 5. Mutations, each red: candidate rows passed unstripped (2 guard
+tests); `_lines_through` without context (the deleted-code and
+`_lines_through` tests); `_defect_worded` returning the location alone (6);
+`_decide_outcome` using the conflict's stored reason (the conflict test).
 ### A defect anchored to a required item is decided by its item (#776)
 
 `tests/test_standing_defect_item_anchor.py` pins DESIGN §9 *A defect's

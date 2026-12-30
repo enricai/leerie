@@ -198,10 +198,12 @@ def test_a_report_the_judge_finds_new_is_its_own_row(
     # finding; #968).
     wk.same = {"prs-0": "defect-1"}
     rec = _redecide(leerie, w, m, e)
-    # The reported row keeps the code at its line on the commit judged
-    # (#1481); the standing one keeps its own.
+    # The reported row keeps the code at its line on the commit judged, and
+    # that commit as the tree it read it on (#1481); the standing one keeps
+    # its own.
     assert rec["residual_defects"] == [
-        dict(_row(leerie, _reworded()), quote=H.EMPTY["quote"]),
+        dict(_row(leerie, _reworded()), quote=H.EMPTY["quote"],
+             quote_rev=rec["sha"]),
         _row(leerie, standing)]
     assert rec["restatements"] == {"prs-0": "defect-1"}
 
