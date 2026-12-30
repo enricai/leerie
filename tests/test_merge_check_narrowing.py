@@ -458,3 +458,143 @@ def test_commit_blobs_removes_a_path_given_none(leerie, tmp_path):
                                                 "keep": b"k2\n"}, "m")
     assert run_git_cwd_first_stdout(repo, "diff", "--name-status", head,
                                     sha) == "D\tcfg\nM\tkeep"
+
+
+# DESIGN §8 *A narrowing the task asks for is the work, not a suppression*:
+# the worker types `task_requires` and `task_quote` per path, and code keeps
+# a narrowing only when the quote is found in the task text it was shown.
+ASK = ("Exclude tests/run_a.txt and tests/run_b.txt from the format check; "
+       "they are generated.")
+ITEMS = [{"item": "the format check no longer examines the two generated "
+          "files", "parts": ["exclude them"]}]
+
+
+def _ask_answer(quote: str, requires: bool = True) -> dict:
+    return {"narrowing": [{"path": ".fmtignore",
+                           "how": "ignores the run's two test files",
+                           "task_requires": requires,
+                           "task_quote": quote}]}
+
+
+def _exclude_round(w) -> str:
+    return _commit(w["repo"], {".fmtignore": "\n".join(RUN_TESTS) + "\n"},
+                   "round")
+
+
+@pytest.mark.parametrize("where", ["task", "task_file"])
+def test_a_narrowing_the_task_asks_for_is_kept(leerie, world, where):
+    """The task asks for exactly the exclusion the round made, and the
+    worker quotes it: nothing is broke, no probe is made or measured, and
+    the record names the path with the task's words. The request may be in
+    the task or in a file it references."""
+    w = world
+    if where == "task":
+        w["st"].data["task"] = "Tidy the formatter setup. " + ASK
+    else:
+        w["st"].data["task"] = "Do what TASK.md says."
+        d = w["st"].run_dir / leerie.TASK_FILES_DIRNAME
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "TASK.md").write_text("# Formatter\n\n" + ASK + "\n")
+    w["st"].data["required_items"] = ITEMS
+    w["answer"] = _ask_answer(ASK)
+    out = _round(leerie, w, _exclude_round(w))
+    assert out["broke"] == []
+    row, = out["narrowing"]
+    assert row["task_asked"] == [{"path": ".fmtignore", "quote": ASK}]
+    assert row["paths"] == [{"path": ".fmtignore",
+                             "how": "ignores the run's two test files",
+                             "task_asked": True, "task_quote": ASK}]
+    assert "probe" not in row and "returned" not in row
+    assert not [x for x in w["leased"] if x[0] == "ci-narrow"]
+    assert w["measured"] == ["r1g1-post"]
+    # The worker was shown the task (or its file) and the required items.
+    prompt, = w["prompts"]
+    assert ASK in prompt
+    assert ITEMS[0]["item"] in prompt and "exclude them" in prompt
+    if where == "task_file":
+        assert "A FILE THE TASK REFERENCES, TASK.md:" in prompt
+
+
+@pytest.mark.parametrize("answer", [
+    pytest.param(_ask_answer("", requires=False), id="worker_says_no"),
+    pytest.param(_ask_answer(ASK), id="quote_not_in_task"),
+    pytest.param(_ask_answer(ITEMS[0]["item"]), id="quote_from_an_item"),
+    pytest.param(_ask_answer("the format"), id="quote_too_short"),
+])
+def test_the_same_exclusion_without_the_tasks_words_is_rolled_back(
+        leerie, world, answer):
+    """The same exclusion, but the task does not ask for it: the worker
+    says so, or claims it with words the task does not hold (made up, a
+    required item's paraphrase, or too short to be a quote). The path is
+    put back, the check reports the two diagnostics again, and it is broke
+    `narrowed` — a claim alone keeps nothing."""
+    w = world
+    w["st"].data["task"] = "Make the format check pass."
+    w["st"].data["required_items"] = ITEMS
+    w["answer"] = answer
+    out = _round(leerie, w, _exclude_round(w))
+    broke, = out["broke"]
+    assert broke["why"] == "narrowed" and broke["diagnostics"] == KEYS
+    assert broke["paths"] == [{"path": ".fmtignore",
+                               "how": "ignores the run's two test files"}]
+    row, = out["narrowing"]
+    assert "task_asked" not in row and row["returned"] == KEYS
+    entry, = row["paths"]
+    assert entry["task_asked"] is False and "task_quote" not in entry
+    assert entry.get("task_quote_unverified", False) is answer[
+        "narrowing"][0]["task_requires"]
+    assert w["measured"] == ["r1g1-post", "r1g1-narrow"]
+
+
+def test_only_the_paths_the_task_does_not_ask_for_are_put_back(leerie,
+                                                               world):
+    """Two narrowing paths, one the task asks for: only the other is put
+    back and named in the breach."""
+    w = world
+    w["st"].data["task"] = ASK
+    post = _commit(w["repo"], {".fmtignore": "\n".join(RUN_TESTS) + "\n",
+                               "lint.cfg": "strict = false\n"}, "round")
+    w["answer"] = {"narrowing": [
+        _ask_answer(ASK)["narrowing"][0],
+        {"path": "lint.cfg", "how": "turns strict off",
+         "task_requires": False, "task_quote": ""}]}
+    out = _round(leerie, w, post)
+    row, = out["narrowing"]
+    assert row["task_asked"] == [{"path": ".fmtignore", "quote": ASK}]
+    names = run_git_cwd_first_stdout(w["repo"], "diff", "--name-status",
+                                     post, row["probe"])
+    assert names == "D\tlint.cfg"
+    # Putting lint.cfg back brings nothing back: the round is not broke.
+    assert row["returned"] == [] and out["broke"] == []
+
+
+def test_a_start_form_git_cannot_read_removes_nothing(leerie, world,
+                                                      monkeypatch):
+    """A failed read of a path's start form is not the path being absent:
+    no probe that removes it is made, nothing is broke, and the record says
+    why."""
+    w = world
+    post = _exclude_round(w)
+    w["answer"] = NARROWS
+
+    def unreadable(_repo, _rev, rel):
+        raise leerie.GitReadError(f"cannot read {rel}")
+    monkeypatch.setattr(leerie, "_git_blob_at", unreadable)
+    out = _round(leerie, w, post)
+    assert out["broke"] == []
+    row, = out["narrowing"]
+    assert row["error"] == "could not read .fmtignore at the round's start"
+    assert "probe" not in row
+    assert not [x for x in w["leased"] if x[0] == "ci-narrow"]
+
+
+def test_git_blob_at_tells_absent_from_unreadable(leerie, tmp_path):
+    repo = init_git_repo(tmp_path / "repo")
+    head = _commit(repo, {"cfg": "x\n", "dir/inner": "i\n"}, "two")
+    assert leerie._git_blob_at(repo, head, "cfg") == b"x\n"
+    assert leerie._git_blob_at(repo, head, "dir/inner") == b"i\n"
+    assert leerie._git_blob_at(repo, head, "absent") is None
+    with pytest.raises(leerie.GitReadError):
+        leerie._git_blob_at(repo, "0" * 40, "cfg")
+    with pytest.raises(leerie.GitReadError):
+        leerie._git_blob_at(repo, head, "dir")

@@ -4746,8 +4746,10 @@ SCHEMAS: dict[str, dict] = {
         # A round's changed paths that narrow one merge check: make it
         # examine fewer files or apply fewer or weaker rules (DESIGN §8 *A
         # kept repair never narrows what a merge check examines*, #1485).
-        # Code keeps a path only when the round changed it, and counts it
-        # only when putting it back reports a vanished diagnostic again.
+        # Code keeps a path only when the round changed it, leaves it out
+        # when the task asks for it (`task_requires` with a `task_quote`
+        # found in the task text), and counts it only when putting it back
+        # reports a vanished diagnostic again.
         "type": "object",
         "additionalProperties": False,
         "required": ["narrowing"],
@@ -4757,10 +4759,13 @@ SCHEMAS: dict[str, dict] = {
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["path", "how"],
+                    "required": ["path", "how", "task_requires",
+                                 "task_quote"],
                     "properties": {
                         "path": {"type": "string"},
                         "how": {"type": "string"},
+                        "task_requires": {"type": "boolean"},
+                        "task_quote": {"type": "string"},
                     },
                 },
             },
@@ -72748,6 +72753,12 @@ _CI_NARROWING_DIFF_MAX = 60000
 # names.
 _CI_NARROWING_KEYS_SHOWN = 30
 _CI_NARROWING_PATHS_SHOWN = 500
+# How much of the files the task references it is shown, each cut at the
+# first, until the second is spent: a narrowing the task asks for is quoted
+# from what it was shown (DESIGN §8 *A narrowing the task asks for is the
+# work, not a suppression*).
+_CI_NARROWING_TASK_FILE_MAX = 20000
+_CI_NARROWING_TASK_MAX = 60000
 
 
 def _ci_result_keys(res: object) -> dict[str, int]:
@@ -72832,6 +72843,29 @@ async def _ci_round_diff(staging: Path, pre_sha: str, post_sha: str
     return sorted(sizes), diffs
 
 
+def _ci_narrowing_task_files(run_dir: Path) -> list[tuple[str, str]]:
+    """`(path, text)` of leerie's copies of the files the task references
+    (`_task_file_copies`), sorted, each its first
+    `_CI_NARROWING_TASK_FILE_MAX` bytes, until `_CI_NARROWING_TASK_MAX` are
+    spent: what the `check_narrowing` worker is shown of them, and all a
+    quote of the task may be found in besides the task itself."""
+    root = Path(run_dir) / TASK_FILES_DIRNAME
+    out: list[tuple[str, str]] = []
+    spent = 0
+    for p in sorted(_glob_beneath(root, "**/*")):
+        if spent >= _CI_NARROWING_TASK_MAX or not p.is_file():
+            continue
+        try:
+            got = _read_head_beneath(root, p, limit=min(
+                _CI_NARROWING_TASK_FILE_MAX, _CI_NARROWING_TASK_MAX - spent))
+        except OSError:
+            continue
+        spent += len(got)
+        out.append((str(p.relative_to(root)),
+                    got.decode("utf-8", "replace")))
+    return out
+
+
 async def _ci_narrowing_paths(st: "State", caps: dict, rec: dict,
                               vanished: dict[str, int], changed: list[str],
                               diffs: dict[str, str], *, sid: str
@@ -72839,13 +72873,29 @@ async def _ci_narrowing_paths(st: "State", caps: dict, rec: dict,
     """The `check_narrowing` worker's answer for check `rec` (DESIGN §8 *A
     kept repair never narrows what a merge check examines*): the round's
     changed paths whose change makes the check examine fewer files or apply
-    fewer or weaker rules, `[{path, how}]`, kept only when the round
-    changed the path (`changed`), each once. No tools: it reads the check's
-    command and directory, the `vanished` diagnostics and the round's
-    `diffs`. None when the worker failed."""
+    fewer or weaker rules, `[{path, how, task_asked, task_quote?}]`, kept
+    only when the round changed the path (`changed`), each once. No tools:
+    it reads the check's command and directory, the `vanished`
+    diagnostics, the round's `diffs`, the task, the files it references
+    and the required items. `task_asked` — the task asks for that
+    narrowing — is the worker's typed `task_requires` with its
+    `task_quote` found verbatim in the task text it was shown, never in the
+    required items (DESIGN §8 *A narrowing the task asks for is the work,
+    not a suppression*). None when the worker failed."""
     argv = rec.get("strict_argv") if not rec.get("gate") else None
     argv = argv or _ci_gate_argv(rec)
     shown = list(vanished)[:_CI_NARROWING_KEYS_SHOWN]
+    task = str(st.data.get("task") or "")
+    files = await _off_loop(_ci_narrowing_task_files, st.run_dir)
+    items = []
+    for i, it in enumerate(st.data.get("required_items") or []):
+        n = _delivery_norm_item(it)
+        e: dict = {"item_index": i, "item": n.get("item", "")}
+        if isinstance(n.get("parts"), list) and n["parts"]:
+            e["parts"] = [str(x) for x in n["parts"]]
+        items.append(e)
+    # All a quote may be found in: what the worker was shown of the task.
+    haystack = "\n".join([task, *(text for _rel, text in files)])
     # Every diffed path first, so a path the worker reads a diff of is
     # always listed.
     listed = ([p for p in changed if p in diffs]
@@ -72866,6 +72916,12 @@ async def _ci_narrowing_paths(st: "State", caps: dict, rec: dict,
            if len(changed) > len(listed) else "")
         + "\n\nThe round's diff of the smallest of them:\n"
         + "\n".join(diffs[p] for p in changed if p in diffs)
+        + "\n\nTHE TASK (what the run must deliver):\n" + (task or "(none)")
+        + "".join(f"\n\nA FILE THE TASK REFERENCES, {rel}:\n{text}"
+                  for rel, text in files)
+        + ("\n\nTHE REQUIRED ITEMS typed from the task (a reading of it, "
+           "not the task: quote the task or its files, never these):\n"
+           + json.dumps(items, indent=1) if items else "")
         + "\n\nReturn the JSON object per your schema.")
     st.bump_workers(caps)
     models = st.data.get("models") or {}
@@ -72893,7 +72949,16 @@ async def _ci_narrowing_paths(st: "State", caps: dict, rec: dict,
         path = os.path.normpath(str((x or {}).get("path") or "").strip())
         if path in own and path not in seen:
             seen.add(path)
-            out.append({"path": path, "how": str(x.get("how") or "")[:300]})
+            claims = x.get("task_requires") is True
+            quote = str(x.get("task_quote") or "")
+            asked = claims and _audit_quote_in(haystack, quote)
+            entry = {"path": path, "how": str(x.get("how") or "")[:300],
+                     "task_asked": asked}
+            if asked:
+                entry["task_quote"] = quote[:500]
+            elif claims:
+                entry["task_quote_unverified"] = True
+            out.append(entry)
     return out
 
 
@@ -72909,14 +72974,16 @@ async def _ci_narrowed(st: "State", caps: dict, staging: Path,
     file (`_ci_vanished_keys` against `start`, the start's raw results):
     the `check_narrowing` worker names the changed paths that narrow it
     (`_ci_narrowing_paths`); a commit of `post_sha` with only those paths
-    as at `pre_sha` (absent there: removed, `_commit_blobs`) is measured
+    the task does not ask for as at `pre_sha` (`_git_blob_at`; absent
+    there: removed, `_commit_blobs`) is measured
     in a `ci-narrow` tree with the checks recorded before it as its set-up,
     not kept; every vanished key it reports again (`_ci_result_keys`, a
     count above the commit's) makes the check broke `{id, kind, why:
     "narrowed", argv, cwd, paths: [{path, how}], diagnostics, lines}`.
-    `record` is one `{id, vanished, paths?, probe?, returned?, error?}`
-    per check read. Nothing decided — no worker answer, no commit, no tree,
-    a probe reading not whole — breaks nothing and is said in `record`."""
+    `record` is one `{id, vanished, paths?, task_asked?, probe?,
+    returned?, error?}` per check read. Nothing decided — no worker answer,
+    a start form git could not read, no commit, no tree, a probe reading
+    not whole — breaks nothing and is said in `record`."""
     broke: list[dict] = []
     unmeasured: dict[str, str] = {}
     record: list[dict] = []
@@ -72946,11 +73013,26 @@ async def _ci_narrowed(st: "State", caps: dict, staging: Path,
             row["error"] = "the check_narrowing worker failed"
             continue
         row["paths"] = paths
-        if not paths:
+        asked = [{"path": p["path"], "quote": p["task_quote"]}
+                 for p in paths if p["task_asked"]]
+        if asked:
+            row["task_asked"] = asked
+        # A narrowing the task asks for is the work: never put back, never
+        # broke (DESIGN §8 *A narrowing the task asks for is the work, not
+        # a suppression*).
+        back_paths = [{"path": p["path"], "how": p["how"]}
+                      for p in paths if not p["task_asked"]]
+        if not back_paths:
             continue
-        forms = {p["path"]: await _off_loop(_git_blob_bytes, staging,
-                                            pre_sha, p["path"])
-                 for p in paths}
+        forms: dict[str, bytes | None] = {}
+        try:
+            for p in back_paths:
+                forms[p["path"]] = await _off_loop(_git_blob_at, staging,
+                                                   pre_sha, p["path"])
+        except GitReadError:
+            row["error"] = (f"could not read {p['path']} at the round's "
+                            "start")
+            continue
         probe = await _off_loop(
             _commit_blobs, st, staging, post_sha, forms,
             "leerie: the check's configuration as the round found it")
@@ -72979,12 +73061,13 @@ async def _ci_narrowed(st: "State", caps: dict, staging: Path,
         row["returned"] = returned
         if not returned:
             continue
-        names = ", ".join(f"`{p['path']}`" for p in paths)
+        names = ", ".join(f"`{p['path']}`" for p in back_paths)
         broke.append({
             "id": r["id"], "kind": r.get("kind"), "why": "narrowed",
             "argv": _ci_gate_argv(r) if r.get("gate") else r.get(
                 "strict_argv"),
-            "cwd": r.get("cwd"), "paths": paths, "diagnostics": returned,
+            "cwd": r.get("cwd"), "paths": back_paths,
+            "diagnostics": returned,
             "lines": [f"{names} stops it reporting: "
                       + k.replace("\t", ": ")
                       for k in returned[:_CI_ERROR_LINES]]})
@@ -73246,7 +73329,8 @@ MERGE_CHECK_NARROWED_NOTE = (
     "named back as it was at the commit this round started from ({base}) "
     "and ran the check: it reports those diagnostics again. A check that no "
     "longer looks is not fixed, so leerie rolls the whole round back when "
-    "its final commit still narrows any of them.\n{checks}\n"
+    "its final commit still narrows any of them. A narrowing the task "
+    "itself asks for stays, and none of the paths below is one.\n{checks}\n"
     "Put each path named back exactly as it was at {base}, for example "
     "with `git checkout {base} -- <path>`, and fix what the check reports "
     "in the code instead; when no change your round may make can fix it, "
@@ -109999,6 +110083,37 @@ def _literal_restored_reason(rows: list[dict]) -> str:
             "files are back in the production code they left "
             "(literal_restored): " + shown
             + (f" (+{more} more)" if more > 0 else ""))
+
+
+class GitReadError(RuntimeError):
+    """git could not say what a path is at a revision: a failed read is
+    never taken for the path being absent (`_git_blob_at`)."""
+
+
+def _git_blob_at(repo: str | Path, rev: str, rel: str) -> bytes | None:
+    """`rel`'s raw bytes at `rev`, None only when git reads `rev` and it
+    has no entry at `rel`; `GitReadError` when git cannot read `rev`, the
+    entry is not a file (a directory, a submodule), or its blob cannot be
+    read."""
+    tga = _tree_git_args(repo)
+    ls = subprocess.run(["git", *tga, "--literal-pathspecs", "ls-tree", "-z",
+                         rev, "--", rel], capture_output=True, check=False)
+    if ls.returncode != 0:
+        raise GitReadError(f"git ls-tree {rev} -- {rel} exited "
+                           f"{ls.returncode}")
+    row = next((r for r in ls.stdout.split(b"\0")
+                if r.partition(b"\t")[2] == os.fsencode(rel)), None)
+    if row is None:
+        return None
+    _mode, kind, oid = row.partition(b"\t")[0].decode().split(" ", 2)
+    if kind != "blob":
+        raise GitReadError(f"{rel} at {rev} is a {kind}, not a file")
+    got = subprocess.run(["git", *tga, "cat-file", "blob", oid],
+                         capture_output=True, check=False)
+    if got.returncode != 0:
+        raise GitReadError(f"git cat-file blob {oid} exited "
+                           f"{got.returncode}")
+    return got.stdout
 
 
 def _git_blob_bytes(repo: str | Path, rev: str, rel: str) -> bytes | None:

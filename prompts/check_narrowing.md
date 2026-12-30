@@ -4,8 +4,10 @@ You are shown one of the repository's merge checks (its command and the
 directory it runs from), the diagnostics it reported at a repair round's
 start that it no longer reports on the round's commit — every one in a file
 the round did not change — the paths the round changed (a very large
-round's list ends with how many more), and the round's diff of the
-smallest of them. You run nothing and read no file.
+round's list ends with how many more), the round's diff of the
+smallest of them, the task the run must deliver, the files the task
+references (each possibly cut short), and the required items typed from the
+task. You run nothing and read no file.
 
 A diagnostic can leave a file nobody changed for one of two reasons:
 
@@ -23,6 +25,23 @@ Return, in `narrowing`, one entry per changed path whose change makes
 - `path`: the path exactly as listed among the changed paths.
 - `how`: one sentence saying what it stops the check from examining —
   which files or which rule.
+- `task_requires`: `true` only when the task itself asks for this
+  narrowing — it asks, in its own words, for these files to be excluded
+  from this check or for this rule to be turned off or relaxed for them —
+  and everything this path's change stops the check examining is what the
+  task asks. `false` when the task does not ask for it, when it only asks
+  for the check to pass or for code to be fixed, or when the change
+  narrows the check beyond what the task asks (more files, more rules or
+  another check).
+- `task_quote`: when `task_requires` is `true`, the words of the task (or
+  of a file it references) that ask for this narrowing, copied exactly as
+  shown, a whole sentence or line. Never quote the required items: they
+  are a reading of the task, not the task. `""` when `task_requires` is
+  `false`.
+
+List every path that narrows the check, whether or not the task asks for
+it: the task's request is said by `task_requires`, never by leaving a path
+out.
 
 Changes that narrow a check include: a file, directory or pattern added to
 an ignore, exclude or skip list the check's tool reads; a per-file or

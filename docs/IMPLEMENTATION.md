@@ -3651,7 +3651,7 @@ judgment/workhorse split once existed and why it no longer applies.
 | surrogate_fixer | sonnet | fixes the report in a ref-less clone of the own start without ever seeing a held-out set — the surrogate witness (same section) — acting, `medium` effort |
 | ci_checks | sonnet | enumerates the repository's own merge-gating checks from its CI files and blocking hooks as typed checks (DESIGN §9 *The repository's own merge checks run too*) — read-only judgment, `medium` effort |
 | ci_reading | sonnet | quotes the line where a red merge-check run says it left diagnostics out of its output, word for word, and proposes the form that prints every one (DESIGN §9 *A check's diagnostics are compared only from a whole reading*) — no tools, judgment, `medium` effort |
-| check_narrowing | sonnet | names which of a round's changed paths make a merge check examine fewer files or apply fewer or weaker rules, given the check, the diagnostics that left files the round did not change and the round's diff (DESIGN §8 *A kept repair never narrows what a merge check examines*) — no tools, judgment, `medium` effort |
+| check_narrowing | sonnet | names which of a round's changed paths make a merge check examine fewer files or apply fewer or weaker rules, given the check, the diagnostics that left files the round did not change, the round's diff, the task, its referenced files and the required items, and types per path whether the task asks for that narrowing, with the task's words it relies on (DESIGN §8 *A kept repair never narrows what a merge check examines*) — no tools, judgment, `medium` effort |
 | scope_judge | sonnet | on a report-pointer task, types each own-start-failing defect case of a valid held-out set (`origin`, typed params, `span_quote`) and the report's stated ranges; code decides which cases count as work (DESIGN §8 *A task that points at a report is bounded by the report's own scenarios*) — read-only judgment, `medium` effort |
 | pr_reviewer | **opus** | the advisory whole-PR review before the final conformer (DESIGN §9 *An advisory whole-PR review feeds the final conformer*) — read-only judgment, `high` effort. **The one tier exception**: an explicit `MODEL_DEFAULT_PER_WORKER["pr_reviewer"] = "opus"` entry, documented there — bench N2f, 66 calls per arm: opus high 38 verified findings naming no required item, sonnet high 8, sonnet medium 7; 18 opus findings hand-checked, 13 real, 5 plausible, 0 false |
 | intent_resolver | **opus** | answers one intent question — plan vs items, a conformer's set-aside of a finding on a required item, an unsettled contradiction, a falsifier's contested reading — from the task, its files, the base tree and its history and the web, settled or unsettled with verified quotes (DESIGN §11 *Intent conflicts are settled with evidence, else asked*) — read-only, `high` effort. Explicit `MODEL_DEFAULT_PER_WORKER["intent_resolver"] = "opus"`: bench B2, 6 samples per question, the 303 question answered correctly 6/6 on opus high against 2/6 on sonnet medium |
@@ -4518,7 +4518,7 @@ which are specified in their own sections.)
 | `surrogate_fixer` | `prompts/surrogate_fixer.md` | sonnet | 0 or 1 per acceptance gate (only when a set still fails after the repair rounds and neither M1/M2 nor the set audit fired) | `{summary, files_changed[]}` — acting (`ACT_TOOLS`, 150 turns, autonomous) in a ref-less clone of the own start; never sees a set (its grant names none, `_worker_grants`) |
 | `ci_checks` | `prompts/ci_checks.md` | sonnet | 0 or 1 per run (phase 4, `_discover_ci_checks`, before the base-health baseline; only when a file matching `CI_CONFIG_GLOBS` exists on the base, and not under `skip_base_baseline`), plus at most `judgment_check_rounds` − 1 re-asks of the same session shape while a toolchain entry is refused (`_ci_toolchain_settle`), plus at most 1 per selected check whose strict form could not launch at the baseline and at most 2 per selected check whose strict reading is red and locates no diagnostic (`_ci_respell_strict`, sid `ci-checks-strict-<id>[-<n>]`, in its own `_judge_checkout(st, staging, "ci-checks-strict", rev=base_sha)`) | `{checks[{id, kind, command, argv, shell[], cwd, env[{name, value}], other_job_inputs[{job, what}], prerequisites[{command, argv, shell[], cwd, root: none \| part \| all, rootless_argv[], leaves[tree \| tool_store \| database], uses_database}], trigger[], path_filters[], requires[], strict_argv[], strict_command, source{file, job, step}, coverage{summary_path, config_file, thresholds[{glob, metric, min}]}, notes, toolchain[{tool, version, source: setup_step \| version_file \| runner_image \| none, file, quote, url, label_url, label_quote}]}], excluded[{file, job, reason}]}` — read-only (`INSPECT_TOOLS`, 40 turns) in its own detached checkout of the staging base (`_judge_checkout(st, staging, "ci-checks")`, no install), never staging itself; code checks provenance and selects (see *CI parity* below) |
 | `ci_reading` | `prompts/ci_reading.md` | sonnet (effort medium) | at the CI-parity baseline, 1 per selected check whose strict run is red, launched and clean (`_ci_read`, sid `ci-reading-<id>`), plus 1 for its red plain run when the strict reading quoted nothing (`ci-reading-<id>-plain`), plus at most 1 send-back of a refused proposal (`ci-reading-<id>-2`) | `{omitted_line, strict_argv[]}` — no tools (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd(st)`, 4 turns), from `_ci_whole_strict`; code keeps `omitted_line` only when it is one line of the output and no located diagnostic (`_ci_omitted_pattern_from`), and runs `strict_argv` before keeping it (see *CI parity* below) |
-| `check_narrowing` | `prompts/check_narrowing.md` | sonnet (effort medium) | per round's merge-check measurement (`_ci_round_regressions` with `narrowing`), 1 per gating check or diagnostic ratchet whose whole commit reading lost a diagnostic key, in a file the round did not change, that its start reading held (`_ci_narrowing_paths`, sid `check-narrowing-<label>-<id>`); none when nothing vanished | `{narrowing: [{path, how}]}` — no tools (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd(st)`, 4 turns), from `_ci_narrowed`; code keeps a path only when the round changed it, and counts it only when the probe commit with it put back reports a vanished key again (see *A kept round's merge checks* below) |
+| `check_narrowing` | `prompts/check_narrowing.md` | sonnet (effort medium) | per round's merge-check measurement (`_ci_round_regressions` with `narrowing`), 1 per gating check or diagnostic ratchet whose whole commit reading lost a diagnostic key, in a file the round did not change, that its start reading held (`_ci_narrowing_paths`, sid `check-narrowing-<label>-<id>`); none when nothing vanished | `{narrowing: [{path, how, task_requires, task_quote}]}` — no tools (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd(st)`, 4 turns), from `_ci_narrowed`; code keeps a path only when the round changed it, leaves one out when `task_requires` is true and `task_quote` is found verbatim in the task text shown (`_audit_quote_in`), and counts the rest only when the probe commit with it put back reports a vanished key again (see *A kept round's merge checks* below) |
 | `integrator` | `prompts/integrator.md` | sonnet | on conflict during wave integration | resolved merge commit on `leerie/runs/<run-id>` |
 | `fit_judge` | `prompts/fit_judge.md` | sonnet | 0 or more per subtask (P1 recursive decomposition — one per `_recursive_decompose()` call) | P1 Task-Context Fit score (0–1) with rationale and diffuse analysis. DESIGN §5½ (P1) |
 | `splitter` | `prompts/splitter.md` | sonnet | 0 or more per subtask (P1 recursive decomposition — coupled-minority path only; migration sweeps use deterministic `_partition_files()`) | child subtask list with ids, titles, and success criteria. DESIGN §5½ (P1) |
@@ -16621,20 +16621,40 @@ each key at its higher count) are not empty:
   --no-color --no-renames`), each cut at `_CI_NARROWING_DIFF_FILE_MAX =
   6000` characters, until `_CI_NARROWING_DIFF_MAX = 60000` are spent;
 - `_ci_narrowing_paths(st, caps, rec, vanished, changed, diffs, sid=
-  "check-narrowing-<label>-<id>") -> list[{path, how}] | None`: the
-  `check_narrowing` worker (prompt: the check's argv — its strict argv for
-  a diagnostic ratchet that does not gate, else `_ci_gate_argv` — and cwd,
-  the first `_CI_NARROWING_KEYS_SHOWN = 30` vanished keys, the first
-  `_CI_NARROWING_PATHS_SHOWN = 500` changed paths — the diffed ones first —
-  with how many more, the diffs), each answer's `path` normalised and kept only when in
-  `changed`, once, `how` cut at 300; `WorkerError` or a timeout → None and
+  "check-narrowing-<label>-<id>") -> list[{path, how, task_asked,
+  task_quote}] | None`: the `check_narrowing` worker (prompt: the check's
+  argv — its strict argv for a diagnostic ratchet that does not gate, else
+  `_ci_gate_argv` — and cwd, the first `_CI_NARROWING_KEYS_SHOWN = 30`
+  vanished keys, the first `_CI_NARROWING_PATHS_SHOWN = 500` changed paths
+  — the diffed ones first — with how many more, the diffs; then the TASK,
+  `st.data["task"]` verbatim, each of leerie's copies of the files it
+  references (`_ci_narrowing_task_files(st.run_dir)`, off the loop: every
+  `_task_file_copies` file, sorted, its first `_CI_NARROWING_TASK_FILE_MAX
+  = 20000` bytes read through `_read_head_beneath` and decoded, until
+  `_CI_NARROWING_TASK_MAX = 60000` are spent, each under its path relative
+  to `<run_dir>/task-files`), and the REQUIRED ITEMS,
+  `st.data["required_items"]` as `[{item_index, item, parts?}]` through
+  `_delivery_norm_item`), each answer's `path` normalised and kept only when in
+  `changed`, once, `how` cut at 300; `task_asked` is the answer's
+  `task_requires` being true and its `task_quote` passing
+  `_audit_quote_in(haystack, task_quote)`, where `haystack` is the task and
+  the shown file texts joined by newlines (never the required items);
+  `task_quote` is kept (cut at 500) only when `task_asked`; an answer whose
+  `task_requires` is true but whose quote is not found carries
+  `task_quote_unverified: true`. `WorkerError` or a timeout → None and
   the row's `error` "the check_narrowing worker failed". The row's
-  `paths`; none → next rec;
+  `paths`; the ones with `task_asked` are the row's `task_asked: [{path,
+  quote}]`, never put back and never broke; no other path → next rec;
 - the probe commit: `_commit_blobs(st, staging, post_sha, {path:
-  _git_blob_bytes(staging, pre_sha, path)})` (None — absent at the start —
-  removes it), message "leerie: the check's configuration as the round
-  found it"; None or `post_sha` → `error` "no commit with those paths put
-  back". The row's `probe`. Measured in `_ci_worktree(st, "ci-narrow",
+  _git_blob_at(staging, pre_sha, path)})` over the paths not `task_asked`
+  (None — absent at the start — removes it), message "leerie: the check's
+  configuration as the round found it". `_git_blob_at(repo, rev, rel) ->
+  bytes | None`: `git --literal-pathspecs ls-tree -z rev -- rel`; a
+  non-zero exit, a row that is not a `blob`, or `cat-file blob <oid>`
+  failing raises `GitReadError` (a `RuntimeError`); no row → None (absent);
+  else the blob's bytes. `GitReadError` → `error` "could not read <path> at
+  the round's start", nothing put back. None or `post_sha` → `error` "no
+  commit with those paths put back". The row's `probe`. Measured in `_ci_worktree(st, "ci-narrow",
   probe)` (none → `error` "no worktree of the probe commit"):
   `_ci_prepare` and `_ci_measure` of `recs[:i + 1]`, label
   `<label>-narrow`, never kept; released after. A probe reading with no
@@ -16643,7 +16663,8 @@ each key at its higher count) are not empty:
 - `returned`: the vanished keys whose probe count is higher than the
   commit's, sorted, the row's `returned`. Not empty → broke `{id, kind,
   why: "narrowed", argv (`_ci_gate_argv` for a gate, else `strict_argv`),
-  cwd, paths, diagnostics: returned, lines: ["<the paths, each
+  cwd, paths (the paths put back, each `{path, how}`), diagnostics:
+  returned, lines: ["<the paths put back, each
   backticked, `, `-joined> stops it reporting: <key with its tab as
   ': '>" for the first `_CI_ERROR_LINES`]}`.
 
@@ -16793,7 +16814,8 @@ and measure again only when HEAD moved. A measurement that raises returns
   checks examine so they stop reporting diagnostics on files the round did
   not change, that leerie put each path back as at `{base}` and the check
   reports them again, and that the round is rolled back when its final
-  commit still narrows any; put each path back exactly as at `{base}`
+  commit still narrows any; that a narrowing the task itself asks for
+  stays and none of the paths named is one; put each path back exactly as at `{base}`
   (`git checkout {base} -- <path>`), fix what the check reports in the
   code, or leave the check red when no change the round may make fixes it;
   keep the rest, commit. `_merge_check_reask_note(mc)` is that note alone
@@ -24388,7 +24410,7 @@ each other in both directions).
 | `blt_discovery` | `build`, `build.command`, `build.evidence`, `build.source_file`, `build.source`, `build.omitted_options`, `build.omitted_options[].option`, `build.omitted_options[].reason`, `build.install`, `lint`, `lint.command`, `lint.evidence`, `lint.source_file`, `lint.source`, `lint.omitted_options`, `lint.omitted_options[].option`, `lint.omitted_options[].reason`, `lint.install`, `test`, `test.command`, `test.evidence`, `test.source_file`, `test.source`, `test.omitted_options`, `test.omitted_options[].option`, `test.omitted_options[].reason`, `test.install` |
 | `ci_checks` | `checks`, `checks[].id`, `checks[].kind`, `checks[].command`, `checks[].argv`, `checks[].shell`, `checks[].cwd`, `checks[].env`, `checks[].env[].name`, `checks[].env[].value`, `checks[].runner_inputs`, `checks[].runner_inputs[].name`, `checks[].runner_inputs[].meaning`, `checks[].other_job_inputs`, `checks[].other_job_inputs[].job`, `checks[].other_job_inputs[].what`, `checks[].prerequisites`, `checks[].prerequisites[].command`, `checks[].prerequisites[].argv`, `checks[].prerequisites[].shell`, `checks[].prerequisites[].cwd`, `checks[].prerequisites[].root`, `checks[].prerequisites[].rootless_argv`, `checks[].prerequisites[].leaves`, `checks[].prerequisites[].uses_database`, `checks[].prerequisites[].runner_inputs`, `checks[].prerequisites[].runner_inputs[].name`, `checks[].prerequisites[].runner_inputs[].meaning`, `checks[].trigger`, `checks[].path_filters`, `checks[].requires`, `checks[].strict_argv`, `checks[].strict_command`, `checks[].source`, `checks[].source.file`, `checks[].source.job`, `checks[].source.step`, `checks[].coverage`, `checks[].coverage.summary_path`, `checks[].coverage.config_file`, `checks[].coverage.thresholds`, `checks[].coverage.thresholds[].glob`, `checks[].coverage.thresholds[].metric`, `checks[].coverage.thresholds[].min`, `checks[].notes`, `checks[].toolchain`, `checks[].toolchain[].tool`, `checks[].toolchain[].version`, `checks[].toolchain[].source`, `checks[].toolchain[].file`, `checks[].toolchain[].quote`, `checks[].toolchain[].url`, `checks[].toolchain[].label_url`, `checks[].toolchain[].label_quote`, `excluded`, `excluded[].file`, `excluded[].job`, `excluded[].reason` |
 | `ci_reading` | `omitted_line`, `strict_argv` |
-| `check_narrowing` | `narrowing`, `narrowing[].path`, `narrowing[].how` |
+| `check_narrowing` | `narrowing`, `narrowing[].path`, `narrowing[].how`, `narrowing[].task_requires`, `narrowing[].task_quote` |
 | `classification_judge` | `categories_reviewed`, `miscategorizations`, `miscategorizations[].kind`, `miscategorizations[].category`, `miscategorizations[].concrete_work_evidence`, `rationale` |
 | `classifier` | `process_constraints.forbidden_commands`, `process_constraints.forbidden_commands[].command`, `process_constraints.forbidden_commands[].evidence_quote`, `process_constraints.forbidden_commands[].scope`, `process_constraints.test_selection_limit.limit`, `process_constraints.test_selection_limit.evidence_quote`, `fixes_issues[].reference`, `fixes_issues[].repository`, `fixes_issues[].number`, `categories`, `questions[].id`, `questions[].question`, `span_dispositions`, `span_dispositions[].span`, `span_dispositions[].disposition`, `span_dispositions[].reason`, `section_roles`, `section_roles[].section`, `section_roles[].role`, `section_roles[].reason`, `required_items`, `required_items[].item`, `required_items[].span`, `required_items[].verifiability`, `required_items[].part_checks[].part`, `required_items[].part_checks[].verifiability`, `required_items[].part_checks[].check`, `required_items[].sweeps[].pattern`, `required_items[].sweeps[].paths`, `required_items[].sweeps[].part`, `confidence.classification`, `confidence.basis` |
 | `conformer` | `subtask_id`, `rules_files_read`, `rule_violations`, `rule_violations[].status`, `rule_violations[].rule`, `file_updates`, `file_updates[].kind`, `file_updates[].path`, `file_updates[].reason`, `build`, `build.ran`, `build.passed`, `build.command`, `lint`, `lint.ran`, `lint.passed`, `lint.command`, `tests`, `tests.ran`, `tests.passed`, `tests.command`, `summary`, `solution_defects`, `solution_defects[].kind`, `solution_defects[].concrete_case`, `solution_defects[].where`, `solution_defects[].file`, `solution_defects[].why_ships_a_defect`, `set_aside[].finding_id`, `set_aside[].reason_kind`, `set_aside[].quote`, `confidence.conformance`, `confidence.basis`, `production_evidence.exercised` |

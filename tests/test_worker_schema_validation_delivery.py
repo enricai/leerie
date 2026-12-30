@@ -100,7 +100,10 @@ def test_check_narrowing(check_contract):
     check_contract(
         "check_narrowing",
         {"narrowing": [{"path": ".fmtignore",
-                        "how": "ignores the run's two test files"}]},
+                        "how": "ignores the run's two test files",
+                        "task_requires": True,
+                        "task_quote": "Exclude the generated files from "
+                                      "the format check."}]},
         missing="narrowing",
         wrong=("narrowing", ".fmtignore"))
 

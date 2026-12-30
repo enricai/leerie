@@ -29829,10 +29829,31 @@ for every gating check and ratchet (`_ci_narrowed`):
    declaration, a search path, a language level), nor code. Code keeps
    only paths the round changed. No table of tools or configuration files
    exists: the worker reads the repository's own.
+   *A narrowing the task asks for is the work, not a suppression.* A task
+   can ask for exactly such a change — exclude a directory from a lint,
+   turn a rule off for generated files — and a round that makes it must
+   be kept, or the item is never delivered: every round that makes it is
+   rolled back, no rule settles the check, and no operator verb accepts
+   it. So the worker is shown the task verbatim, the files it references
+   (each cut to a budget) and the required items typed from it, and types
+   each path it names: `task_requires`, whether the task asks for
+   everything that path's change stops the check examining, and
+   `task_quote`, the task's own words it relies on. A change that also
+   narrows beyond what the task asks is typed `false`, so it stays a
+   breach. Code decides from the typed field alone, never from reading
+   the task (§12): a path counts as asked for only when `task_requires`
+   is true and its quote is found verbatim (whitespace aside, at least
+   `_AUDIT_QUOTE_MIN` characters) in the task text and file text the
+   worker was shown — never in the required items, which are a reading
+   of the task, not the task. A path the task asks for is not put back
+   and makes nothing broken; the record names it with its quote. A quote
+   that is not found leaves the path a narrowing like any other.
 3. *That it narrowed this code.* A commit is made of the round's commit
-   with only those paths as they were at the round's start (absent there:
-   removed), and the check is measured on it in a measurement tree of its
-   own (`ci-narrow`), with the checks recorded before it as its set-up.
+   with only the paths the task does not ask for as they were at the
+   round's start (absent there: removed — read from git as absent, never
+   inferred from a read that failed, which decides nothing), and the
+   check is measured on it in a measurement tree of its own
+   (`ci-narrow`), with the checks recorded before it as its set-up.
    Every vanished diagnostic that it reports again is the narrowing's
    effect on the round's own code. When there is one, the check is broken,
    `narrowed`, with the paths, the worker's words for each, and those
@@ -29854,18 +29875,25 @@ suppression.
 A change to a check's configuration that does not narrow it stays: one the
 worker does not name (it supplies what the code needs, or it is code), and
 one it names whose putting back reports none of the vanished diagnostics
-again. Nothing is measured, and nobody asked, when no diagnostic vanished
-from an unchanged file — the cost is paid only by a round where the check
-got better without its files changing. The measurements that put a
-round's comments back (*And the round's comments go back, unless a merge
-check needs them*) do not read it: they ask whether a comment is needed,
-and the commit they leave is read by the ratchet, with this rule. A worker that fails,
-a commit that cannot be made, a tree that cannot be had or a probe run
-that gives no reading decides nothing: the round is kept as it was before
-this rule, and the record says why. What the rule leaves open is named:
-a narrowing the worker does not name, and a narrowing that hides only a
-diagnostic in a file the round itself changed, are not caught by it; the
-delivery judge's reading of the change still sees both.
+again. A change that narrows it stays only when the task asks for it, by
+a quote found in the task (above). Nothing is measured, and nobody asked,
+when no diagnostic vanished from an unchanged file — the cost is paid
+only by a round where the check got better without its files changing.
+The measurements that put a round's comments back (*And the round's
+comments go back, unless a merge check needs them*) do not read it: they
+ask whether a comment is needed, and the commit they leave is read by the
+ratchet, with this rule. A worker that fails, a path whose start form git
+cannot read, a commit that cannot be made, a tree that cannot be had or a
+probe run that gives no reading decides nothing: the round is kept as it
+was before this rule, and the record says why. What the rule leaves open
+is named: a narrowing the worker does not name, a narrowing that hides
+only a diagnostic in a file the round itself changed, and a narrowing the
+worker types as asked for on a line the task does hold but that does not
+ask for it (code finds the quote in the task; whether the line asks for
+this narrowing is the worker's reading, and its prompt types a task that
+asks only for the check to pass, or for the code to be fixed, `false`)
+are not caught by it; the delivery judge's reading of the change still
+sees all three.
 
 **A round's worker sees the existing test cases its commit broke, and
 fixes them in the round.** *Issue #1314.* **Invariant:** *a re-drive round

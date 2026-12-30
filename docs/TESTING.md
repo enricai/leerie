@@ -17133,6 +17133,26 @@ removes a path given None. On origin/main 15 of its 16 tests fail (the one
 that passes pins that an ordinary fix asks no worker); with the narrowed
 entries not appended to `broke`, 4 fail.
 
+A narrowing the task itself asks for is the work, not a suppression (the
+review of #1494: without the task the worker could not tell, and every
+round making a requested exclusion was rolled back forever). Pinned in the
+same file: the worker is shown the task, a referenced task file and the
+required items, and a path it types `task_requires` with a quote found in
+the task or that file is kept — nothing broke, no probe made or measured,
+the record's `task_asked` naming it with the quote
+(`test_a_narrowing_the_task_asks_for_is_kept`, both places); the same
+exclusion is rolled back `narrowed` when the worker says the task does not
+ask for it, or claims it with a quote the task lacks, a required item's
+paraphrase, or one under `_AUDIT_QUOTE_MIN`
+(`test_the_same_exclusion_without_the_tasks_words_is_rolled_back`, four
+cases); with two narrowing paths only the one not asked for is put back;
+a start form git cannot read removes nothing and says why; and
+`_git_blob_at` returns None only for an absent path, raising `GitReadError`
+on a bad revision or a directory. On the PR's previous commit all 9 of
+these fail; with the quote check removed 3 fail, with asked-for paths put
+back anyway 3 fail, and with the probe reading start forms through
+`_git_blob_bytes` again 1 fails.
+
 ## The lines a check's fixer is handed are the commit's own (#911)
 
 A round's commit turned a Biome lint gate red on a formatting error, and the
