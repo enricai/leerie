@@ -75,8 +75,12 @@ def test_the_worker_is_re_asked_in_the_round_and_the_round_is_kept(
     groups = _groups(w)
     g = groups[0]
     # The same worker, its session resumed, told which file and what to do.
+    # Then the check that failed at the round's start without naming a file
+    # passes on its commit, so whether the round narrowed it is asked
+    # (DESIGN §8 *A kept repair never narrows*); the answer names nothing.
     assert [c["sid"] for c in seen] == ["delivery-redrive-r1-g0",
-                                        "delivery-redrive-r1-g0-breach1"]
+                                        "delivery-redrive-r1-g0-breach1",
+                                        "check-narrowing-redrive-r1g0-pins"]
     assert seen[1]["resume"] == "S-delivery-redrive-r1-g0"
     note = seen[1]["prompt"]
     assert f"  - `{ADDED}`" in note

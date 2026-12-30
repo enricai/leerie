@@ -17103,11 +17103,13 @@ A format check red only on two test files the run had added was closed by a
 later re-drive group's override in the linter's own configuration, turning
 the formatter off for exactly those files; the check read green and the
 round was kept. `tests/test_merge_check_narrowing.py` drives the real
-`_ci_round_regressions`, `_ci_narrowed`, `_commit_blobs`, `_ci_touched`,
-`_ci_round_diff` and `_merge_check_gate` over a real git repository; only
+`_ci_round_regressions`, `_ci_narrowed`, `_commit_restoring`, `_ci_touched`,
+`_ci_round_diff`, `_merge_check_gate`, `_ci_keep_narrowing_unread` and
+`_run_ci_parity_final` over a real git repository; only
 the measurement pool (a real detached worktree per lease), the install, the
-check's run (a toy format checker over the leased tree that honours an
-ignore list) and the `check_narrowing` worker are stubbed. Pinned: a round
+check's run (a toy format checker over the leased tree that honours its
+ignore files and a `tab.cfg` that turns a second rule on) and the
+`check_narrowing` worker are stubbed. Pinned: a round
 that adds the red files to the checker's ignore list — creating it, or
 editing one the start had — is broke `narrowed` with that path and both
 diagnostics, its probe commit the round's commit with only that path as the
@@ -17119,39 +17121,67 @@ reports nothing again, stay
 (`test_a_config_change_the_worker_does_not_name_stays`,
 `test_a_named_path_whose_putting_back_reports_nothing_stays`); a path the
 round did not change is never put back; a diagnostic that left a file the
-round changed asks no worker; a failed worker, a commit reading that is not
-whole and a start with no kept reading decide nothing, the last measuring
-nothing extra (the reuse guards of #1197 stay green); a diagnostic
+round changed asks no worker; a start with no kept reading is measured in
+a tree of the start and kept in its record
+(`test_a_start_with_no_kept_reading_is_measured_and_kept`); a diagnostic
 ratchet's start is the reading the ratchet takes; `narrowing=False` reads
 none, and `_comment_only_restore`, executed, measures its put-back
 commit with it (both its calls pass it); the gate
 re-asks with `MERGE_CHECK_NARROWED_NOTE` and a re-ask that puts the path
 back narrows nothing; the rollback's cause is `narrowed_merge_check` (with
 a red check beside it, `red_merge_check` naming both) and the later
-groups' control note names the path, never a red run; `_commit_blobs`
-removes a path given None. On origin/main 15 of its 16 tests fail (the one
-that passes pins that an ordinary fix asks no worker); with the narrowed
-entries not appended to `broke`, 4 fail.
+groups' control note names the path, never a red run.
 
-A narrowing the task itself asks for is the work, not a suppression (the
-review of #1494: without the task the worker could not tell, and every
-round making a requested exclusion was rolled back forever). Pinned in the
-same file: the worker is shown the task, a referenced task file and the
-required items, and a path it types `task_requires` with a quote found in
-the task or that file is kept — nothing broke, no probe made or measured,
-the record's `task_asked` naming it with the quote
-(`test_a_narrowing_the_task_asks_for_is_kept`, both places); the same
-exclusion is rolled back `narrowed` when the worker says the task does not
-ask for it, or claims it with a quote the task lacks, a required item's
-paraphrase, or one under `_AUDIT_QUOTE_MIN`
-(`test_the_same_exclusion_without_the_tasks_words_is_rolled_back`, four
-cases); with two narrowing paths only the one not asked for is put back;
-a start form git cannot read removes nothing and says why; and
-`_git_blob_at` returns None only for an absent path, raising `GitReadError`
-on a bad revision or a directory. On the PR's previous commit all 9 of
-these fail; with the quote check removed 3 fail, with asked-for paths put
-back anyway 3 fail, and with the probe reading start forms through
-`_git_blob_bytes` again 1 fails.
+A narrowing the task itself asks for is the work, not a suppression, and
+it is licensed for what it names, never for its path (two reviews of
+#1494). Pinned in the same file: the worker is shown the task, a referenced
+task file and the required items; a path it types `task_requires` with a
+quote found in the task or that file and a licence covering every hidden
+diagnostic — by file, directory, glob or rule — is kept: nothing broke, no
+probe, nothing unread, the record's `task_asked` naming the path, quote and
+licence (`test_a_narrowing_the_task_asks_for_is_kept`, five cases: mode 2);
+the same exclusion is rolled back `narrowed` when the worker says the task
+does not ask for it, quotes words the task lacks, a required item's
+paraphrase or under `_AUDIT_QUOTE_MIN` (four cases), or names neither a file
+nor a rule; P1, an unasked entry beside the asked one in the same ignore
+file, is broke on the unasked file's diagnostic alone, its note naming the
+licence; P2, a second file typed asked on the same quote, is covered only by
+its scope, both files put back; a rule licence covers its rule only
+(`_ci_licensed`, also unit-tested over paths, directories, globs, rules and
+the cwd). Every put-back restores the start's tree entry
+(`test_commit_restoring_puts_each_path_back_whatever_was_done_to_it`:
+changed, added, deleted with its mode, mode changed, file and directory
+swapped, a start git cannot list → no commit), and a round that deletes a
+configuration the start had is broke `narrowed`
+(`test_a_round_that_deletes_a_config_the_start_had_is_put_back`, the
+review's reproduction). No verdict is never a pass: a failed worker, a
+commit reading that is not whole and a probe that cannot be made break
+nothing and are kept unread; a later measurement of the same round replaces
+its entry and a sibling's does not; and, executed through
+`_run_ci_parity_final`, an unread round whose commit ships is listed and
+named by `_unmeasured_on_shipping_tree` (V13), a rolled-back one is not
+(`test_an_unread_round_that_ships_keeps_the_run_from_done`). A start with
+no reading at all is unread
+(`test_a_start_reading_not_whole_with_no_keys_is_unread`); a gate whose
+start failed without naming a file and whose commit passes has vanished its
+failure: a named path's probe failing again is broke on `_CI_FAILURE_KEY`
+beside the diagnostics, nothing named breaks and leaves nothing unread
+(`test_a_gates_partial_start_is_decided_by_its_failure_too`), and a code fix
+the worker names nothing for is kept
+(`test_a_gate_failing_at_the_start_without_naming_a_file`, the shape that
+kept `tests/test_redrive_added_test_breach_early.py` and
+`tests/test_redrive_added_test_rule.py` converging: mode 2). Under a
+licence, that failure is read by measuring the start without the licensed
+files: an asked exclusion is kept with no probe
+(`test_an_asked_exclusion_of_a_check_naming_no_file_is_kept`, mode 2), P1
+on such a check is broke on the failure
+(`test_a_failure_naming_no_file_outside_the_licence_is_broke`), and a
+licence naming rules leaves it unread, no rule name read from leerie's own
+words (`test_a_rule_licence_cannot_place_a_failure_naming_no_file`); a
+diagnostic ratchet's start that is not whole and that nothing settles is unread
+(`test_a_ratchets_partial_start_nothing_settles_is_unread`); a commit
+staging's repository no longer holds is not shipping
+(`test_a_commit_staging_no_longer_holds_is_not_shipping`).
 
 ## The lines a check's fixer is handed are the commit's own (#911)
 

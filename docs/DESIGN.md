@@ -11335,7 +11335,10 @@ the PR's "Needs human verification" listing it as before:
   and a diagnostic ratchet whose strict run on the tree that ships gave no
   measurement (§9 *A merge check's run that gives no measurement is no
   verdict*): it read no diagnostics, so "no new diagnostic" was never
-  measured.
+  measured; and a kept round whose narrowing of a check nobody read, its
+  commit in the history of the one that ships (§8 *No verdict is never a
+  pass*): the check reads green there because nothing compared the round's
+  start.
   None of these, nor a base-form case the budget left unsettled (below),
   is a new check whose verdict vetoes `done` (R1, §6 *The run
   outcome is decided once*): no verdict is read from it. It is this
@@ -29811,11 +29814,20 @@ for every gating check and ratchet (`_ci_narrowed`):
    leave a file that did not change only because something else changed
    what the check reads: code the file depends on, or the check's own
    configuration. A diagnostic whose own file the round changed is that
-   change's, as before. A commit reading that is not whole (*A check's
-   diagnostics are compared only from a whole reading*, §9) proves no
-   absence, and a start with no kept reading is no measurement (no start
-   is measured again for this rule, as none is for a settled check): the
-   check is `narrowing_unmeasured`, and nothing is decided.
+   change's, as before. A start with no kept reading — its tree's record
+   holds none, or lost it to newer trees — is measured, in a measurement
+   tree of the start (`ci-round-pre`, with the checks recorded before it as
+   its set-up, as the ratchets' start is), and kept in that tree's record:
+   a rule that read nothing on a missing start would decide nothing on the
+   very rounds it exists for. A commit or start reading that is not whole
+   (*A check's diagnostics are compared only from a whole reading*, §9)
+   proves no absence: no verdict (below) — but for a gate whose start
+   failed and whose commit passes. Its failure is what vanished, though
+   the start's reading could place it in no file: the failure itself is
+   the diagnostic, lying at the check's own directory, and it returns if
+   the probe fails again. A rule that waited for a whole start reading
+   there would read no verdict on every round that makes such a check
+   pass, and every such run would end not done.
 2. *Which change narrows it.* Which of those two it was is a reading of
    what each changed file means to the tool, so a worker reads it
    (`check_narrowing`, no tools, §12 *Language-to-JSON: natural-language
@@ -29836,28 +29848,57 @@ for every gating check and ratchet (`_ci_narrowed`):
    rolled back, no rule settles the check, and no operator verb accepts
    it. So the worker is shown the task verbatim, the files it references
    (each cut to a budget) and the required items typed from it, and types
-   each path it names: `task_requires`, whether the task asks for
-   everything that path's change stops the check examining, and
-   `task_quote`, the task's own words it relies on. A change that also
-   narrows beyond what the task asks is typed `false`, so it stays a
-   breach. Code decides from the typed field alone, never from reading
-   the task (§12): a path counts as asked for only when `task_requires`
-   is true and its quote is found verbatim (whitespace aside, at least
-   `_AUDIT_QUOTE_MIN` characters) in the task text and file text the
-   worker was shown — never in the required items, which are a reading
-   of the task, not the task. A path the task asks for is not put back
-   and makes nothing broken; the record names it with its quote. A quote
-   that is not found leaves the path a narrowing like any other.
-3. *That it narrowed this code.* A commit is made of the round's commit
-   with only the paths the task does not ask for as they were at the
-   round's start (absent there: removed — read from git as absent, never
-   inferred from a read that failed, which decides nothing), and the
-   check is measured on it in a measurement tree of its own
-   (`ci-narrow`), with the checks recorded before it as its set-up.
-   Every vanished diagnostic that it reports again is the narrowing's
-   effect on the round's own code. When there is one, the check is broken,
-   `narrowed`, with the paths, the worker's words for each, and those
-   diagnostics.
+   each path it names: `task_requires`, whether the task asks for a
+   narrowing that path's change makes; `task_quote`, the task's own words
+   it relies on; and what those words ask for — `task_scope`, the files
+   the task asks the check to stop examining, as repository paths (a
+   file, a directory, a glob), and `task_rules`, the rules it asks off or
+   relaxed, named as the check prints them. Code decides from the typed
+   fields alone, never from reading the task (§12). A path's request is a
+   *licence* only when `task_requires` is true, its quote is found
+   verbatim (whitespace aside, at least `_AUDIT_QUOTE_MIN` characters) in
+   the task text and file text the worker was shown — never in the
+   required items, which are a reading of the task, not the task — and it
+   names a scope or a rule; a quote that is not found, or a request that
+   names neither, licenses nothing. *A licence covers what it names, never
+   the path:* a vanished diagnostic is licensed only when its file lies in
+   a licence's scope (any file, when it names only rules) and its text
+   carries one of that licence's rules (any rule, when it names only
+   files). A path is not a unit of permission: one ignore file can hold
+   the exclusion the task asks for and one it does not, and a second
+   file's change can cite the same quote for files the quote never named.
+   Whatever any change hides outside every licence is a suppression, put
+   back and measured as below, whichever path hides it.
+   *A failure placed in no file is read against the licence by
+   measurement.* A gate's failure that its start reading placed in no file
+   (step 1) has no file a scope can hold and no tool text a rule can be
+   read from — the words standing for it are leerie's. Putting the paths
+   back cannot tell whether it lay inside what the task asks for: the
+   check fails again either way. So the round's start is measured with
+   every file of the licences' scopes removed (`_ci_failure_in_licence`):
+   passing there, the failure lay wholly in those files and is licensed;
+   failing, it reaches outside them and goes to the probe below like any
+   other; with no file of the start in a scope, it is outside. A licence
+   naming rules cannot be read so — a rule is not a file that can be taken
+   out — and neither can a measurement that gives no pass or fail: no
+   verdict (below). Without this, every round making the very narrowing a
+   task asks for, on a check whose output names no file, would be rolled
+   back, and the run would never converge.
+3. *That it narrowed this code.* When a vanished diagnostic lies outside
+   every licence, a commit is made of the round's commit with *every*
+   named path as it was at the round's start — the start's own tree entry,
+   its content, mode and kind, whatever the round did to the path
+   (changed, added, deleted, its mode or its kind changed); a path with no
+   entry at the start is removed (`_commit_restoring`, one `ls-tree` of the
+   start: an absent path is read from git as absent, never inferred from a
+   read that failed) — and the check is measured on it in a measurement
+   tree of its own (`ci-narrow`), with the checks recorded before it as its
+   set-up. Every vanished diagnostic outside the licences that it reports
+   again is the narrowing's effect on the round's own code. When there is
+   one, the check is broken, `narrowed`, with the paths, the worker's words
+   and licence for each, and those diagnostics. When every vanished
+   diagnostic is licensed, nothing is put back or measured: the task's own
+   narrowing is kept.
 
 A `narrowed` check goes wherever a check the round turned red goes: the
 round's worker is re-asked with it (*A round's worker sees the merge
@@ -29875,25 +29916,44 @@ suppression.
 A change to a check's configuration that does not narrow it stays: one the
 worker does not name (it supplies what the code needs, or it is code), and
 one it names whose putting back reports none of the vanished diagnostics
-again. A change that narrows it stays only when the task asks for it, by
-a quote found in the task (above). Nothing is measured, and nobody asked,
+again outside the licences. A change that narrows it stays only as far as
+the task asks for it, by a quote found in the task, for the files and rules
+it names (above). Nothing is measured, and nobody asked,
 when no diagnostic vanished from an unchanged file — the cost is paid
-only by a round where the check got better without its files changing.
+only by a round where the check got better without its files changing,
+and by a round whose start's reading its tree's record no longer holds.
 The measurements that put a round's comments back (*And the round's
 comments go back, unless a merge check needs them*) do not read it: they
 ask whether a comment is needed, and the commit they leave is read by the
-ratchet, with this rule. A worker that fails, a path whose start form git
-cannot read, a commit that cannot be made, a tree that cannot be had or a
-probe run that gives no reading decides nothing: the round is kept as it
-was before this rule, and the record says why. What the rule leaves open
-is named: a narrowing the worker does not name, a narrowing that hides
-only a diagnostic in a file the round itself changed, and a narrowing the
-worker types as asked for on a line the task does hold but that does not
-ask for it (code finds the quote in the task; whether the line asks for
-this narrowing is the worker's reading, and its prompt types a task that
-asks only for the check to pass, or for the code to be fixed, `false`)
-are not caught by it; the delivery judge's reading of the change still
-sees all three.
+ratchet, with this rule.
+
+*No verdict is never a pass.* A commit or start reading that is not
+whole, a start that could not be measured, a worker that fails, a start
+git cannot list, a probe commit that cannot be made, a probe tree that
+cannot be had or a probe run that gives no whole reading decides nothing
+about the round: it is no failure (§9 *A merge check's run that gives no
+measurement is no verdict*), so nothing is rolled back and nobody is
+re-asked for it. But a narrowing that was not read is not a narrowing
+that was ruled out, and a check it would hide reads green on the final
+tree, where nothing compares the round's start. So each such check is
+kept as the round's `narrowing_unread`, with why (`ci_parity.
+narrowing_unread`, one entry per measurement that left one, a later
+measurement of the same round — from the same start, of a commit built on
+the first, as a re-ask's is — replacing it). The
+final CI-parity pass lists every entry whose round commit is in the
+history of the commit that ships (a rolled-back round's is not), and the
+run's outcome is not `done` while one is listed (§6 *`done` rests on
+measurements that ran*): it is `unconverged`, naming the check and why. A run is never `done` on a round whose
+narrowing nobody read.
+
+What the rule leaves open is named: a narrowing the worker does not name,
+a narrowing that hides only a diagnostic in a file the round itself
+changed, and a licence that names more than the task asks for (code finds
+the quote in the task and keeps every licence to the files and rules it
+names; whether those are what the quoted words ask for is the worker's
+reading, and its prompt types a task that asks only for the check to pass,
+or for the code to be fixed, `false`) are not caught by it; the delivery
+judge's reading of the change still sees all three.
 
 **A round's worker sees the existing test cases its commit broke, and
 fixes them in the round.** *Issue #1314.* **Invariant:** *a re-drive round

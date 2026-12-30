@@ -4746,10 +4746,11 @@ SCHEMAS: dict[str, dict] = {
         # A round's changed paths that narrow one merge check: make it
         # examine fewer files or apply fewer or weaker rules (DESIGN §8 *A
         # kept repair never narrows what a merge check examines*, #1485).
-        # Code keeps a path only when the round changed it, leaves it out
-        # when the task asks for it (`task_requires` with a `task_quote`
-        # found in the task text), and counts it only when putting it back
-        # reports a vanished diagnostic again.
+        # Code keeps a path only when the round changed it, licenses what
+        # its `task_scope` and `task_rules` name when the task asks for it
+        # (`task_requires` with a `task_quote` found in the task text), and
+        # counts the narrowing only when putting every named path back
+        # reports again a vanished diagnostic no licence covers.
         "type": "object",
         "additionalProperties": False,
         "required": ["narrowing"],
@@ -4760,12 +4761,16 @@ SCHEMAS: dict[str, dict] = {
                     "type": "object",
                     "additionalProperties": False,
                     "required": ["path", "how", "task_requires",
-                                 "task_quote"],
+                                 "task_quote", "task_scope", "task_rules"],
                     "properties": {
                         "path": {"type": "string"},
                         "how": {"type": "string"},
                         "task_requires": {"type": "boolean"},
                         "task_quote": {"type": "string"},
+                        "task_scope": {"type": "array",
+                                       "items": {"type": "string"}},
+                        "task_rules": {"type": "array",
+                                       "items": {"type": "string"}},
                     },
                 },
             },
@@ -55369,6 +55374,20 @@ def _repo_tests_ci_unmeasured(st: State, data: dict) -> list[str]:
             "measurement on the tree that ships, so whether the run added a "
             "diagnostic is unknown: " + ", ".join(
                 f"{u.get('id')} ({u.get('why')})" for u in blind))
+    # A kept round's narrowing of a check nobody read, whose commit ships:
+    # the check reads green there because nothing compared the round's start
+    # (DESIGN §8 *No verdict is never a pass*).
+    unread = [e for e in final.get("narrowing_unread") or []
+              if isinstance(e, dict)]
+    if unread and _of_shipping(_commit_tree(st, final.get("sha")),
+                               _shipping_tree(st)) is not False:
+        out.append(
+            f"{len(unread)} kept repair round(s) may have narrowed what the "
+            "repository's merge checks examine, and whether they did was "
+            "not measured: " + "; ".join(
+                f"{e.get('label')}: " + ", ".join(
+                    f"{i} ({w})" for i, w in (e.get("checks") or {}).items())
+                for e in unread))
     return out
 
 
@@ -72258,6 +72277,10 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
     up to the last one that must run are measured in `ci-final`, and with
     none to run no checkout is made (DESIGN §8 *One record per check and
     tree*).
+    It lists, as `narrowing_unread`, every kept round whose narrowing of a
+    check was not read and whose commit ships
+    (`_ci_narrowing_unread_shipping`; DESIGN §8 *No verdict is never a
+    pass*), which `_repo_tests_ci_unmeasured` reads.
     Persists `ci_parity.final` and returns the unmet list. Advisory;
     idempotent per final commit."""
     ci = _repo_record(st.data).get("ci_parity")
@@ -72279,6 +72302,11 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
     final: dict = {"sha": sha, "results": {}, "unmet": [],
                    "resource_affected": [], "pre_existing": [],
                    "no_verdict": [], "unmeasured": []}
+    # A kept round's narrowing nobody read (DESIGN §8 *No verdict is never a
+    # pass*), listed whether or not anything below can be measured.
+    unread = await _ci_narrowing_unread_shipping(st, staging, sha)
+    if unread:
+        final["narrowing_unread"] = unread
     tree = await _ci_tree(st, sha)
     raw, run_recs = _ci_kept_split(st, tree, recs, where=sha[:12])
     final["read"] = {i: res.get("by") for i, res in raw.items()}
@@ -72759,6 +72787,15 @@ _CI_NARROWING_PATHS_SHOWN = 500
 # work, not a suppression*).
 _CI_NARROWING_TASK_FILE_MAX = 20000
 _CI_NARROWING_TASK_MAX = 60000
+# How many scope entries, and how many rules, one path's licence keeps.
+_CI_NARROWING_LICENCE_MAX = 50
+# The vanished "diagnostic" of a gate whose start reading failed without
+# placing its failure in a file, when the round's commit passes (DESIGN §8 *A
+# kept repair never narrows what a merge check examines*): its file part is
+# empty, so it lies at the check's own directory — a licence covers it only
+# when its scope covers that whole directory.
+_CI_FAILURE_KEY = ("\t(the check failed at the round's start without naming "
+                   "a file, and passes on the round's commit)")
 
 
 def _ci_result_keys(res: object) -> dict[str, int]:
@@ -72809,6 +72846,63 @@ def _ci_vanished_keys(rec: dict, start: object, end: object,
     return {k: n for k, n in sorted(was.items())
             if n > now.get(k, 0)
             and os.path.normpath(pre + k.split("\t", 1)[0]) not in changed}
+
+
+def _ci_reading_unmeasured(rec: dict, res: object) -> bool:
+    """Whether raw result `res` of check `rec` is no measurement at all — no
+    pass/fail of a gate (`_ci_run_unmeasured`), no diagnostics of a
+    ratchet that does not gate — as against one that is only not whole
+    (`_ci_result_whole`): nothing is known of what it held."""
+    if not isinstance(res, dict):
+        return True
+    if rec.get("gate"):
+        return (not isinstance(res.get("passed"), bool)
+                or _ci_run_unmeasured(res) is not None)
+    return bool(rec.get("ratchet") == "diagnostic" and (
+        res.get("strict_unmeasured")
+        or not isinstance(res.get("diagnostics"), dict)))
+
+
+def _ci_path_in_scope(path: str, entry: str) -> bool:
+    """Whether repository path `path` lies in licence scope `entry`: the
+    path itself, a directory above it (`.` the whole repository) or a glob
+    matching it (`fnmatch`, whose `*` crosses `/`). Paths only, every
+    language and tool."""
+    s = entry.strip()
+    s = s[2:] if s.startswith("./") else s
+    norm = os.path.normpath(s) if s else ""
+    if not norm:
+        return False
+    return (norm == "." or path == norm or path.startswith(norm + "/")
+            or fnmatch.fnmatchcase(path, s))
+
+
+def _ci_licensed(rec: dict, key: str, licences: list[dict]) -> bool:
+    """Whether vanished diagnostic `key` (file, tab, text, the file under
+    check `rec`'s cwd) is one a licence covers (DESIGN §8 *A narrowing the
+    task asks for is the work, not a suppression*): for some licence
+    `{scope, rules}`, its file — read under the cwd or from the repository
+    root — lies in one of `scope` (`_ci_path_in_scope`; any file when
+    `scope` is empty), and its text carries one of `rules` (any rule when
+    `rules` is empty). A licence names at least one of the two
+    (`_ci_narrowing_paths`). `_CI_FAILURE_KEY` lies at the cwd and is
+    never covered by a licence naming rules: its text is leerie's."""
+    cwd = (rec.get("cwd") or ".").strip().rstrip("/")
+    pre = "" if cwd in ("", ".") else cwd.removeprefix("./") + "/"
+    file, _, text = key.partition("\t")
+    paths = {os.path.normpath(file), os.path.normpath(pre + file)}
+    for lic in licences:
+        scope = lic.get("scope") or []
+        rules = lic.get("rules") or []
+        if not (scope or rules) or (rules and key == _CI_FAILURE_KEY):
+            # The failure's text is leerie's, not the tool's: no rule name
+            # is read from it (`_ci_failure_in_licence` decides it).
+            continue
+        if ((not scope or any(_ci_path_in_scope(p, e)
+                              for p in paths for e in scope))
+                and (not rules or any(r in text for r in rules))):
+            return True
+    return False
 
 
 async def _ci_round_diff(staging: Path, pre_sha: str, post_sha: str
@@ -72873,15 +72967,17 @@ async def _ci_narrowing_paths(st: "State", caps: dict, rec: dict,
     """The `check_narrowing` worker's answer for check `rec` (DESIGN §8 *A
     kept repair never narrows what a merge check examines*): the round's
     changed paths whose change makes the check examine fewer files or apply
-    fewer or weaker rules, `[{path, how, task_asked, task_quote?}]`, kept
-    only when the round changed the path (`changed`), each once. No tools:
-    it reads the check's command and directory, the `vanished`
-    diagnostics, the round's `diffs`, the task, the files it references
-    and the required items. `task_asked` — the task asks for that
-    narrowing — is the worker's typed `task_requires` with its
-    `task_quote` found verbatim in the task text it was shown, never in the
-    required items (DESIGN §8 *A narrowing the task asks for is the work,
-    not a suppression*). None when the worker failed."""
+    fewer or weaker rules, `[{path, how, task_asked, task_quote?,
+    task_scope?, task_rules?}]`, kept only when the round changed the path
+    (`changed`), each once. No tools: it reads the check's command and
+    directory, the `vanished` diagnostics, the round's `diffs`, the task,
+    the files it references and the required items. `task_asked` — the
+    path carries a licence (DESIGN §8 *A narrowing the task asks for is the
+    work, not a suppression*) — is the worker's typed `task_requires` with
+    its `task_quote` found verbatim in the task text it was shown, never in
+    the required items, and a `task_scope` or `task_rules` that names
+    something; the licence is those two, what `_ci_licensed` reads. None
+    when the worker failed."""
     argv = rec.get("strict_argv") if not rec.get("gate") else None
     argv = argv or _ci_gate_argv(rec)
     shown = list(vanished)[:_CI_NARROWING_KEYS_SHOWN]
@@ -72951,13 +73047,21 @@ async def _ci_narrowing_paths(st: "State", caps: dict, rec: dict,
             seen.add(path)
             claims = x.get("task_requires") is True
             quote = str(x.get("task_quote") or "")
-            asked = claims and _audit_quote_in(haystack, quote)
+            found = claims and _audit_quote_in(haystack, quote)
+            scope, rules = ([str(v).strip()[:300]
+                             for v in (x.get(f) or []) if str(v).strip()
+                             ][:_CI_NARROWING_LICENCE_MAX]
+                            for f in ("task_scope", "task_rules"))
+            asked = bool(found and (scope or rules))
             entry = {"path": path, "how": str(x.get("how") or "")[:300],
                      "task_asked": asked}
             if asked:
-                entry["task_quote"] = quote[:500]
-            elif claims:
+                entry.update({"task_quote": quote[:500],
+                              "task_scope": scope, "task_rules": rules})
+            elif claims and not found:
                 entry["task_quote_unverified"] = True
+            elif claims:
+                entry["task_licence_empty"] = True
             out.append(entry)
     return out
 
@@ -72968,24 +73072,33 @@ async def _ci_narrowed(st: "State", caps: dict, staging: Path,
                        touched: list[str], *, label: str
                        ) -> tuple[list[dict], dict[str, str], list[dict]]:
     """DESIGN §8 *A kept repair never narrows what a merge check examines*
-    (#1485) over a round's measured commit: `(broke, unmeasured,
-    record)`. Per check of `recs` (in recorded order) with a whole commit
-    reading (`raw`, else `unmeasured[id]`) and keys that left an unchanged
-    file (`_ci_vanished_keys` against `start`, the start's raw results):
-    the `check_narrowing` worker names the changed paths that narrow it
-    (`_ci_narrowing_paths`); a commit of `post_sha` with only those paths
-    the task does not ask for as at `pre_sha` (`_git_blob_at`; absent
-    there: removed, `_commit_blobs`) is measured
+    (#1485) over a round's measured commit: `(broke, unread, record)`. Per
+    check of `recs` (in recorded order) with start keys (`start`, the
+    start's raw results) and a whole commit reading (`raw`, else
+    `unread[id]`), whose keys left an unchanged file (`_ci_vanished_keys`):
+    the `check_narrowing` worker names the changed paths that narrow it and
+    the licence each carries (`_ci_narrowing_paths`). When a vanished key
+    lies outside every licence (`_ci_licensed`), a commit of `post_sha`
+    with every named path as at `pre_sha` (`_commit_restoring`) is measured
     in a `ci-narrow` tree with the checks recorded before it as its set-up,
-    not kept; every vanished key it reports again (`_ci_result_keys`, a
-    count above the commit's) makes the check broke `{id, kind, why:
-    "narrowed", argv, cwd, paths: [{path, how}], diagnostics, lines}`.
-    `record` is one `{id, vanished, paths?, task_asked?, probe?,
-    returned?, error?}` per check read. Nothing decided — no worker answer,
-    a start form git could not read, no commit, no tree, a probe reading
-    not whole — breaks nothing and is said in `record`."""
+    not kept; every unlicensed vanished key it reports again
+    (`_ci_result_keys`, a count above the commit's) makes the check broke
+    `{id, kind, why: "narrowed", argv, cwd, paths: [{path, how,
+    licence?}], diagnostics, lines}`. `record` is one `{id, vanished, paths?,
+    task_asked?, licensed?, failure_in_licence?, probe?, returned?,
+    error?}` per check read.
+    A gate whose start failed with a reading not whole and whose commit
+    passes has vanished its failure too (`_CI_FAILURE_KEY`), which the
+    probe returns by failing again; under licences it is first read by
+    `_ci_failure_in_licence` — inside them, licensed; no verdict there,
+    unread. Nothing decided — no start reading at
+    all (`_ci_reading_unmeasured`), a ratchet's start reading not whole
+    that no broke settles, no worker answer, no probe commit, no tree, a
+    probe reading not whole that reports none again — breaks nothing: it
+    is `unread[id]` with why, and said in `record`, never a pass (DESIGN
+    §8 *No verdict is never a pass*)."""
     broke: list[dict] = []
-    unmeasured: dict[str, str] = {}
+    unread: dict[str, str] = {}
     record: list[dict] = []
     changed: list[str] | None = None
     diffs: dict[str, str] = {}
@@ -72993,13 +73106,36 @@ async def _ci_narrowed(st: "State", caps: dict, staging: Path,
         if not (r.get("gate") or r.get("ratchet") == "diagnostic"):
             continue
         end = raw.get(r["id"])
-        if not _ci_result_keys(start.get(r["id"])):
+        was = start.get(r["id"])
+        gate_passes = bool(r.get("gate")) and (end or {}).get("passed") is True
+        if r["id"] in start and _ci_reading_unmeasured(r, was):
+            # No reading of the start at all: nothing is known to have left.
+            # A gate still failing on the commit hides nothing that matters
+            # yet — the round that makes it pass is read (DESIGN §8 *No
+            # verdict is never a pass*).
+            if gate_passes or not r.get("gate"):
+                unread[r["id"]] = "no reading of the round's start"
+            continue
+        # A start reading that is not whole proves presence, never absence
+        # (DESIGN §9 *A check's diagnostics are compared only from a whole
+        # reading*): a gate's failure it could not place in a file is what
+        # vanished when the commit passes; a ratchet's diagnostics it did
+        # not locate may be what the round hid.
+        partial_start = r["id"] in start and not _ci_result_whole(r, was)
+        failure_gone = (partial_start and gate_passes
+                        and was.get("passed") is False)
+        partial_start = partial_start and not r.get("gate")
+        if not (_ci_result_keys(was) or failure_gone or partial_start):
             continue
         if not _ci_result_whole(r, end):
-            unmeasured[r["id"]] = "the commit's reading is not whole"
+            unread[r["id"]] = "the commit's reading is not whole"
             continue
-        vanished = _ci_vanished_keys(r, start.get(r["id"]), end, touched)
+        vanished = _ci_vanished_keys(r, was, end, touched)
+        if failure_gone:
+            vanished[_CI_FAILURE_KEY] = 1
         if not vanished:
+            if partial_start:
+                unread[r["id"]] = "the start's reading is not whole"
             continue
         row: dict = {"id": r["id"], "vanished": sorted(vanished)}
         record.append(row)
@@ -73010,39 +73146,58 @@ async def _ci_narrowed(st: "State", caps: dict, staging: Path,
             st, caps, r, vanished, changed, diffs,
             sid=f"check-narrowing-{label}-{r['id']}")
         if paths is None:
-            row["error"] = "the check_narrowing worker failed"
+            row["error"] = unread[r["id"]] = (
+                "the check_narrowing worker failed")
             continue
         row["paths"] = paths
-        asked = [{"path": p["path"], "quote": p["task_quote"]}
-                 for p in paths if p["task_asked"]]
-        if asked:
-            row["task_asked"] = asked
-        # A narrowing the task asks for is the work: never put back, never
-        # broke (DESIGN §8 *A narrowing the task asks for is the work, not
-        # a suppression*).
-        back_paths = [{"path": p["path"], "how": p["how"]}
-                      for p in paths if not p["task_asked"]]
-        if not back_paths:
+        licences = [{"path": p["path"], "quote": p["task_quote"],
+                     "scope": p["task_scope"], "rules": p["task_rules"]}
+                    for p in paths if p["task_asked"]]
+        if licences:
+            row["task_asked"] = licences
+        # A licence covers the files and rules it names, never its path
+        # (DESIGN §8 *A narrowing the task asks for is the work, not a
+        # suppression*): what any change hides outside every licence is
+        # put back and measured, with every named path back as it was.
+        outside = {k for k in vanished if not _ci_licensed(r, k, licences)}
+        if licences and _CI_FAILURE_KEY in outside:
+            # A failure the start's reading placed in no file: putting the
+            # paths back says nothing of whether it lay inside what the
+            # task asks for, so the start without those files says it.
+            inside = await _ci_failure_in_licence(
+                st, caps, staging, recs[:i + 1], pre_sha, licences,
+                label=label)
+            row["failure_in_licence"] = inside
+            if inside is True:
+                outside.discard(_CI_FAILURE_KEY)
+            elif isinstance(inside, str):
+                outside.discard(_CI_FAILURE_KEY)
+                unread[r["id"]] = inside
+        if licences:
+            row["licensed"] = len(vanished) - len(outside)
+        if not outside or not paths:
+            if partial_start and r["id"] not in unread:
+                row["error"] = unread[r["id"]] = (
+                    "the start's reading is not whole")
+            elif r["id"] in unread:
+                row["error"] = unread[r["id"]]
             continue
-        forms: dict[str, bytes | None] = {}
-        try:
-            for p in back_paths:
-                forms[p["path"]] = await _off_loop(_git_blob_at, staging,
-                                                   pre_sha, p["path"])
-        except GitReadError:
-            row["error"] = (f"could not read {p['path']} at the round's "
-                            "start")
-            continue
+        back_paths = [{"path": p["path"], "how": p["how"],
+                       **({"licence": {"scope": p["task_scope"],
+                                       "rules": p["task_rules"]}}
+                          if p["task_asked"] else {})} for p in paths]
         probe = await _off_loop(
-            _commit_blobs, st, staging, post_sha, forms,
+            _commit_restoring, st, staging, post_sha, pre_sha,
+            [p["path"] for p in paths],
             "leerie: the check's configuration as the round found it")
-        if probe is None or probe == post_sha:
-            row["error"] = "no commit with those paths put back"
+        if probe is None:
+            row["error"] = unread[r["id"]] = (
+                "no commit with those paths as at the round's start")
             continue
         row["probe"] = probe
         lease = await _ci_worktree(st, "ci-narrow", probe)
         if lease is None:
-            row["error"] = "no worktree of the probe commit"
+            row["error"] = unread[r["id"]] = "no worktree of the probe commit"
             continue
         try:
             set_up = recs[:i + 1]
@@ -73052,14 +73207,21 @@ async def _ci_narrowed(st: "State", caps: dict, staging: Path,
                                      label=f"{label}-narrow")).get(r["id"])
         finally:
             _release_measurement_tree(lease)
-        back = _ci_result_keys(got)
-        if not back and not _ci_result_whole(r, got):
-            row["error"] = "the probe commit's run gave no reading"
-            continue
-        now = _ci_result_keys(end)
-        returned = sorted(k for k in vanished if back.get(k, 0) > now.get(k, 0))
+        back, now = _ci_result_keys(got), _ci_result_keys(end)
+        if failure_gone and (got or {}).get("passed") is False:
+            back[_CI_FAILURE_KEY] = 1
+        returned = sorted(k for k in outside if back.get(k, 0) > now.get(k, 0))
         row["returned"] = returned
         if not returned:
+            if not _ci_result_whole(r, got):
+                # A reading that is not whole proves presence, never
+                # absence (DESIGN §9 *A check's diagnostics are compared
+                # only from a whole reading*).
+                row["error"] = unread[r["id"]] = (
+                    "the probe commit's reading is not whole")
+            elif partial_start:
+                row["error"] = unread[r["id"]] = (
+                    "the start's reading is not whole")
             continue
         names = ", ".join(f"`{p['path']}`" for p in back_paths)
         broke.append({
@@ -73071,7 +73233,157 @@ async def _ci_narrowed(st: "State", caps: dict, staging: Path,
             "lines": [f"{names} stops it reporting: "
                       + k.replace("\t", ": ")
                       for k in returned[:_CI_ERROR_LINES]]})
-    return broke, unmeasured, record
+    return broke, unread, record
+
+
+async def _ci_failure_in_licence(st: "State", caps: dict, staging: Path,
+                                 set_up: list[dict], pre_sha: str,
+                                 licences: list[dict], *, label: str
+                                 ) -> bool | str:
+    """Whether a gate's start failure that its reading placed in no file
+    (`_CI_FAILURE_KEY`) lay wholly in the files the task asks the check to
+    stop examining (DESIGN §8 *A narrowing the task asks for is the work,
+    not a suppression*): the start `pre_sha` with every file of the
+    licences' scopes removed (`_commit_without_scope`) is measured in a
+    `ci-narrow` tree, `set_up` (the gate last) as its set-up, not kept.
+    True when the gate passes there; False when it fails, or when no
+    file of the start lies in a scope (the failure is not in them). A
+    licence naming rules cannot be read so — a rule is not a file — nor
+    can a reading that gives no pass/fail: why, a string (no verdict)."""
+    rec = set_up[-1]
+    if any(lic.get("rules") for lic in licences):
+        return ("the start's failure names no file, and the task's licence "
+                "names rules")
+    scope = [e for lic in licences for e in lic.get("scope") or []]
+    commit, removed = await _off_loop(
+        _commit_without_scope, st, staging, pre_sha, scope,
+        "leerie: the round's start without what the task asks the check "
+        "to stop examining")
+    if removed == 0:
+        return False
+    if commit is None:
+        return "no commit of the start without the task's licensed files"
+    lease = await _ci_worktree(st, "ci-narrow", commit)
+    if lease is None:
+        return "no worktree of the start without the task's licensed files"
+    try:
+        await _ci_prepare(lease["path"], set_up, st, caps,
+                          f"{label}-licence")
+        got = (await _ci_measure(st, caps, lease["path"], set_up,
+                                 label=f"{label}-licence")).get(rec["id"])
+    finally:
+        _release_measurement_tree(lease)
+    if _ci_reading_unmeasured(rec, got):
+        return ("no reading of the start without the task's licensed "
+                "files")
+    return got.get("passed") is True
+
+
+def _commit_without_scope(st: "State", staging: Path, parent: str,
+                          scope: list[str], message: str
+                          ) -> tuple[str | None, int]:
+    """`(commit, removed)`: a commit over `parent` with every file of
+    `parent`'s tree that lies in an entry of `scope` (`_ci_path_in_scope`)
+    removed (`_commit_index`), and how many it removed — `(None, 0)` with
+    none, `(None, -1)` when `ls-tree` fails (a failed read is never taken
+    for no file), `(None, n)` when a later git step fails. Paths only,
+    every language and tool."""
+    ls = subprocess.run(["git", *_tree_git_args(staging),
+                         "--literal-pathspecs", "ls-tree", "-r", "-z",
+                         "--name-only", parent], capture_output=True,
+                        check=False, timeout=300)
+    if ls.returncode != 0:
+        return None, -1
+    gone = [f for f in (os.fsdecode(b) for b in ls.stdout.split(b"\0") if b)
+            if any(_ci_path_in_scope(f, e) for e in scope)]
+    if not gone:
+        return None, 0
+    lines = b"".join(b"0 " + b"0" * 40 + b"\t" + os.fsencode(f) + b"\0"
+                     for f in gone)
+    return (_commit_index(st, staging, parent, lambda run: lines, message),
+            len(gone))
+
+
+async def _staging_ancestry(staging: Path, refs: list[str],
+                            rev: str) -> list[int]:
+    """`git merge-base --is-ancestor <ref> <rev>`'s exit code for each of
+    `refs`, read in staging's own repository, where a round's commits are
+    made (0 an ancestor or `rev` itself, 1 not — so too a commit the
+    repository does not hold, `cat-file -e` failing; anything else git
+    could not tell, -1 when it could not be run)."""
+    out: list[int] = []
+    for ref in refs:
+        try:
+            have = await _run_proc(["git", *_tree_git_args(staging),
+                                    "cat-file", "-e", f"{ref}^{{commit}}"],
+                                   cwd=str(staging))
+            if have.returncode != 0:
+                # Every commit of `rev`'s history is in the repository: one
+                # it no longer holds (a rolled-back round's, pruned) is not.
+                out.append(1)
+                continue
+            r = await _run_proc(["git", *_tree_git_args(staging),
+                                 "merge-base", "--is-ancestor", ref, rev],
+                                cwd=str(staging))
+        except OSError:
+            out.append(-1)
+            continue
+        out.append(r.returncode)
+    return out
+
+
+async def _ci_keep_narrowing_unread(st: "State", staging: Path,
+                                    pre_sha: str, post_sha: str, label: str,
+                                    unread: dict[str, str]) -> None:
+    """Keep a round's measurement's `unread` narrowing (DESIGN §8 *No
+    verdict is never a pass*) in `ci_parity.narrowing_unread`, one `{pre_sha,
+    post_sha, label, checks: {id: why}}` per measurement that left one: an
+    earlier entry of the same start `pre_sha` whose `post_sha` this
+    measurement's commit descends from (`_staging_ancestry`, 0) is the same
+    round measured again — a re-ask's commit — and is dropped, whether or
+    not this one left any. The final CI-parity pass lists the entries of
+    commits that ship (`_ci_narrowing_unread_shipping`)."""
+    ci = _repo_record(st.data).get("ci_parity")
+    if not isinstance(ci, dict):
+        return
+    same = [str(e.get("post_sha")) for e in list(ci.get("narrowing_unread")
+                                                 or [])
+            if isinstance(e, dict) and e.get("pre_sha") == pre_sha
+            and e.get("post_sha")]
+    codes = await _staging_ancestry(staging, same, post_sha)
+    gone = {sha for sha, c in zip(same, codes) if c == 0}
+    if not gone and not unread:
+        return
+    rows = [e for e in list(ci.get("narrowing_unread") or [])
+            if isinstance(e, dict) and not (e.get("pre_sha") == pre_sha
+                                            and e.get("post_sha") in gone)]
+    if unread:
+        rows.append({"pre_sha": pre_sha, "post_sha": post_sha,
+                     "label": label, "checks": dict(unread)})
+        log(f"  {label}: no verdict on whether the round narrowed "
+            + "; ".join(f"{i} ({w})" for i, w in unread.items())
+            + " — the run is not done while its commit ships")
+    ci["narrowing_unread"] = rows
+    st.save()
+
+
+async def _ci_narrowing_unread_shipping(st: "State", staging: Path,
+                                        sha: str) -> list[dict]:
+    """`ci_parity.narrowing_unread`'s entries whose round commit is in the
+    history of `sha`, the commit that ships (`_staging_ancestry`: any code
+    but 1, so one git could not give counts too — no verdict is never a
+    pass), each
+    `{label, post_sha, checks}`. A rolled-back round's commit is not."""
+    ci = _repo_record(st.data).get("ci_parity")
+    rows = [e for e in list((ci or {}).get("narrowing_unread") or [])
+            if isinstance(e, dict) and e.get("post_sha")]
+    if not rows:
+        return []
+    codes = await _staging_ancestry(staging, [str(e["post_sha"])
+                                              for e in rows], sha)
+    return [{"label": e.get("label"), "post_sha": e["post_sha"],
+             "checks": dict(e.get("checks") or {})}
+            for e, c in zip(rows, codes) if c != 1]
 
 
 async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
@@ -73097,9 +73409,10 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
     `since` the start and `changed` the files the round changed), or, with
     `narrowing`, a check the round narrowed (`_ci_narrowed`, against every
     check's kept start reading — the start's record, or the ratchets' start
-    reading; DESIGN §8 *A
-    kept repair never narrows what a merge check examines*), its record
-    `narrowing` and what it could not read `narrowing_unmeasured`. What ran on the commit is
+    reading, measured when neither holds it; DESIGN §8 *A kept repair never
+    narrows what a merge check examines*), its record `narrowing` and what
+    it could not read `narrowing_unread`, kept for the outcome
+    (`_ci_keep_narrowing_unread`). What ran on the commit is
     kept for the next round and the final pass; `read` names each check
     read and its writer. `{}` when no check gates or the round moved
     nothing."""
@@ -73237,31 +73550,55 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                                           f" {f['base']}% at the base)"
                                           for f in fired[:_CI_ERROR_LINES]]})
         if narrowing:
-            # Every check's kept start reading against its commit's (DESIGN
-            # §8 *A kept repair never narrows what a merge check examines*):
-            # the start's record, else the ratchets' start reading above. No
-            # start is measured for it: a start with no kept reading gives
-            # no verdict.
+            # Every check's start reading against its commit's (DESIGN §8 *A
+            # kept repair never narrows what a merge check examines*): the
+            # start's record, else the ratchets' start reading above, else
+            # measured now — a rule that read nothing on a missing start
+            # would decide nothing on the very rounds it exists for.
             pre_tree = await _ci_tree(st, pre_sha)
             start: dict[str, dict] = {}
-            for r in recs:
+            unread: dict[str, str] = {}
+            missing: list[int] = []
+            for j, r in enumerate(recs):
                 if not (r.get("gate") or r.get("ratchet") == "diagnostic"):
                     continue
                 got = (_ci_remembered(st, pre_tree, [r]) or {}).get(r["id"])
                 got = got or (ref or {}).get(r["id"])
                 if got is None:
-                    out.setdefault("narrowing_unmeasured", {})[r["id"]] = (
-                        "no kept reading of the round's start")
+                    missing.append(j)
                 else:
                     start[r["id"]] = got
+            if missing:
+                set_up = recs[:missing[-1] + 1]
+                pre = await _ci_worktree(st, "ci-round-pre", pre_sha)
+                if pre is None:
+                    for j in missing:
+                        unread[recs[j]["id"]] = (
+                            "no worktree of the round's start")
+                else:
+                    try:
+                        prep = await _ci_prepare(pre["path"], set_up, st,
+                                                 caps, f"{label}-start")
+                        got = await _ci_measure(st, caps, pre["path"],
+                                                set_up, label=f"{label}-start")
+                    finally:
+                        _release_measurement_tree(pre)
+                    _ci_remember(st, pre_tree, {_ci_result_id(r): got[r["id"]]
+                                                for r in set_up},
+                                 f"repair {label} start", prep)
+                    for j in missing:
+                        start[recs[j]["id"]] = got[recs[j]["id"]]
             nb, nu, nrec = await _ci_narrowed(
                 st, caps, staging, recs, pre_sha, post_sha, raw, start,
                 round_touched, label=label)
             out["broke"] += nb
-            if nu:
-                out.setdefault("narrowing_unmeasured", {}).update(nu)
+            unread.update(nu)
+            if unread:
+                out["narrowing_unread"] = unread
             if nrec:
                 out["narrowing"] = nrec
+            await _ci_keep_narrowing_unread(st, staging, pre_sha, post_sha,
+                                            label, unread)
     finally:
         if lease is not None:
             _release_measurement_tree(lease)
@@ -73330,12 +73667,15 @@ MERGE_CHECK_NARROWED_NOTE = (
     "and ran the check: it reports those diagnostics again. A check that no "
     "longer looks is not fixed, so leerie rolls the whole round back when "
     "its final commit still narrows any of them. A narrowing the task "
-    "itself asks for stays, and none of the paths below is one.\n{checks}\n"
+    "itself asks for stays, but only for the files and rules it asks for "
+    "(a path's `asked for:` line): the diagnostics below are outside "
+    "it.\n{checks}\n"
     "Put each path named back exactly as it was at {base}, for example "
-    "with `git checkout {base} -- <path>`, and fix what the check reports "
-    "in the code instead; when no change your round may make can fix it, "
-    "leave the check red. Keep the rest of your change, commit, then return "
-    "the JSON object per your schema.")
+    "with `git checkout {base} -- <path>`, then make again in it only the "
+    "narrowing its `asked for:` line names, if any, and fix what the check "
+    "reports in the code instead; when no change your round may make can "
+    "fix it, leave the check red. Keep the rest of your change, commit, "
+    "then return the JSON object per your schema.")
 
 
 def _merge_check_reask_note(mc: dict) -> str:
@@ -73343,16 +73683,25 @@ def _merge_check_reask_note(mc: dict) -> str:
     one row per check it `broke` red — id, why, command (`shlex.join` of
     its argv) and directory — then its hand-off (`_ci_red_rows`), each row
     indented; then, for each check it narrowed, `MERGE_CHECK_NARROWED_NOTE`
-    with one row per check and one per path and how it narrows it, and the
-    diagnostics it reports again; only that note when nothing turned
-    red."""
+    with one row per check and one per path and how it narrows it (under
+    it, for a licensed path, what the task asks for), and the diagnostics it
+    reports again; only that note when nothing turned red."""
     red, narrowed = _ci_broke_split(mc.get("broke") or [])
     base = str(mc.get("pre_sha") or "")[:12]
     nrows: list[str] = []
     for b in narrowed:
         nrows.append(f"  - `{b.get('id')}`")
-        nrows += [f"      `{p.get('path')}`: {p.get('how')}"
-                  for p in b.get("paths") or []]
+        for p in b.get("paths") or []:
+            nrows.append(f"      `{p.get('path')}`: {p.get('how')}")
+            lic = p.get("licence")
+            if isinstance(lic, dict):
+                nrows.append(
+                    "        asked for: "
+                    + "; ".join(x for x in (
+                        ("files " + ", ".join(lic.get("scope") or []))
+                        if lic.get("scope") else "",
+                        ("rules " + ", ".join(lic.get("rules") or []))
+                        if lic.get("rules") else "") if x))
         nrows += [f"      reports again: {str(k).replace(chr(9), ': ')}"
                   for k in (b.get("diagnostics") or [])[:_CI_ERROR_LINES]]
     narrowed_note = (MERGE_CHECK_NARROWED_NOTE.format(
@@ -107788,24 +108137,18 @@ def _comment_gap_join(toks: list[bytes], gaps: list[bytes]) -> bytes:
     return b"".join(out)
 
 
-def _commit_blobs(st: "State", staging: Path, parent: str,
-                  files: dict[str, bytes | None], message: str, *,
-                  mode_from: str | None = None) -> str | None:
+def _commit_index(st: "State", staging: Path, parent: str,
+                  info: Callable[[Callable[..., subprocess.CompletedProcess]],
+                                 bytes | None],
+                  message: str) -> str | None:
     """A commit over `parent` in staging's repository whose tree is
-    `parent`'s with each `files` path's content replaced by its bytes (its
-    mode kept), or added with its mode at `mode_from` when `parent` lacks
-    it, or removed when its bytes are None, on no branch, brought into the
-    run repository
-    (`_bring_commit`); made through a throwaway index in the run directory,
-    staging's own index and files untouched. `parent` itself when `files`
-    is empty; None when any git step fails."""
-    if not files:
-        return parent
+    `parent`'s with the `update-index -z --index-info` lines `info(run)`
+    returns applied (None: no commit), on no branch, brought into the run
+    repository (`_bring_commit`); made through a throwaway index of its own
+    in the run directory — two rounds may make one at once — staging's own
+    index and files untouched. None when any git step fails."""
     tga = _tree_git_args(staging)
-    # Its own index each call: rounds of different subtasks or repositories
-    # may make one at once (DESIGN §8 *A kept repair never narrows what a
-    # merge check examines* makes one per round that narrows a check).
-    idx = Path(st.run_dir) / f".commit-blobs-{uuid.uuid4().hex}.index"
+    idx = Path(st.run_dir) / f".commit-index-{uuid.uuid4().hex}"
     env = {**os.environ, **_SYNTHETIC_GIT_ENV, "GIT_INDEX_FILE": str(idx)}
 
     def run(*args: str, data: bytes | None = None,
@@ -107814,25 +108157,12 @@ def _commit_blobs(st: "State", staging: Path, parent: str,
                               capture_output=True, check=False, timeout=300,
                               env=e)
     try:
-        info = []
-        for f, data in sorted(files.items()):
-            if data is None:
-                info.append(b"0 " + b"0" * 40 + b"\t" + os.fsencode(f)
-                            + b"\0")
-                continue
-            mode = next((m for m in (
-                run("--literal-pathspecs", "ls-tree", "-z", rev, "--",
-                    f).stdout.split(b" ", 1)[0].decode()
-                for rev in (parent, mode_from) if rev) if m), "")
-            blob = run("hash-object", "-w", "--no-filters", "--stdin",
-                       data=data)
-            if blob.returncode != 0 or not mode:
-                return None
-            info.append(f"{mode} {blob.stdout.decode().strip()}\t".encode()
-                        + os.fsencode(f) + b"\0")
+        lines = info(run)
+        if lines is None:
+            return None
         if (run("read-tree", parent, e=env).returncode != 0
                 or run("update-index", "-z", "--index-info",
-                       data=b"".join(info), e=env).returncode != 0):
+                       data=lines, e=env).returncode != 0):
             return None
         tree = run("write-tree", e=env)
         if tree.returncode != 0:
@@ -107851,6 +108181,64 @@ def _commit_blobs(st: "State", staging: Path, parent: str,
     finally:
         with contextlib.suppress(OSError, ValueError):
             _unlink_beneath(Path(st.run_dir), idx)
+
+
+def _commit_blobs(st: "State", staging: Path, parent: str,
+                  files: dict[str, bytes], message: str, *,
+                  mode_from: str | None = None) -> str | None:
+    """A commit over `parent` in staging's repository whose tree is
+    `parent`'s with each `files` path's content replaced by its bytes (its
+    mode kept), or added with its mode at `mode_from` when `parent` lacks
+    it (`_commit_index`). `parent` itself when `files` is empty; None when
+    any git step fails."""
+    if not files:
+        return parent
+
+    def info(run: Callable[..., subprocess.CompletedProcess]
+             ) -> bytes | None:
+        out = []
+        for f, data in sorted(files.items()):
+            mode = next((m for m in (
+                run("--literal-pathspecs", "ls-tree", "-z", rev, "--",
+                    f).stdout.split(b" ", 1)[0].decode()
+                for rev in (parent, mode_from) if rev) if m), "")
+            blob = run("hash-object", "-w", "--no-filters", "--stdin",
+                       data=data)
+            if blob.returncode != 0 or not mode:
+                return None
+            out.append(f"{mode} {blob.stdout.decode().strip()}\t".encode()
+                       + os.fsencode(f) + b"\0")
+        return b"".join(out)
+    return _commit_index(st, staging, parent, info, message)
+
+
+def _commit_restoring(st: "State", staging: Path, parent: str, source: str,
+                      paths: list[str], message: str) -> str | None:
+    """A commit over `parent` whose tree is `parent`'s with every one of
+    `paths` exactly as it is at `source` — whatever `parent` did to it
+    (changed, added, deleted, its mode or its kind changed) — through
+    `_commit_index`: each path's entry is removed, then every entry
+    `git --literal-pathspecs ls-tree -r -z source -- paths` lists (the
+    path itself, or the files beneath it when it is a directory there) is
+    written as it is, mode, kind and object. A path `source` has no entry
+    at is thereby absent, read from git as absent: an `ls-tree` that fails
+    makes no commit, so a failed read never removes a path (DESIGN §8 *A
+    kept repair never narrows what a merge check examines*). None when any
+    git step fails or `paths` is empty."""
+    if not paths:
+        return None
+
+    def info(run: Callable[..., subprocess.CompletedProcess]
+             ) -> bytes | None:
+        ls = run("--literal-pathspecs", "ls-tree", "-r", "-z", source, "--",
+                 *paths)
+        if ls.returncode != 0:
+            return None
+        gone = b"".join(b"0 " + b"0" * 40 + b"\t" + os.fsencode(p) + b"\0"
+                        for p in sorted(set(paths)))
+        return gone + b"".join(row + b"\0" for row in ls.stdout.split(b"\0")
+                               if row)
+    return _commit_index(st, staging, parent, info, message)
 
 
 def _comment_unit_alone(sp: tuple | None, unit: tuple) -> bool:
@@ -110083,37 +110471,6 @@ def _literal_restored_reason(rows: list[dict]) -> str:
             "files are back in the production code they left "
             "(literal_restored): " + shown
             + (f" (+{more} more)" if more > 0 else ""))
-
-
-class GitReadError(RuntimeError):
-    """git could not say what a path is at a revision: a failed read is
-    never taken for the path being absent (`_git_blob_at`)."""
-
-
-def _git_blob_at(repo: str | Path, rev: str, rel: str) -> bytes | None:
-    """`rel`'s raw bytes at `rev`, None only when git reads `rev` and it
-    has no entry at `rel`; `GitReadError` when git cannot read `rev`, the
-    entry is not a file (a directory, a submodule), or its blob cannot be
-    read."""
-    tga = _tree_git_args(repo)
-    ls = subprocess.run(["git", *tga, "--literal-pathspecs", "ls-tree", "-z",
-                         rev, "--", rel], capture_output=True, check=False)
-    if ls.returncode != 0:
-        raise GitReadError(f"git ls-tree {rev} -- {rel} exited "
-                           f"{ls.returncode}")
-    row = next((r for r in ls.stdout.split(b"\0")
-                if r.partition(b"\t")[2] == os.fsencode(rel)), None)
-    if row is None:
-        return None
-    _mode, kind, oid = row.partition(b"\t")[0].decode().split(" ", 2)
-    if kind != "blob":
-        raise GitReadError(f"{rel} at {rev} is a {kind}, not a file")
-    got = subprocess.run(["git", *tga, "cat-file", "blob", oid],
-                         capture_output=True, check=False)
-    if got.returncode != 0:
-        raise GitReadError(f"git cat-file blob {oid} exited "
-                           f"{got.returncode}")
-    return got.stdout
 
 
 def _git_blob_bytes(repo: str | Path, rev: str, rel: str) -> bytes | None:

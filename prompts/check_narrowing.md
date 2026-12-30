@@ -9,6 +9,11 @@ smallest of them, the task the run must deliver, the files the task
 references (each possibly cut short), and the required items typed from the
 task. You run nothing and read no file.
 
+One entry may name no file: `(the check failed at the round's start without
+naming a file, and passes on the round's commit)`. It stands for the check's
+own failure, which its output placed in no file; judge which changed paths
+stopped the check failing the same way as for the others.
+
 A diagnostic can leave a file nobody changed for one of two reasons:
 
 - **Code it depends on changed.** The round fixed a definition, a
@@ -25,19 +30,28 @@ Return, in `narrowing`, one entry per changed path whose change makes
 - `path`: the path exactly as listed among the changed paths.
 - `how`: one sentence saying what it stops the check from examining —
   which files or which rule.
-- `task_requires`: `true` only when the task itself asks for this
-  narrowing — it asks, in its own words, for these files to be excluded
-  from this check or for this rule to be turned off or relaxed for them —
-  and everything this path's change stops the check examining is what the
-  task asks. `false` when the task does not ask for it, when it only asks
-  for the check to pass or for code to be fixed, or when the change
-  narrows the check beyond what the task asks (more files, more rules or
-  another check).
+- `task_requires`: `true` only when the task itself asks for a narrowing
+  this path's change makes — it asks, in its own words, for files to be
+  excluded from this check or for a rule to be turned off or relaxed.
+  `false` when the task does not ask for it, or when it only asks for the
+  check to pass or for code to be fixed.
 - `task_quote`: when `task_requires` is `true`, the words of the task (or
   of a file it references) that ask for this narrowing, copied exactly as
   shown, a whole sentence or line. Never quote the required items: they
   are a reading of the task, not the task. `""` when `task_requires` is
   `false`.
+- `task_scope`: when `task_requires` is `true`, the files the task asks
+  this check to stop examining, as repository paths — a file, a directory
+  (ending in `/`) or a glob — read from the task and the round's diff;
+  `[]` when the task asks a rule off for every file. Leerie licenses only
+  the vanished diagnostics in what you list here: everything else this
+  path's change hides is still a suppression, so never list a file the
+  task does not ask for, even one this path's change also excludes.
+- `task_rules`: when `task_requires` is `true` and the task asks a rule off
+  or relaxed, that rule's name or code as the check prints it in the
+  diagnostics shown; `[]` when the task excludes files from the check
+  entirely. An entry with both `[]` licenses nothing. Both `[]` when
+  `task_requires` is `false`.
 
 List every path that narrows the check, whether or not the task asks for
 it: the task's request is said by `task_requires`, never by leaving a path

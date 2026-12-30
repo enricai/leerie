@@ -907,7 +907,12 @@ class World:
                 # A red gate's first run is read for the tool's "left some
                 # out" line; these checks print none. No worker turn.
                 return {"omitted_line": "", "strict_argv": []}
-            staged = [p for p in (world.staging / "src").glob("*.test.ts")]
+            if kw.get("schema_key") == "check_narrowing":
+                # Asked whether a round narrowed what a merge check reads;
+                # these worlds' rounds change code, never a check's
+                # configuration. No worker turn.
+                return {"narrowing": []}
+            staged =[p for p in (world.staging / "src").glob("*.test.ts")]
             path = ((kw.get("env_extra") or {}).get("PATH") or "")
             world.calls.append({
                 "sid": kw["sid"], "effort": kw["effort"],

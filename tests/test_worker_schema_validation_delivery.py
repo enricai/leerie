@@ -103,7 +103,9 @@ def test_check_narrowing(check_contract):
                         "how": "ignores the run's two test files",
                         "task_requires": True,
                         "task_quote": "Exclude the generated files from "
-                                      "the format check."}]},
+                                      "the format check.",
+                        "task_scope": ["generated/"],
+                        "task_rules": []}]},
         missing="narrowing",
         wrong=("narrowing", ".fmtignore"))
 
