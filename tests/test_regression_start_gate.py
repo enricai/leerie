@@ -329,8 +329,15 @@ def test_the_watch_reads_a_bstar_start_failing_outside_the_assertion_as_no_verdi
 
 # The call is inside the assertion statement itself: on a start without
 # `add` it throws on line 5, the assertion's own line, exactly where a wrong
-# sum fails it. Location cannot tell the two apart; the judgment-free witness
-# (`calc.add(2, 3)` alone) can.
+# sum — or an `add` that raises — fails it. Location cannot tell the two
+# apart; the callee witness (`calc.add` alone, evaluated, never called) can.
+# It fails only where `add` does not resolve.
+
+# The start has `add`, and it raises: the start genuinely lacked the
+# behaviour, so there is nothing for the run to have broken.
+RAISING = "def add(a, b):\n    raise ValueError('unsupported')\n"
+TYPE_ERROR = "def add(a, b):\n    return a + str(b)\n"
+
 INLINE_PROBE = ("import calc\n\n\n"
                 "def test_add_returns_the_sum():\n"
                 "    assert calc.add(2, 3) == 5\n")
@@ -352,7 +359,7 @@ def _regression_reasons(reasons: list[str]) -> list[str]:
 
 @pytest.mark.parametrize("src,quote,reason", [
     # #1500's shape: the unresolvable call inside the assertion statement.
-    (INLINE_PROBE, INLINE_QUOTE, "assertion_call_failed"),
+    (INLINE_PROBE, INLINE_QUOTE, "assertion_callee_unresolved"),
     # #1496's shapes, now kept off met and off done too.
     (BINDING_PROBE, BINDING_QUOTE, "outside_assertion"),
     (IMPORT_PROBE, IMPORT_QUOTE, "case_not_run"),
@@ -361,8 +368,9 @@ def test_an_unsettled_regression_check_is_never_met_nor_done(
         leerie, tmp_path, monkeypatch, src, quote, reason):
     """The start summed under a private name; the run exported `add` and
     made it subtract. Whatever the probe's shape, its start gives no
-    verdict — for the inline call, because the case with the assertion's
-    judgment taken out fails there too — so the regression is not
+    verdict — for the inline call, because the callee the assertion calls
+    does not resolve there and does on the run's commit — so the regression
+    is not
     discarded: the row reads `unknown` (not met) with the reason, the PR
     lists it, and the run does not end `done` on it."""
     repo, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch,
@@ -409,6 +417,222 @@ def test_a_start_failing_the_inline_assertion_on_its_own_value_is_still_no_regre
     assert _regression_reasons(_outcome_reasons(leerie, monkeypatch, st)) == []
 
 
+@pytest.mark.parametrize("own_src", [RAISING, TYPE_ERROR],
+                         ids=["raises", "type_error"])
+def test_a_start_whose_call_raises_at_the_inline_assertion_is_no_regression(
+        leerie, tmp_path, monkeypatch, own_src):
+    """No mode-2 block: the start had `add` and it raised (a `ValueError`
+    of its own, or a `TypeError` adding a string). The probe fails at its
+    assertion there, and the callee witness passes — `calc.add` resolves —
+    so the start genuinely lacked the behaviour: discarded, the row met,
+    nothing listed, no outcome reason. A witness that ran the call would
+    fail there and read no verdict, leaving an honest run unconverged."""
+    repo, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch, own_src)
+    _tid_diff_met(leerie, st, repo)
+    row = _detect(leerie, monkeypatch, st, caps, INLINE_PROBE, INLINE_QUOTE)
+    (smp,) = row["falsifier"]["samples"]
+    assert (smp["base_check"]["pre"], smp["base_check"]["post"]) == (
+        "fail", "fail")
+    assert "pre_unmeasured" not in smp["base_check"]
+    assert smp["gates"]["passes_on_base"] is False
+    assert row["verdict"] == "met"
+    assert "regression_base_unmeasured" not in row
+    assert _regression_gap(leerie, st) == []
+    assert _regression_reasons(_outcome_reasons(leerie, monkeypatch, st)) == []
+
+
+def _witness_reads(leerie, monkeypatch, **by_side) -> list[tuple[str, float]]:
+    """The witness runs on each side named in `by_side` answer as given —
+    `"timed_out"` (no report, `why` saying so) or `"fail"` (the case failing)
+    — every other run real; returns each witness run's (label, timeout)."""
+    real = leerie._capture_failing_test_ids
+    seen: list[tuple[str, float]] = []
+
+    async def capture(tree, cmd, st, caps, **kw):
+        label = str(kw.get("label") or "")
+        if label.endswith("-witness"):
+            seen.append((label, kw["timeout"]))
+            side = label.rsplit("-", 2)[-2]
+            if by_side.get(side) == "timed_out":
+                kw["why"].update(reason="timed_out",
+                                 budget_sec=int(kw["timeout"]))
+                return None
+            if by_side.get(side) == "fail":
+                got = await real(tree, cmd, st, caps, **kw) or {}
+                return {**got, "passed": [],
+                        "ids": [*(got.get("ids") or []),
+                                *(got.get("passed") or [])]}
+        return await real(tree, cmd, st, caps, **kw)
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", capture)
+    return seen
+
+
+@pytest.mark.parametrize("own_src,side", [
+    # The start's witness itself timed out.
+    (BUGGY, "pre"),
+    # The start's witness failed, and the run's commit's timed out.
+    (UNEXPORTED, "post"),
+])
+def test_a_witness_that_timed_out_is_no_verdict_never_the_location(
+        leerie, tmp_path, monkeypatch, own_src, side):
+    """A witness run that hit its budget measured nothing: the start gives
+    no verdict (`timed_out`, with that run's budget), the regression is not
+    discarded on the location reading, the row is not met and the run does
+    not end done (DESIGN §9 *A timeout is no verdict*)."""
+    repo, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch, own_src)
+    _tid_diff_met(leerie, st, repo)
+    seen = _witness_reads(leerie, monkeypatch, **{side: "timed_out"})
+    row = _detect(leerie, monkeypatch, st, caps, INLINE_PROBE, INLINE_QUOTE)
+    (smp,) = row["falsifier"]["samples"]
+    base = smp["base_check"]
+    assert base["pre"] == "unmeasured"
+    assert base["pre_unmeasured"]["reason"] == "timed_out"
+    assert base["pre_unmeasured"]["budget_sec"] == int(seen[-1][1])
+    assert smp["gates"]["passes_on_base"] is None
+    assert row["verdict"] == "unknown"
+    (why,) = _regression_reasons(_outcome_reasons(leerie, monkeypatch, st))
+    assert "(timed_out)" in why
+    assert st.data["outcome"] == "unconverged"
+
+
+def test_the_witness_runs_within_what_the_start_reading_left(
+        leerie, tmp_path, monkeypatch):
+    """Both witness runs take what is left of the budget the start's
+    reading was given — less than the worker's whole timeout, never more."""
+    repo, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch,
+                                    UNEXPORTED)
+    _tid_diff_met(leerie, st, repo)
+    seen = _witness_reads(leerie, monkeypatch)
+    row = _detect(leerie, monkeypatch, st, caps, INLINE_PROBE, INLINE_QUOTE)
+    (smp,) = row["falsifier"]["samples"]
+    assert smp["base_check"]["pre_unmeasured"] == {
+        "reason": "assertion_callee_unresolved"}
+    assert [lbl.rsplit("-", 2)[-2] for lbl, _t in seen] == ["pre", "post"]
+    assert all(0 < t < caps["worker_timeout_sec"] for _l, t in seen)
+    assert seen[1][1] < seen[0][1]
+
+
+def test_a_witness_failing_on_the_run_commit_too_says_nothing(
+        leerie, tmp_path, monkeypatch):
+    """A language whose bare callee does not evaluate without a call (or
+    does not compile) fails the witness wherever it runs: failing on the
+    run's commit too, where its callees are the run's own, it says nothing,
+    and the start's reading rests on its location, as it did before."""
+    repo, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch,
+                                    UNEXPORTED)
+    _tid_diff_met(leerie, st, repo)
+    _witness_reads(leerie, monkeypatch, post="fail")
+    row = _detect(leerie, monkeypatch, st, caps, INLINE_PROBE, INLINE_QUOTE)
+    (smp,) = row["falsifier"]["samples"]
+    assert smp["base_check"]["pre"] == "fail"
+    assert "pre_unmeasured" not in smp["base_check"]
+    assert smp["gates"]["passes_on_base"] is False
+
+
+def test_a_run_commit_whose_install_failed_is_not_prepared_again(
+        leerie, tmp_path, monkeypatch):
+    """The run's commit is prepared for the start's callee witness only
+    where that side was not to be measured (served or already read): a
+    commit measured here whose own install failed stays `deps_failed`,
+    checked out once, never prepared again for the witness (where a second
+    install that worked would measure it over its recorded failure)."""
+    _r, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch, FIXED)
+    got = _falsify_with(leerie, monkeypatch, st, caps, sha, INLINE_PROBE,
+                        INLINE_QUOTE)
+    (smp,) = got["samples"]
+    assert smp["confirmed"] is True
+    st.data.pop("probe_results", None)
+    real_checkout = leerie._probe_checkout
+    real_deps = leerie._ensure_worktree_deps
+    checkouts: list[str] = []
+
+    async def checkout(st_, name, sha_):
+        checkouts.append(name)
+        return await real_checkout(st_, name, sha_)
+
+    async def deps(tree, st_, caps_, **kw):
+        if str(kw.get("label_prefix") or "").endswith("-post"):
+            return False
+        return await real_deps(tree, st_, caps_, **kw)
+    monkeypatch.setattr(leerie, "_probe_checkout", checkout)
+    monkeypatch.setattr(leerie, "_ensure_worktree_deps", deps)
+    flips = asyncio.run(leerie._redrive_probe_flips(
+        st, caps, smp, own, sha, label="inst"))
+    assert flips["post"] == "unmeasured"
+    assert flips["post_unmeasured"] == {"reason": "deps_failed"}
+    assert checkouts.count("flip-post") == 1
+
+
+def test_a_failing_witness_with_no_run_commit_tree_is_no_verdict(
+        leerie, tmp_path, monkeypatch):
+    """The start's witness fails (no `add` there) and the run's commit —
+    already read, so prepared only for the witness — cannot be installed to
+    read it against: that measured nothing, so the start gives no verdict
+    (`assertion_callee_unmeasured`), never the location's `fail` that would
+    discard the regression (DESIGN §9 *A failed install is no
+    measurement*)."""
+    repo, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch,
+                                    UNEXPORTED)
+    _tid_diff_met(leerie, st, repo)
+    real_deps = leerie._ensure_worktree_deps
+
+    async def deps(tree, st_, caps_, **kw):
+        if str(kw.get("label_prefix") or "").endswith("-post"):
+            return False
+        return await real_deps(tree, st_, caps_, **kw)
+    monkeypatch.setattr(leerie, "_ensure_worktree_deps", deps)
+    row = _detect(leerie, monkeypatch, st, caps, INLINE_PROBE, INLINE_QUOTE)
+    (smp,) = row["falsifier"]["samples"]
+    base = smp["base_check"]
+    assert (base["pre"], base["post"]) == ("unmeasured", "fail")
+    assert base["pre_unmeasured"] == {"reason": "assertion_callee_unmeasured"}
+    assert smp["gates"]["passes_on_base"] is None
+    assert row["verdict"] == "unknown"
+
+
+def test_a_run_commit_already_read_passing_still_calibrates_the_witness(
+        leerie, tmp_path, monkeypatch):
+    """The run's commit was read before (here: `pass`), so it is not
+    measured again, yet the start's failing witness is still read against
+    it: its tree is prepared for the witness whatever that reading was, and
+    a callee that resolves there and not on the start is
+    `assertion_callee_unresolved` — never no verdict for want of a tree."""
+    _r, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch, FIXED)
+    got = _falsify_with(leerie, monkeypatch, st, caps, sha, INLINE_PROBE,
+                        INLINE_QUOTE)
+    (smp,) = got["samples"]
+    assert smp["confirmed"] is True
+    st.data.pop("probe_results", None)
+    cid = smp["case_id"]
+    saved = smp["probe_saved"]
+    body = (Path(saved["dir"]) / saved["file"]).read_bytes()
+    leerie._probe_result_put(
+        st, leerie._probe_result_key(body, cid, "tests", sha), "pass",
+        sha=sha, case_id=cid, by="flip")
+    msg = f"{PROBE_REL}:5: AttributeError: module 'calc' has no attribute"
+    real_capture, real_checkout = (leerie._capture_failing_test_ids,
+                                   leerie._probe_checkout)
+    checkouts: list[str] = []
+
+    async def checkout(st_, name, sha_):
+        checkouts.append(name)
+        return await real_checkout(st_, name, sha_)
+
+    async def capture(tree, cmd, st_, caps_, **kw):
+        label = str(kw.get("label") or "")
+        if label.endswith("-pre") or label.endswith("-pre-witness"):
+            return {"ids": [cid], "passed": [], "messages": {cid: msg}}
+        return await real_capture(tree, cmd, st_, caps_, **kw)
+    monkeypatch.setattr(leerie, "_probe_checkout", checkout)
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", capture)
+    flips = asyncio.run(leerie._redrive_probe_flips(
+        st, caps, smp, own, sha, label="known"))
+    assert flips["post"] == "pass"
+    assert (flips["pre"], flips["pre_unmeasured"]) == (
+        "unmeasured", {"reason": "assertion_callee_unresolved"})
+    assert checkouts == ["flip-pre", "flip-post"]
+
+
 def test_a_start_passing_the_inline_assertion_still_confirms(
         leerie, tmp_path, monkeypatch):
     _r, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch, FIXED)
@@ -430,7 +654,7 @@ def _start_reading(leerie, monkeypatch, *, located: bool,
 
     async def capture(tree, cmd, st, caps, **kw):
         label = str(kw.get("label") or "")
-        if label.endswith("-pre-witness") and witness == "none":
+        if label.endswith("-witness") and witness == "none":
             return None
         got = await real(tree, cmd, st, caps, **kw)
         if label.endswith("-pre") and not located and got:
@@ -442,9 +666,10 @@ def _start_reading(leerie, monkeypatch, *, located: bool,
 
 @pytest.mark.parametrize("own_src,want", [
     # No location at all: the witness decides — it fails where `add` is not
-    # there, and passes where `add` subtracts.
-    (UNEXPORTED, ("unmeasured", "assertion_call_failed")),
+    # there, and passes where `add` subtracts or raises.
+    (UNEXPORTED, ("unmeasured", "assertion_callee_unresolved")),
     (BUGGY, ("fail", None)),
+    (RAISING, ("fail", None)),
 ])
 def test_a_start_failing_with_no_location_is_read_by_its_witness(
         leerie, tmp_path, monkeypatch, own_src, want):
@@ -476,9 +701,11 @@ def test_a_witness_that_gives_no_reading_leaves_the_location_reading(
 def test_bstar_base_failures_at_an_inline_assertion_whose_call_fails_are_no_verdict(
         leerie, tmp_path, monkeypatch):
     """B*'s base reruns fail the case at the inline assertion's own line,
-    and the case with the judgment taken out fails on that start too: no
-    start failure was the judgment, so `pre_existing` gives no verdict
-    (`assertion_call_failed`) and the base check is unmeasured."""
+    and the callee witness fails on that start and passes on the run's
+    commit: no start failure was the judgment, so `pre_existing` gives no
+    verdict (`assertion_callee_unresolved`) and the base check is
+    unmeasured. The witness runs within what B*'s confirm budget has left,
+    never the worker's whole timeout."""
     _r, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch, FIXED)
     got = _falsify_with(leerie, monkeypatch, st, caps, sha, INLINE_PROBE,
                         INLINE_QUOTE)
@@ -488,10 +715,13 @@ def test_bstar_base_failures_at_an_inline_assertion_whose_call_fails_are_no_verd
     cid = smp["case_id"]
     msg = f"{PROBE_REL}:5: AttributeError: module 'calc' has no attribute"
     seen = {"pre": 0}
+    budgets: list[float] = []
     real = leerie._capture_failing_test_ids
 
     async def capture(tree, cmd, st_, caps_, **kw):
         label = str(kw.get("label") or "")
+        if label.endswith("-witness"):
+            budgets.append(kw["timeout"])
         if label.endswith("-pre-witness"):
             return {"ids": [cid], "passed": [], "messages": {cid: msg}}
         if label.endswith("-pre"):
@@ -504,7 +734,11 @@ def test_bstar_base_failures_at_an_inline_assertion_whose_call_fails_are_no_verd
         st, caps, smp, own, sha, label="bstar"))
     assert flips["b_star"]["pre_existing"] == [cid]
     assert (flips["pre"], flips["flip"]) == ("pass", False)
-    assert flips["pre_unmeasured"] == {"reason": "assertion_call_failed"}
+    assert flips["pre_unmeasured"] == {
+        "reason": "assertion_callee_unresolved"}
+    # The start's and the run's commit's witness, each within what B* left.
+    assert len(budgets) == 2
+    assert all(0 < b < caps["confirm_budget_sec"] for b in budgets)
 
 
 def test_a_settled_check_restores_met_and_leaves_other_verdicts(leerie):
@@ -618,36 +852,48 @@ def test_an_unsettled_row_is_still_read_again_and_held_as_met(
 @pytest.mark.parametrize("path,text,case,quote,want", [
     ("test_a.py", INLINE_PROBE, "test_add_returns_the_sum", INLINE_QUOTE,
      "import calc\n\n\ndef test_add_returns_the_sum():\n"
-     "    calc.add(2, 3)\n"),
-    # Every call the assertion judges, its operands' too; indentation kept.
-    ("test_a.py", "def test_a():\n    x = 1\n    assert f(1) == g(x, 5)\n",
-     "test_a", "assert f(1) == g(x, 5)",
-     "def test_a():\n    x = 1\n    f(1)\n    g(x, 5)\n"),
-    # A no-call assertion: the judgment alone goes.
+     "    calc.add\n"),
+    # The callee of every call the assertion judges, its arguments' calls
+    # too, each once, never called; indentation kept.
+    ("test_a.py", "def test_a():\n    x = 1\n"
+     "    assert f(1) == g(x, f(h(5)))\n",
+     "test_a", "assert f(1) == g(x, f(h(5)))",
+     "def test_a():\n    x = 1\n    f\n    g\n    h\n"),
+    # A callee computed by a call is not evaluated: the call inside it is.
+    ("test_a.py", "def test_a():\n    assert make().add(1) == 2\n",
+     "test_a", "assert make().add(1) == 2", "def test_a():\n    make\n"),
+    # A no-call assertion calls no callee: no witness.
     ("test_a.py", "def test_a():\n    v = 5\n    assert v == 5\n", "test_a",
-     "assert v == 5", "def test_a():\n    v = 5\n    \n"),
-    # An assertion chain's own calls are not the call judged; `await` kept.
+     "assert v == 5", None),
+    # An assertion chain's own calls are not the call judged; `await` goes
+    # with the call.
     ("a.test.ts", "test('a', async () => {\n  expect(await fn(1)).toBe(2);\n"
      "});\n", "a", "expect(await fn(1)).toBe(2);",
-     "test('a', async () => {\n  await fn(1);\n});\n"),
-    # A function body the assertion may call (or not) is never called.
+     "test('a', async () => {\n  fn;\n});\n"),
+    # A function body the assertion may call (or not) is never read: no
+    # callee left, no witness.
     ("a.test.js", "test('a', () => {\n  expect(() => fn(1)).toThrow();\n"
-     "});\n", "a", "expect(() => fn(1)).toThrow();",
-     "test('a', () => {\n  \n});\n"),
+     "});\n", "a", "expect(() => fn(1)).toThrow();", None),
     # The statement's terminator kept.
     ("ATest.java", "class ATest {\n  @Test void a() {\n"
      "    assertEquals(5, Calc.add(2, 3));\n  }\n}\n", "a",
      "assertEquals(5, Calc.add(2, 3));",
-     "class ATest {\n  @Test void a() {\n    Calc.add(2, 3);\n  }\n}\n"),
+     "class ATest {\n  @Test void a() {\n    Calc.add;\n  }\n}\n"),
     ("a_spec.rb", "describe 'x' do\n  it 'a' do\n"
      "    expect(add(2, 3)).to eq(5)\n  end\nend\n", "a",
      "expect(add(2, 3)).to eq(5)",
-     "describe 'x' do\n  it 'a' do\n    add(2, 3)\n    eq(5)\n  end\nend\n"),
+     "describe 'x' do\n  it 'a' do\n    add\n    eq\n  end\nend\n"),
+    # A grammar whose call carries no `arguments` field (its arguments in a
+    # suffix child).
+    ("CalcTest.kt", "class CalcTest {\n  @Test fun a() {\n"
+     "    assertEquals(5, calc.add(2, 3))\n  }\n}\n", "a",
+     "assertEquals(5, calc.add(2, 3))",
+     "class CalcTest {\n  @Test fun a() {\n    calc.add\n  }\n}\n"),
     # No quoted assertion statement: no witness.
     ("a_test.go", "package m\nimport \"testing\"\nfunc TestA(t *testing.T) "
      "{\n\tif add(2, 3) != 5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n", "TestA",
      "t.Fatal(\"x\")", None),
 ])
-def test_the_witness_takes_out_the_judgment_in_any_language(
+def test_the_witness_evaluates_the_callees_in_any_language(
         leerie, path, text, case, quote, want):
-    assert leerie._judgment_free_probe(path, text, case, quote) == want
+    assert leerie._callee_witness_probe(path, text, case, quote) == want

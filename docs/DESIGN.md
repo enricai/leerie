@@ -17629,35 +17629,58 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   when the call is inside the assertion** (`assert add(2, 3) == 5`,
   `expect(fn(x)).toBe(…)`, #1500): a call the start cannot resolve throws
   on the assertion's own statement exactly as a wrong value fails there,
-  and a runner that names no location says neither. So a start reading
-  that fails the case at the assertion's statement, or at no line, is
-  checked once more on that start: the same case with each quoted
-  assertion statement reduced to the calls whose values it judges — the
-  judgment taken out, every call it makes kept, read from the probe's
-  syntax as its statements are (*A probe's case is read in any language*:
-  a call outside the assertion's own chain, not inside a nested statement
-  or a function body, an `await` around it kept), every other statement as
-  it was. Run through the same channel, that **judgment-free witness**
-  passing means every value the assertion judges was computed there, so
-  the start's failure is the judgment: it fails on the start too. The
-  witness failing means a value the assertion judges was never computed —
-  the call did not resolve, or threw — which is no verdict on the start
-  (`assertion_call_failed`), the same as a throw in the statement binding
-  that value: a call that reaches the start's code and throws there is as
-  much the probe's surface as one that does not resolve, and only the
-  assertion judging a computed value says what the start had. A witness
-  that gives no reading — none can be built (no quoted assertion
-  statement, no parser), it does not load or run (an edit a compiled
-  language rejects, such as a local only the assertion read), it timed out
-  or left no report — says nothing either way, and the start's reading
-  rests on its location, as before: the witness differs from the probe
-  only by the edit, and the probe itself loaded and ran there, so a
-  witness that cannot is the edit's, never the start's. The same check
-  holds for B\*'s base side, once per start. Measured (a pytest
-  probe `assert calc.add(2, 3) == 5`, and the same with node's runner and
-  `m.fn(1)`): on a start without the export, the probe and the witness
-  both fail at the assertion's line; on a start that subtracts, only the
-  probe fails. A base check that could not be measured
+  and a runner that names no location says neither. Yet a call that
+  reaches the start's code and throws there — or returns a wrong value — is
+  the start genuinely lacking the behaviour, which is no regression: only
+  a call the start cannot resolve is the probe's surface. So what tells
+  them apart is whether **the callee resolves** on the start, never
+  whether the call runs: a start reading that fails the case at the
+  assertion's statement, or at no line, is checked once more on that
+  start, with the same case in which each quoted assertion statement is
+  reduced to the callees of the calls it judges — each call's own text up
+  to its argument list (`calc.add`, `Calc.add`, `fn`), evaluated, never
+  called — read from the probe's syntax as its statements are (*A probe's
+  case is read in any language*: a call outside the assertion's own chain,
+  not inside a nested statement or a function body; a callee that is
+  itself computed by a call is not evaluated, the call inside it is), every
+  other statement as it was. Run through the same channel, that **callee
+  witness** passing means every callee the assertion calls exists there,
+  so the start's failure — a throw or a wrong value — is the judgment: it
+  fails on the start too. The witness failing means a callee is not there,
+  which is no verdict on the start (`assertion_callee_unresolved`), the
+  same as a throw in the statement binding that value. Not every language
+  evaluates a callee without calling it (one rejects the bare expression,
+  one calls a bare name with no arguments), and no table of languages says
+  which: so a failing witness counts only when **the same witness passes
+  on the commit the probe failed on**, where its callees are the run's
+  own; failing or giving no reading there, the witness says nothing in
+  that language. A witness that says nothing — none can be built (no
+  quoted assertion statement, no callee, no parser), it does not load or
+  run, it leaves no report, or it fails where its callees exist — leaves
+  the start's reading on its location, as before: the witness differs
+  from the probe only by the edit, and the probe itself loaded and ran
+  there, so a witness that cannot is the edit's, never the start's. A
+  witness that **timed out** is different: it is no verdict on the start
+  (`timed_out`, with its budget; §9 *A timeout is no verdict*), never the
+  location reading, which would discard a regression it never measured;
+  so is a witness that failed on the start when the commit the probe failed
+  on could not be checked out or installed to read it against
+  (`assertion_callee_unmeasured`; §9 *A failed install is no measurement*).
+  Both witness runs take only what is left of the budget the start's
+  reading was given (the reading's own timeout, or B\*'s confirm budget
+  for its base reruns); none left is a timeout. The same check holds for
+  B\*'s base side, once per start. What stays the location's: a callee
+  that exists on the start with another signature resolves, so the start
+  failing the call is the judgment — the start had no behaviour answering
+  that call, and only behaviour the start had can regress; a language in
+  which a missing member evaluates without error (an absent property
+  reads undefined), and a callee computed by a call, leave the reading
+  where location puts it. Measured (a pytest probe `assert calc.add(2, 3)
+  == 5`): on a start without the export, the witness `calc.add` fails at
+  its line and passes on the run's commit; on a start whose `add` raises
+  `ValueError`, or adds a string and raises `TypeError`, the witness
+  passes and the probe's failure is discarded, as on a start that
+  subtracts. A base check that could not be measured
   — no known start, no probe kept to re-run or no case named, a side the
   flip runner could not check out, install or run, a final commit whose
   report does not list the case as run at all, a start that gave no verdict
@@ -19608,9 +19631,8 @@ The mechanism:
    left out: a throw while binding the value there is equally the call
    failing to reach a surface the commit lacks, and is no verdict; a
    failure at the assertion's own statement there counts only when the
-   case with that statement's judgment taken out does not fail there too
-   (the judgment-free witness, *A test outcome is the failing-test-ID
-   diff's to settle*). Measured:
+   callees that statement calls resolve there (the callee witness, *A
+   test outcome is the failing-test-ID diff's to settle*). Measured:
    on the loaded bench host the hand probe's first two attempts failed
    before its assertion — the login's wait and the chat page's navigation,
    each `TimeoutError: … Timeout 90000ms exceeded` — and only the third
@@ -23260,10 +23282,10 @@ passed (the probe does not load there, the case is skipped) is not a pass,
 and a commit whose report does not list the case as run at all measured
 nothing there (neither a pass nor a fail). Nor is a start a fail unless the
 case failed there at its quoted assertion's own statement and its
-judgment-free witness did not fail there (*A test outcome is the
+callee witness did not fail there (*A test outcome is the
 failing-test-ID diff's to settle*): a start the probe did not load on,
-failed elsewhere on, or where a call the assertion judges did not run to a
-value, gave no verdict, so it keeps a watched probe in the watch rather than dropping it.
+failed elsewhere on, or where a callee the assertion calls did not
+resolve, gave no verdict, so it keeps a watched probe in the watch rather than dropping it.
 Only a case failing on the commit and passing on the start goes to B\*,
 with the start as the base side. The first group B\* calls it new for is
 the culprit. Staging goes back to the earliest culprit's start through the
@@ -29830,10 +29852,10 @@ whatever its judge says and whatever the item's other probes read; the
 repair is rolled back and, in a re-drive, the item goes to the next
 groups as the flip's `met-item-<i>`
 note naming the probe's case. A probe the start measures failing — at its
-quoted assertion's own statement, its judgment-free witness not failing
+quoted assertion's own statement, its callee witness not failing
 there (*A test outcome is the failing-test-ID diff's to settle*); a start
-the probe does not load on, fails elsewhere on, or where a call the
-assertion judges does not run to a value, gives no verdict — no longer
+the probe does not load on, fails elsewhere on, or where a callee the
+assertion calls does not resolve, gives no verdict — no longer
 describes a passing item there: it leaves the watched set until a later
 repair measures it passing again, whatever its commit read — a commit that
 gives no verdict does not keep it in. The item's other watched probes stay.

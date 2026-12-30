@@ -96811,21 +96811,40 @@ def _cs_chain_calls(call: object) -> set[tuple[int, int]]:
     return out
 
 
-def _judgment_free_probe(path: str, text: str, case: str,
-                         quote: str) -> str | None:
+def _cs_callee(call: object) -> tuple[int, int] | None:
+    """The byte span of a call's callee — its own text up to its argument
+    list (`calc.add`, `Calc.add`, `fn`), the list its `arguments` field,
+    else its first child whose kind names `argument` or `suffix` — or None:
+    no such list, nothing before it, or a call inside it (a callee computed
+    by a call, which only calling evaluates)."""
+    args = call.child_by_field_name("arguments") or next(
+        (c for c in call.children
+         if "argument" in c.type or "suffix" in c.type), None)
+    if args is None:
+        return None
+    head = [c for c in call.children if c.end_byte <= args.start_byte]
+    if not head or any(_cs_is_call(x) for c in head for x in _cs_walk(c)):
+        return None
+    return call.start_byte, max(c.end_byte for c in head)
+
+
+def _callee_witness_probe(path: str, text: str, case: str,
+                          quote: str) -> str | None:
     """The probe `text` (at `path`) with each statement of `case` holding a
     line of its quoted assertion (`_falsifier_quoted_assertion_lines`, the
     innermost statement, as `_falsifier_assertion_slice` anchors it)
-    replaced by the calls whose values that assertion judges, each its own
-    statement: a call in the statement that is not on an assertion's own
-    chain (`_cs_chain_calls`), not inside a nested statement or a function
-    body (a callback the assertion may call, or not), with an `await`
-    around it kept; the statement's terminator and indentation kept. The
-    judgment-free witness of a start's reading (DESIGN §8 *A test outcome
-    is the failing-test-ID diff's to settle*, #1500): read from the
-    probe's syntax in any language, as its facts are. None when no parser
-    reads it, the case is not found, or no quoted assertion statement is
-    there."""
+    replaced by the callees of the calls that assertion judges
+    (`_cs_callee`), each distinct one its own statement, evaluated and never
+    called: a call in the statement that is not on an assertion's own chain
+    (`_cs_chain_calls`), not inside a nested statement or a function body (a
+    callback the assertion may call, or not), the calls inside its
+    arguments and its callee taken too; the statement's terminator and
+    indentation kept. The callee witness of a start's reading (DESIGN §8 *A
+    test outcome is the failing-test-ID diff's to settle*, #1500): whether
+    what the assertion calls resolves there, never whether it runs — read
+    from the probe's syntax in any language, as its facts are. None when no
+    parser reads it, the case is not found, no quoted assertion statement
+    is there, or the statements call no callee."""
     try:
         root = _cs_parse(path, text)
     except Exception:  # no parser: no witness
@@ -96859,8 +96878,6 @@ def _judgment_free_probe(path: str, text: str, case: str,
         if a is None or any(_cs_contains(b, a) for b in anchors):
             continue
         anchors = [b for b in anchors if not _cs_contains(a, b)] + [a]
-    if not anchors:
-        return None
     raw = text.encode()
     edits: list[tuple[int, int, bytes]] = []
     for a in anchors:
@@ -96868,28 +96885,29 @@ def _judgment_free_probe(path: str, text: str, case: str,
         for x in _cs_walk(a):
             if _cs_is_call(x) and _cs_assertion_at(x, imports):
                 chain |= _cs_chain_calls(x)
-        picked: list = []
-
-        def judged(n: object) -> None:
-            for c in n.children:
+        callees: list[bytes] = []
+        todo = [a]
+        while todo:
+            n = todo.pop()
+            for c in reversed(n.children):
                 if (c is not a and _cs_step(c)) or _cs_is_fn(c):
                     continue
-                if (_cs_is_call(c)
-                        and (c.start_byte, c.end_byte) not in chain):
-                    w = c
-                    while (w.parent is not None and w.parent is not a
-                           and "await" in w.parent.type):
-                        w = w.parent
-                    picked.append(w)
-                    continue
-                judged(c)
-        judged(a)
+                todo.append(c)
+            if (n is not a and _cs_is_call(n)
+                    and (n.start_byte, n.end_byte) not in chain):
+                span = _cs_callee(n)
+                name = (b" ".join(raw[span[0]:span[1]].split()) if span
+                        else b"")
+                if name and name not in callees:
+                    callees.append(name)
         line = raw.rfind(b"\n", 0, a.start_byte) + 1
         indent = raw[line:a.start_byte]
         sep = b"\n" + (b"" if indent.strip() else indent)
         end = b";" if _cs_text(a).rstrip().endswith(";") else b""
-        edits.append((a.start_byte, a.end_byte, sep.join(
-            raw[p.start_byte:p.end_byte] + end for p in picked)))
+        edits.append((a.start_byte, a.end_byte,
+                      sep.join(c + end for c in callees)))
+    if not any(rep for _s, _e, rep in edits):
+        return None
     for s_, e_, rep in sorted(edits, reverse=True):
         raw = raw[:s_] + rep + raw[e_:]
     return raw.decode("utf-8", "replace")
@@ -115380,11 +115398,17 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
     case neither failing nor passing is "unmeasured" there (`case_not_run`),
     and a start fails the case only at its quoted assertion's own statement
     (`_rerun_probe_verdict(start=True)`; else `outside_assertion`), B*'s
-    base reruns included (#1496), and only when the case with that
-    assertion's judgment taken out (`_judgment_free_probe`, run there once)
-    does not fail there too (else `assertion_call_failed`: a call the
-    assertion judges did not run to a value on the start, #1500; a witness
-    that gives no reading leaves the location reading).
+    base reruns included (#1496), and only when the callees that assertion
+    calls resolve there: the callee witness (`_callee_witness_probe`, run
+    there once, within what is left of the budget the start's reading was
+    given) failing on the start and passing on `post_sha`, where its
+    callees are the run's own, is `assertion_callee_unresolved`; a witness
+    run that timed out, or found no budget left, is `timed_out` with its
+    budget, and one failing on the start with no tree of `post_sha` to
+    read it against is `assertion_callee_unmeasured`, never the location
+    reading; a witness that gives no reading,
+    passes on the start or fails on `post_sha` too leaves the location
+    reading (#1500).
     `flip` only when B* calls the case new. A side that gives no verdict
     says why, typed, in
     `<side>_unmeasured` `{reason, budget_sec?}` (DESIGN §8 *A probe that
@@ -115463,8 +115487,11 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
     # outcome is the failing-test-ID diff's to settle*).
     pre_msgs: list[str] = []
     b_from = {"pre": 0}
+    pre_deadline = [0.0]
 
-    async def prepare(side: str) -> bool:
+    async def prepare(side: str, record: bool = True) -> bool:
+        # `record` False: the tree only, for the start's callee witness on
+        # a side already read; failing to make it records nothing there.
         if side in trees:
             return True
         # A ref-less clone of the run's measurement pool at the side's
@@ -115473,8 +115500,9 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
         # trees are keyed by what they hold, not by who asks*).
         lease = await _probe_checkout(st, f"flip-{side}", shas[side])
         if lease is None:
-            out[side] = "unmeasured"
-            unmeasured((side,), "worktree_failed")
+            if record:
+                out[side] = "unmeasured"
+                unmeasured((side,), "worktree_failed")
             return False
         leases.append(lease)
         wt = lease["path"]
@@ -115484,8 +115512,9 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                 log_prefix="re-drive flip"):
             # An outage is no fact about the tree: never recorded as one
             # (DESIGN §9 *A failed install is no measurement*).
-            out[side] = "unmeasured"
-            unmeasured((side,), "deps_failed")
+            if record:
+                out[side] = "unmeasured"
+                unmeasured((side,), "deps_failed")
             return False
         if suite is not None:
             await _ci_prepare(wt, [_browser_suite_rec(suite)], st, caps,
@@ -115496,6 +115525,12 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
         for side in ("post", "pre"):
             if side not in served and side not in known:
                 await prepare(side)
+        if "pre" in trees and "post" in served | set(known):
+            # The start's callee witness is calibrated on the run's commit
+            # (#1500): its tree too, made outside the hold, where that side
+            # was not to be measured (a side whose own preparation failed is
+            # not tried again).
+            await prepare("post", record=False)
         place = ((src, rel),)
 
         def runner(side: str, why: dict | None = None):
@@ -115511,6 +115546,10 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                                         placed={rel: src}))
 
             async def _run(left: float) -> _SideResult | None:
+                if side == "pre":
+                    # What the start's callee witness may spend: what is
+                    # left of this reading's budget (#1500).
+                    pre_deadline[0] = time.monotonic() + min(left, timeout)
                 if cmd is None:
                     return None
                 got = await _capture_failing_test_ids(
@@ -115531,27 +115570,21 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                     frozenset(str(x) for x in got.get("passed") or ()))
             return _run
         quote = str(smp.get("assertion_quote") or "")
-        witnessed: dict[str, str] = {}
+        witnessed: dict = {}
 
-        async def start_judged() -> str:
-            # The judgment-free witness on the start, once (DESIGN §8 *A test
-            # outcome is the failing-test-ID diff's to settle*, #1500): the
-            # case with its quoted assertion reduced to the calls it judges.
-            # "pass": every value it judges was computed there; "fail": one
-            # was not; "none": no reading, so the location reading stands.
-            if "v" in witnessed:
-                return witnessed["v"]
-            witnessed["v"] = "none"
-            tree = trees.get("pre")
-            text = await _off_loop(
-                _judgment_free_probe, rel,
-                src_bytes.decode("utf-8", "replace"),
-                cid.split(" :: ", 1)[1] if " :: " in cid else cid, quote)
-            if tree is None or text is None:
-                return "none"
+        async def witness_run(side: str, text: str) -> str:
+            # One run of the callee witness on `side`'s tree, within what is
+            # left of the start's reading's budget: "pass", "fail", "none"
+            # (no reading) or "timed_out" (witnessed["budget"] its budget).
+            left = pre_deadline[0] - time.monotonic()
+            if left <= 0:
+                witnessed["budget"] = 0
+                return "timed_out"
+            tree = trees[side]
             wfd, wsrc = tempfile.mkstemp(prefix="leerie-flip-witness-",
                                          suffix=Path(rel).suffix)
             os.close(wfd)
+            why: dict = {}
             try:
                 await _off_loop(Path(wsrc).write_bytes,
                                 text.encode("utf-8"))
@@ -115561,25 +115594,63 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                 got = None if cmd is None else (
                     await _capture_failing_test_ids(
                         str(tree), cmd, st, caps,
-                        label=f"flip-{label}-pre-witness",
-                        log_path=log_path, timeout=timeout, serial=True,
+                        label=f"flip-{label}-{side}-witness",
+                        log_path=log_path, timeout=left, serial=True,
                         files=[rel], db=True, place=((wsrc, rel),),
-                        suite=suite))
+                        suite=suite, why=why))
             finally:
                 with contextlib.suppress(OSError):
                     os.unlink(wsrc)
-            if got is not None:
-                if cid in {str(x) for x in got.get("ids") or []}:
-                    witnessed["v"] = "fail"
-                elif cid in {str(x) for x in got.get("passed") or ()}:
-                    witnessed["v"] = "pass"
-            log(f"  re-drive flip {label}: the case with its assertion's "
-                f"judgment taken out reads {witnessed['v']} on "
-                f"{pre_sha[:12]}")
+            if got is None:
+                if why.get("reason") == "timed_out":
+                    witnessed["budget"] = int(why.get("budget_sec") or left)
+                    return "timed_out"
+                return "none"
+            if cid in {str(x) for x in got.get("ids") or []}:
+                return "fail"
+            return ("pass" if cid in {str(x) for x in got.get("passed") or ()}
+                    else "none")
+
+        async def start_judged() -> str:
+            # The callee witness on the start, once (DESIGN §8 *A test
+            # outcome is the failing-test-ID diff's to settle*, #1500): the
+            # case with its quoted assertion reduced to the callees it
+            # calls, evaluated, never called — whether they resolve, never
+            # whether they run. "unresolved": it fails on the start and
+            # passes on the run's commit; "timed_out": a run of it hit its
+            # budget; "uncalibrated": it fails on the start and the run's
+            # commit had no tree; "none": no reading, so the location
+            # reading stands.
+            if "v" in witnessed:
+                return witnessed["v"]
+            witnessed["v"] = "none"
+            text = await _off_loop(
+                _callee_witness_probe, rel,
+                src_bytes.decode("utf-8", "replace"),
+                cid.split(" :: ", 1)[1] if " :: " in cid else cid, quote)
+            if text is None or "pre" not in trees:
+                return "none"
+            pre_w = await witness_run("pre", text)
+            # No tree of the run's commit to read a failing witness against
+            # (its preparation failed): measured nothing (DESIGN §9 *A
+            # failed install is no measurement*).
+            post_w = ("none" if pre_w != "fail"
+                      else "unprepared" if "post" not in trees
+                      else await witness_run("post", text))
+            witnessed["v"] = (
+                "timed_out" if "timed_out" in (pre_w, post_w)
+                else "unresolved" if (pre_w, post_w) == ("fail", "pass")
+                else "uncalibrated" if post_w == "unprepared"
+                else "none")
+            log(f"  re-drive flip {label}: the case's callees read {pre_w} "
+                f"on {pre_sha[:12]}"
+                + (f", {post_w} on {post_sha[:12]}" if pre_w == "fail"
+                   else "") + f" — {witnessed['v']}")
             return witnessed["v"]
         # Each side measured is measured whatever the other gave: a start
         # measured failing settles the watch's item on its own.
-        ready = [side for side in ("post", "pre") if side in trees]
+        ready = [side for side in ("post", "pre") if side in trees
+                 and side not in served and side not in known]
 
         def flips_maybe() -> bool:
             return (out["post"], out["pre"]) == ("fail", "pass")
@@ -115639,21 +115710,29 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                             unmeasured((side,), "outside_assertion")
                     if side == "pre" and out[side] == "fail":
                         # The start fails the case only at the assertion's
-                        # own statement (#1496), and only where the values
-                        # it judges were computed: a probe written against
-                        # the run's surface fails on the call where the
-                        # start lacks it, inside the assertion too (#1500).
+                        # own statement (#1496), and only where the callees
+                        # it calls resolve: a probe written against the
+                        # run's surface fails on the call where the start
+                        # lacks it, inside the assertion too (#1500).
                         v = await _rerun_probe_verdict(
                             st, trees["pre"], src, rel, quote,
                             {cid: pre_msgs[:1]}, start=True)
-                        if v == "fail" and await start_judged() == "fail":
-                            v = "call"
+                        if v == "fail":
+                            w = await start_judged()
+                            v = "fail" if w == "none" else w
                         if v != "fail":
                             out[side] = "unmeasured"
                             unmeasured((side,), {
                                 "broken": "outside_assertion",
-                                "call": "assertion_call_failed"}.get(
+                                "unresolved": "assertion_callee_unresolved",
+                                "uncalibrated":
+                                    "assertion_callee_unmeasured",
+                                "timed_out": "timed_out"}.get(
                                     v, "facts_failed"))
+                            if v == "timed_out":
+                                # Its budget, 0 when none was left.
+                                out["pre_unmeasured"]["budget_sec"] = int(
+                                    witnessed.get("budget") or 0)
                     if out[side] in ("pass", "fail"):
                         _probe_result_put(st, res_keys[side], out[side],
                                           sha=shas[side], case_id=cid,
@@ -115692,15 +115771,19 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                 start=True))
             if v == "fail":
                 async with _held_out_section(st):
-                    if await start_judged() == "fail":
-                        v = "call"
+                    w = await start_judged()
+                v = "fail" if w == "none" else w
             if v != "fail":
                 # Its first reading passed: `pre` stays that, and the
                 # start's failing under B* is no verdict, with why.
                 out["pre_unmeasured"] = {"reason": {
                     "unrun": "case_not_run",
                     "broken": "outside_assertion",
-                    "call": "assertion_call_failed"}.get(v, "facts_failed")}
+                    "unresolved": "assertion_callee_unresolved",
+                    "uncalibrated": "assertion_callee_unmeasured",
+                    "timed_out": "timed_out"}.get(v, "facts_failed"),
+                    **({"budget_sec": int(witnessed.get("budget") or 0)}
+                       if v == "timed_out" else {})}
         for side, ids in (("post", verdict.get("new")),
                           ("pre", verdict.get("pre_existing"))):
             if side == "pre" and "pre_unmeasured" in out:

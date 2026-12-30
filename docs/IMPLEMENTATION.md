@@ -16155,16 +16155,20 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   failing-test-ID diff's to settle*); there `_rerun_probe_verdict` returns
   `"unread"` (never `fail`) when the probe's source or facts cannot be read
   or no failing run is given. Location cannot tell a call inside the
-  assertion that did not resolve from a wrong value, so
-  `_redrive_probe_flips` checks a start `fail` with the judgment-free
-  witness: `_judgment_free_probe(path, text, case, quote) -> str | None` is
-  the probe with each innermost statement of `case` holding a quoted
-  assertion line replaced by the calls whose values it judges (each a call
-  not on an assertion's own chain, `_cs_chain_calls(call) -> set[(start_byte,
-  end_byte)]`, nor inside a nested statement or a function body, an
-  enclosing `await` kept), one per line at the statement's indentation, its
-  `;` terminator kept; None when no parser reads it, the case is not found
-  or no quoted assertion statement is there (#1500). `confirmed` is the conjunction of every gate.
+  assertion whose callee did not resolve from a start that lacked the
+  behaviour (a wrong value, a throw), so `_redrive_probe_flips` checks a
+  start `fail` with the callee witness: `_callee_witness_probe(path, text,
+  case, quote) -> str | None` is the probe with each innermost statement of
+  `case` holding a quoted assertion line replaced by the callees of the
+  calls it judges (each call not on an assertion's own chain,
+  `_cs_chain_calls(call) -> set[(start_byte, end_byte)]`, nor inside a
+  nested statement or a function body; its callee `_cs_callee(call) ->
+  (start_byte, end_byte) | None`, the call's text up to its argument list — the `arguments` field,
+  else the first child whose kind names `argument` or `suffix` —, None when
+  there is none or it holds a call, whose own calls are then taken), each
+  distinct callee once, one per line at the statement's indentation, its
+  `;` terminator kept; None when no parser reads it, the case is not found,
+  no quoted assertion statement is there or it calls no callee (#1500). `confirmed` is the conjunction of every gate.
 - **Final** — `_run_ci_parity_final(leerie_dir, st, caps) -> list[dict]`,
   called by `_run_final_conformance` on each tree a round starts from and
   leaves (DESIGN §9 *A merge check's verdict reaches the final
@@ -20327,14 +20331,27 @@ and saved as it finishes:
   `_rerun_probe_verdict(..., start=True)` reads `fail` over its message —
   the quoted assertion's own statement —, else `"unmeasured"`,
   `outside_assertion`, or `facts_failed` when it reads `"unread"`; and a
-  `fail` there stands only when the judgment-free witness does not fail on
-  the start: `_judgment_free_probe(rel, text, title, assertion_quote)` run
+  `fail` there stands only when the callee witness does not fail on the
+  start: `_callee_witness_probe(rel, text, title, assertion_quote)` run
   once per call on the `pre` checkout through the same command and
   `_capture_failing_test_ids(..., label="flip-<label>-pre-witness",
-  place=((<witness temp file>, rel),))` — its report failing the case makes
-  `pre` `"unmeasured"`, `assertion_call_failed`; passing it, or no reading
-  (no witness, no command, no report, the case not listed), leaves the
-  location's `fail`, #1500) — and
+  place=((<witness temp file>, rel),))`, and, when its report fails the
+  case, on the `post` checkout the same way (`label="flip-<label>-post-
+  witness"`; when `pre` is measured and `post` is served from
+  `blt_timeouts` or read from `probe_results`, whatever it read, `post`'s
+  tree is prepared up front for it, a failed preparation recording nothing
+  on `post`; a `post` whose own preparation failed is not tried again) — failing on `pre`
+  and passing on `post` makes `pre` `"unmeasured"`,
+  `assertion_callee_unresolved`; either run timing out (`why` `timed_out`),
+  or no budget left for it, makes `pre` `"unmeasured"`, `timed_out` with
+  that run's `budget_sec` (0 when none was left); failing on `pre` with no
+  `post` tree to run it on (its preparation failed) makes `pre`
+  `"unmeasured"`, `assertion_callee_unmeasured`; passing on `pre`, failing or giving no reading
+  on `post`, or no reading on `pre` (no witness, no command, no report, the
+  case not listed) leaves the location's `fail`. Both runs' timeout is
+  what is left of the budget the `pre` runner's last call was given
+  (`min(left, worker_timeout_sec)` from its start: the first reading's
+  timeout, or B\*'s confirm budget on its base reruns), #1500) — and
   only `post: fail, pre: pass` goes to `_confirm_new_failures([case_id],
   <pre runner>, <post runner>, caps, observed="pair",
   absent_on_base="fail")` (the pre runner returns a `_SideResult`); `flip`
@@ -20344,17 +20361,21 @@ and saved as it finishes:
   budget_sec?}`, `reason` one of `worktree_failed` (no checkout),
   `deps_failed` (`_ensure_worktree_deps` False), `no_browser_suite`,
   `placement_failed` (the saved probe unreadable), `timed_out` (with the
-  `worker_timeout_sec` budget its run spent), `forbidden_by_task` (the
+  `worker_timeout_sec` budget its run spent; on `pre` also a callee witness
+  run that timed out or had no budget left, with that run's budget), `forbidden_by_task` (the
   task forbids the run, with `forbidden`), `no_runner_verdict` (no
   command, no report or a spawn failure), `outside_assertion`
   (`post` failed only outside the quoted assertion, `_rerun_probe_verdict`;
   `pre` failed outside its assertion's own statement, `start=True`; or every
   B\* base rerun that failed the case `pre_existing` did so there, `pre`
-  then staying `pass`), `assertion_call_failed` (`pre`, the first reading or
-  B\*'s base reruns: the start failed the case at the assertion's own
-  statement, or at no line, and the judgment-free witness failed there too —
-  a call the assertion judges did not run to a value, #1500; on B\* `pre`
-  then staying `pass`), `facts_failed` (`pre`: the start gate could not read
+  then staying `pass`), `assertion_callee_unresolved` (`pre`, the first
+  reading or B\*'s base reruns: the start failed the case at the
+  assertion's own statement, or at no line, and the callee witness failed
+  there and passed on `post` — a callee the assertion calls does not
+  resolve on the start, #1500; on B\* `pre` then staying `pass`),
+  `assertion_callee_unmeasured` (`pre`, the same readings: the callee
+  witness failed on the start and `post`'s tree, prepared for it, could not
+  be made, #1500), `facts_failed` (`pre`: the start gate could not read
   the probe's facts), `case_not_run` (the side's report lists the case
   neither failing nor `passed`; on `pre` also a B\* `pre_existing` with no
   base rerun failing the case by name) or `b_star_unsettled` (with `confirm_budget_sec`). DESIGN §9 *A timeout is
