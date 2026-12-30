@@ -31656,39 +31656,68 @@ spec asks for stays its own, an existing test the change broke is still
 updated, and a test an orchestrator coverage note asks for is still
 written: a measured gap is not deferred to a promise.
 
-Code removes a duplicate only where the owner's own tests replace it, and
-only when they do. Nothing the change's conformer commits is rolled back:
-its repair of an existing test — a fixture, a helper, a renamed file — and
-its other fixes stay. What leerie records, when the conformer's commits
-end, is each file they *added* (a rename is no addition) that is a test
-case file proper — its own name is test-shaped, or it matches the
-repository's test file globs; a support file beside the tests is not one —
-and that the plan places with an owner: a path the owner's files to touch
-name, or one in the directory of a test case file they name. When that
-owner settles complete — every gate on its claim passed, after its own
-conformance — each such file still exactly as the conformer left it is
-removed from the owner's tree in a commit of leerie's, so the owner's
-branch carries its tests and not the duplicate. A file the owner changed
-is the owner's now and stays. An owner that does not deliver — failed,
-blocked, unconverged, accepted blocked or external, or settled with nothing
-of its own committed — is never merged, so the conformer's test stays on
-the run branch: the change never ships with neither test. The removal comes
-after the owner's measurements, which measure a tree that still holds the
-file; what ships is measured where every subtask's change is seen together
-— the final whole-tree pass and delivery detection. A behaviour of the
-change that no owner's test covers is seen there too, since that pass runs
-after every owner has settled and so is handed none. *Measured (#1482):* on
-a run whose plan gave two fixes' tests to a third subtask depending on
-both, one fix's conformer — told nothing of it, under an unconditional "add
-one" — committed a test checking only that a selector string held a token;
-the test subtask then wrote the behavioural test, and both shipped. Across
-21 saved runs, 53 subtasks had a planned test owner, and their conformers
+Code removes a duplicate only by what it is, only where the owner says its
+own tests replace it, and only on a tree that is measured afterwards.
+Nothing a worker commits in the change's tree is rolled back: a repair of an
+existing test — a fixture, a helper, a renamed file — and every other fix
+stay. When a subtask with a planned test owner settles complete, leerie
+records each file its own commits *added* (from where its branch forked to
+its head, so every implementer pass and every conformer round alike; a
+rename is no addition) that is a test case file proper — its own name is
+test-shaped, or it matches the repository's test file globs; a support file
+beside the tests is not one — with its content and its owners. Such a file
+may leave an owner's tree only when all three hold:
+
+- **Every case in it is new to the run.** No line of it — a line read as
+  text, with a letter or digit in it — is a line the run's tree, against the
+  run's base, removed from any test-shaped file the base holds. A case moved
+  from another file, by an addition and an edit rather than a rename, keeps
+  its lines, so a file that holds one is never a duplicate, wherever it sits
+  and whatever it is named. Where the file sits is never evidence: two files
+  in one directory can test different things, and a file of moved cases is
+  the only copy of existing coverage. The comparison is of text alone, so it
+  holds for every language.
+- **The owner says its tests cover it.** Its implementer is handed the
+  candidates as data — each path and the subtask that added it — and names,
+  in a structured field of its result, the ones its own tests replace. Only
+  it can say what its tests cover; leerie reads no file's meaning. A file it
+  does not name stays, and so does one it changed or removed (its content is
+  no longer what was recorded).
+- **The tree without it is measured.** The removal is a commit of leerie's
+  made once the owner's implementer result has passed the gates on its
+  commits and before the owner's conformance, so the owner's own
+  measurements and its conformer run on the tree without the file: an owner
+  test that read the removed file goes red there, where its conformer
+  repairs it, and never after the last measurement. An owner whose own tests
+  did not run is blocked; an owner that does not deliver — failed, blocked,
+  unconverged, accepted blocked or external, or settled with nothing of its
+  own committed — is never merged, so the file stays on the run branch and
+  the change never ships with neither test.
+
+The delivery re-drive and the final conformer run in the integrated tree
+after every subtask has settled, so no planned owner is left to replace
+their tests; a behaviour no owner's test covers is seen there, since that
+pass is handed no owner. *Measured (#1482):* on a run whose plan gave two
+fixes' tests to a third subtask depending on both, one fix's conformer —
+told nothing of it, under an unconditional "add one" — committed a test
+checking only that a selector string held a token; the test subtask then
+wrote the behavioural test, and both shipped. On a later run a fix's
+implementer committed a new test file and its test owner, planned through a
+`requires` tag alone, added the same case to an existing file. Across 21
+saved runs, 53 subtasks had a planned test owner, and their conformers
 reported a tests update on 18. A first form of this rule rolled back any
-conformer round that added a file under a test directory while an owner
-was pending: it threw away the fixture an existing test's repair needed
-(every round, so the subtask ended red), took renames for additions, lost
-the round's other fixes, and, when the owner then failed, shipped neither
-test.
+conformer round that added a file under a test directory while an owner was
+pending: it threw away the fixture an existing test's repair needed (every
+round, so the subtask ended red), took renames for additions, lost the
+round's other fixes, and, when the owner then failed, shipped neither test.
+A second form removed, when the owner delivered, any conformer-added test
+file in the directory of a file the owner planned: a conformer that moved a
+module's existing cases into a new file beside the owner's lost them on the
+owner's delivery, after the owner's last measurement, so nothing measured
+the tree without them; it also missed every file an implementer added. On
+the saved runs the line rule keeps both measured duplicates removable (no
+line of either is one the run removed from a base test file), and a file
+added beside an edit of an existing test's import line too.
 
 Two further disciplines sit at the §12 axis:
 
@@ -32527,7 +32556,10 @@ Two further disciplines sit at the §12 axis:
   file, whether the conformer reverted it to the base version or deleted it
   — a three-way blob comparison of base / implementer / post-conformer
   content, since a *legitimate* conformer edit leaves a distinct third state
-  and must not be flagged. A detected clobber is surfaced as a loud advisory
+  and must not be flagged. A deletion is the conformer's only when the
+  implementer's head still holds the file: one already gone there — removed
+  on the implementer's side, or by leerie before the conformer ran (*A
+  change's new tests have one planned owner*) — is no clobber. A detected clobber is surfaced as a loud advisory
   warning always; under `--strict-conformer` the conformer's commits are
   rolled back to the implementer HEAD **and the subtask is blocked**. It is
   *not* silently auto-rolled-back in advisory mode, since a legitimate

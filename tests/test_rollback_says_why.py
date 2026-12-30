@@ -220,6 +220,9 @@ NOT_A_ROUND = {
     "_comment_only_restore": "moves staging forward to the round's own "
                              "commit with its tests' comments put back; "
                              "the round's work is kept",
+    "_remove_superseded_tests": "leerie's own removal, failed: the tree "
+                                "back to its HEAD, every worker's commit "
+                                "kept",
 }
 
 

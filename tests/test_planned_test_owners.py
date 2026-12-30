@@ -2,10 +2,9 @@
 
 When the plan gives a change's tests to a later `change_kind: "test"`
 subtask, every worker that may add tests in the change's own tree is told
-that owner as data. Nothing the change's conformer commits is rolled back:
-the test files it adds that the plan places with an owner are recorded
-(`owned_tests`) and removed from the OWNER's tree only when the owner settles
-complete, so an owner that does not deliver leaves the test on the run branch.
+that owner as data. Nothing the change's conformer commits is rolled back;
+which added test files an owner's own tests replace is the owner's to say
+(`tests/test_superseded_tests_removed.py`).
 
 The producer-side tests drive the real `_run_conformance_phase` over a real
 git worktree (the `env` fixture of `test_run_conformance_phase`), with only
@@ -184,7 +183,7 @@ def test_a_fixture_an_existing_tests_repair_needs_is_kept(env):
     """The review's mode-2 reproduction: the implementer broke
     tests/test_existing.py and the repair needs a new fixture. With a planned
     owner the fixture is kept and the phase ends in one round, as it does
-    with none. Before the fix every round was rolled back (`owned_tests`)."""
+    with none. Before the fix every round was rolled back."""
     wt = env["worktree"]
     _commit_files(wt, {"tests/test_existing.py": "def test_e():\n    pass\n"},
                   "implementer: break the existing test")
@@ -206,7 +205,6 @@ def test_a_fixture_an_existing_tests_repair_needs_is_kept(env):
         == '{"rows": [1]}\n'
     assert {"tests/conftest.py", "tests/__init__.py",
             "tests/fixtures/data.json"} <= set(_tree_files(wt))
-    assert "owned_tests" not in res
     assert not res.get("conformer_repair_rolled_back")
     assert not env["st"].data.get("round_rollbacks")
     assert not [w for w in warnings if "planned test owner" in w]
@@ -230,34 +228,7 @@ def test_a_renamed_existing_test_is_no_added_test(env):
         env, [_tests_result("tests/test_renamed.py")], {0: _rename})
     assert state["i"] == 1
     assert (wt / "tests" / "test_renamed.py").read_text() == body
-    assert "owned_tests" not in res
     assert not env["st"].data.get("round_rollbacks")
-
-
-def test_the_duplicate_and_the_rounds_other_fixes_stay_and_it_is_recorded(
-        env):
-    """The #1482 shape: the conformer adds its own test beside the test file
-    the owner plans, in a round that also fixes a doc. Nothing is rolled
-    back; the test is recorded for the owner with its blob."""
-    wt = env["worktree"]
-    _write_plan(env["run_dir"], {"t1": _FIX, "t2": _OWNER})
-
-    def _doc_and_test(tree: Path) -> None:
-        _add_doc(tree)
-        _add_test(tree)
-
-    res, warnings, state = _conform(env, [_tests_result()],
-                                    {0: _doc_and_test})
-    assert state["i"] == 1
-    assert (wt / "README.md").read_text() == "# repo\n\nf() returns None.\n"
-    assert "test_src_extra.py" in _tree_files(wt)
-    assert res["owned_tests"] == {"test_src_extra.py": {
-        "blob": _blob(wt, "test_src_extra.py"), "owners": ["t2"]}}
-    assert not env["st"].data.get("round_rollbacks")
-    assert [w for w in warnings if "planned test owner" in w] == [
-        "conformer added test file(s) ['test_src_extra.py'] that the plan "
-        "gives planned test owner(s) ['t2'] — kept here, removed from the "
-        "owner's tree when it delivers its own"]
 
 
 def test_on_the_last_round_too_the_rounds_fixes_are_kept(env):
@@ -275,7 +246,8 @@ def test_on_the_last_round_too_the_rounds_fixes_are_kept(env):
         caps={**env["caps"], "conformance_rounds": 1})
     assert state["i"] == 1
     assert (wt / "README.md").read_text() == "# repo\n\nf() returns None.\n"
-    assert sorted(res["owned_tests"]) == ["test_src_extra.py"]
+    assert "test_src_extra.py" in _tree_files(wt)
+    assert not env["st"].data.get("round_rollbacks")
 
 
 def test_with_no_planned_owner_nothing_is_recorded(env):
@@ -289,7 +261,6 @@ def test_with_no_planned_owner_nothing_is_recorded(env):
     res, warnings, state = _conform(env, [_tests_result()], {0: _add_test})
     assert (wt / "test_src_extra.py").read_text().endswith(
         "assert f() is None\n")
-    assert "owned_tests" not in res
     assert not [w for w in warnings if "planned test owner" in w]
     assert state["i"] == 1
 
@@ -300,7 +271,6 @@ def test_an_owner_that_failed_is_no_owner(env):
     res, _warnings, _state = _conform(env, [_tests_result()],
                                       {0: _add_test})
     assert "test_src_extra.py" in _tree_files(env["worktree"])
-    assert "owned_tests" not in res
 
 
 def test_an_existing_test_updated_is_not_an_added_test(env):
@@ -319,33 +289,7 @@ def test_an_existing_test_updated_is_not_an_added_test(env):
     res, _warnings, _state = _conform(
         env, [_tests_result("test_src.py")], {0: _tighten})
     assert "assert f() is None" in (wt / "test_src.py").read_text()
-    assert "owned_tests" not in res
 
-
-def test_only_a_test_case_file_the_plan_places_with_an_owner_counts(env):
-    """`_conformer_owned_tests` over one commit adding every shape: a test
-    case file the owner names, one beside it, one where the owner names
-    nothing, a snapshot, and support files."""
-    c, wt = env["leerie"], env["worktree"]
-    start = _head(wt)
-    _commit_files(wt, {
-        "tests/test_new.py": "def test_n():\n    pass\n",
-        "tests/test_beside.py": "def test_b():\n    pass\n",
-        "other/test_elsewhere.py": "def test_o():\n    pass\n",
-        "tests/__snapshots__/view.test.ts.snap": "exports[1] = 1;\n",
-        "tests/helpers.py": "H = 1\n",
-        "tests/fixtures/rows.json": "[]\n"}, "conformer: many")
-    owners = [{"id": "t2", "files_likely_touched": ["tests/test_new.py"]},
-              {"id": "t3", "files_likely_touched": ["tests/test_new.py",
-                                                    "docs/x.md"]}]
-    got = asyncio.run(c._conformer_owned_tests(str(wt), start, owners, None))
-    assert got == {
-        "tests/test_beside.py": {"blob": _blob(wt, "tests/test_beside.py"),
-                                 "owners": ["t2", "t3"]},
-        "tests/test_new.py": {"blob": _blob(wt, "tests/test_new.py"),
-                              "owners": ["t2", "t3"]}}
-    assert asyncio.run(c._conformer_owned_tests(str(wt), start, [], None)) \
-        == {}
 
 def test_the_block_is_data_and_names_no_exception(env):
     """The block carries the owners only: what a worker may still add is
@@ -385,28 +329,23 @@ def test_the_changes_test_survives_an_owner_that_then_does_not_deliver(env):
     assert shipped.stdout.endswith("assert f() is None\n")
 
 
-def test_a_redriven_pass_keeps_the_earlier_passes_record(env):
-    """A re-driven pass of the change (a completeness re-drive, a wave-end
-    round) starts from a head that already holds the first pass's duplicate,
-    so its own diff cannot see it: the earlier record stands while the file
-    is as that conformer left it, and goes once it is not."""
-    c, wt, st = env["leerie"], env["worktree"], env["st"]
-    _write_plan(env["run_dir"], {"t1": _FIX, "t2": _OWNER})
-    first, _w, _s = _conform(env, [_tests_result()], {0: _add_test})
-    blob = _blob(wt, "test_src_extra.py")
-    assert first["owned_tests"] == {"test_src_extra.py": {
-        "blob": blob, "owners": ["t2"]}}
-    # What `_settle_subtask` writes after the phase.
-    c._sid_record(st, "t1").setdefault("conformance", {})["t1"] = {
-        "result": first}
-    _commit_files(wt, {"src.py": "def f():\n    return None\n"},
-                  "implementer: re-driven pass")
-    second, _w, _s = _conform(env, [_clean_result()], {})
-    assert second["owned_tests"] == {"test_src_extra.py": {
-        "blob": blob, "owners": ["t2"]}}
-    # Changed since: no longer the conformer's duplicate.
-    c._sid_record(st, "t1")["conformance"]["t1"] = {"result": second}
-    _commit_files(wt, {"test_src_extra.py": "def test_g():\n    pass\n"},
-                  "implementer: rewrite it")
-    third, _w, _s = _conform(env, [_clean_result()], {})
-    assert "owned_tests" not in third
+def test_every_added_test_case_file_counts_wherever_it_sits(env):
+    """`_subtask_added_tests` over one commit adding every shape: each test
+    case file proper counts, wherever it sits and whatever the plan names;
+    a helper and a fixture do not, nor does a rename."""
+    c, wt = env["leerie"], env["worktree"]
+    _commit_files(wt, {"tests/test_old.py": "def test_o():\n    pass\n" * 4},
+                  "implementer: old")
+    start = _head(wt)
+    _commit_files(wt, {
+        "tests/test_new.py": "def test_n():\n    pass\n",
+        "other/test_elsewhere.py": "def test_e():\n    pass\n",
+        "tests/helpers.py": "H = 1\n",
+        "tests/fixtures/rows.json": "[]\n"}, "worker: many")
+    _run(["git", "mv", "tests/test_old.py", "tests/test_moved.py"], cwd=wt)
+    _run(["git", "commit", "-q", "-m", "worker: rename"], cwd=wt)
+    got = asyncio.run(c._subtask_added_tests(str(wt), start, None))
+    assert got == {"other/test_elsewhere.py":
+                       _blob(wt, "other/test_elsewhere.py"),
+                   "tests/test_new.py": _blob(wt, "tests/test_new.py")}
+    assert asyncio.run(c._subtask_added_tests(str(wt), "", None)) == {}

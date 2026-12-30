@@ -1,30 +1,41 @@
-"""The owner's side of *A change's new tests have one planned owner*
-(DESIGN §9, #1482): a test file a predecessor's conformer added for a planned
-test owner leaves with the owner's branch only when the owner settles
-complete. An owner that fails or is blocked is never merged, so the change
-keeps that test: it never ships with neither.
+"""*A change's new tests have one planned owner* (DESIGN §9, #1482), on the
+real `_settle_subtask`: a test file a subtask's commits added is recorded
+for its planned test owners whichever worker wrote it, and leaves an owner's
+tree only when every case in it is new to the run, the owner's implementer
+names it as replaced by its own tests, and the owner's conformance then
+measures the tree without it. Where the file sits decides nothing.
 
 Every case runs the real `_settle_subtask` over a tree the real
 `scripts/new-worktree.sh` made (the `env` fixture of `test_coverage_redrive`),
-with only the implementer and the conformance phase stubbed.
+with only the implementer and the conformance phase stubbed. The stubbed
+conformance phase records the tree it was handed: the owner's measurements
+run there.
 """
 from __future__ import annotations
 
 import json
 
-from tests.conftest import _run, run_git_out
+from tests.conftest import _run, per_repo, run_git_out
 from tests.test_coverage_redrive import _commit, env  # noqa: F401  (fixture)
 
 OWNER = "feat-001"
 DUP = "src/a.onclick.test.ts"
-DUP_TEXT = 'import { f } from "./a";\n// checks a selector token\n'
+DUP_TEXT = ('import { f } from "./a";\n'
+            'test("selector holds onclick", () => {\n'
+            '  expect(f()).toContain("[onclick]");\n'
+            "});\n")
+OWN = "src/a.test.ts"
+OWN_TEXT = ('import { g } from "./a";\n'
+            'test("an onclick div is a candidate", () => {\n'
+            "  expect(g(div)).toBe(true);\n"
+            "});\n")
+CORE = "src/core.test.ts"
+PARSE_CASE = ('test("parse splits a header", () => {\n'
+              '  expect(parse("a: b")).toEqual(["a", "b"]);\n'
+              "});\n")
 
 
-def _setup(env, *, owner_files=("src/a.test.ts",)) -> str:
-    """plan: `fix-001` (a fix), `feat-001` (its test subtask). The run's
-    tree already holds the duplicate fix-001's conformer added, recorded on
-    fix-001's conformance result as the real phase records it. Returns the
-    duplicate's blob."""
+def _plan(env, owner_files=(OWN,)) -> None:
     (env["run_dir"] / "plan.json").write_text(json.dumps({
         "task": "x", "waves": [], "subtasks": {
             "fix-001": {"change_kind": "fix", "title": "Fix f",
@@ -34,17 +45,31 @@ def _setup(env, *, owner_files=("src/a.test.ts",)) -> str:
                     "files_likely_touched": list(owner_files),
                     "depends_on": ["fix-001"], "requires": [],
                     "provides": []}}}))
-    _commit(env["tree"], {DUP: DUP_TEXT}, msg="integrate fix-001")
-    blob = run_git_out(env["tree"], "rev-parse", f"HEAD:{DUP}")
-    env["st"].data["conformance"] = {"fix-001": {"result": {
-        "owned_tests": {DUP: {"blob": blob, "owners": [OWNER]}}}}}
+
+
+def _base(env, files: dict[str, str] | None = None) -> str:
+    """The run's base: the tree's head, after `files` are committed there."""
+    if files:
+        _commit(env["tree"], files, msg="base")
+    base = run_git_out(env["tree"], "rev-parse", "HEAD")
+    env["st"].data.update(per_repo(base_sha=base, working_branch="main"))
+    return base
+
+
+def _integrate(env, files: dict[str, str], *, recorded: list[str],
+               owners=(OWNER,)) -> None:
+    """fix-001's work reaches the owner's tree; `recorded` are the files its
+    settle recorded (`_record_added_tests`'s shape)."""
+    _commit(env["tree"], files, msg="leerie: integrate fix-001")
+    env["st"].data["added_tests"] = {"fix-001": {
+        p: {"blob": run_git_out(env["tree"], "rev-parse", f"HEAD:{p}"),
+            "owners": list(owners)} for p in recorded}}
     env["st"].data["subtask_status"] = {"fix-001": "complete"}
     env["st"].save()
-    return blob
 
 
-def _settle(env, monkeypatch, *, commit: dict[str, str] | None,
-            blocked: str | None = None, fail: bool = False) -> dict:
+def _settle(env, monkeypatch, sid=OWNER, *, commit=None, declared=None,
+            blocked=None, fail=False, seen=None) -> dict:
     lr = env["leerie"]
 
     async def _impl(sid, leerie_dir, caps, st, models, efforts,
@@ -53,15 +78,20 @@ def _settle(env, monkeypatch, *, commit: dict[str, str] | None,
             raise lr.WorkerError("the implementer crashed")
         if commit:
             _commit(env["tree"], commit)
-        return {"subtask_id": sid, "status": "complete", "summary": "tests",
-                "confidence": {"root_cause": 9.5, "solution": 9.5,
-                               "basis": "ran it", "falsifiers_tested": ["x"],
-                               "contradictions_reconciled": []},
-                "production_evidence": {"exercised": True, "how": "ran it",
-                                        "observed": "ok"}}
+        out = {"subtask_id": sid, "status": "complete", "summary": "tests",
+               "confidence": {"root_cause": 9.5, "solution": 9.5,
+                              "basis": "ran it", "falsifiers_tested": ["x"],
+                              "contradictions_reconciled": []},
+               "production_evidence": {"exercised": True, "how": "ran it",
+                                       "observed": "ok"}}
+        if declared is not None:
+            out["superseded_tests"] = declared
+        return out
 
     async def _conf(sid, leerie_dir, worktree, subtask, caps, st, models,
                     efforts, impl_res=None):
+        if seen is not None:
+            seen.append(run_git_out(worktree, "ls-files").split())
         return ({"subtask_id": sid, "solution_defects": [],
                  "file_updates": []}, [], blocked)
     monkeypatch.setattr(lr, "_run_implementer", _impl)
@@ -70,8 +100,8 @@ def _settle(env, monkeypatch, *, commit: dict[str, str] | None,
     models = {w: "sonnet" for w in lr.WORKER_TYPES}
 
     async def go():
-        with lr._bound_subtask(env["run_dir"], OWNER):
-            return await lr._settle_subtask(OWNER, env["run_dir"], caps,
+        with lr._bound_subtask(env["run_dir"], sid):
+            return await lr._settle_subtask(sid, env["run_dir"], caps,
                                             env["st"], models, {})
     return _run(go())
 
@@ -84,68 +114,224 @@ def _subjects(env) -> list[str]:
     return run_git_out(env["tree"], "log", "--format=%s").splitlines()
 
 
-_OWN_TEST = {"src/a.test.ts": 'import { g } from "./a";\n// behaviour\n'}
+def _leerie_commits(env) -> list[str]:
+    return [s for s in _subjects(env) if s.startswith("leerie: ")
+            and "integrate" not in s]
 
 
-def test_an_owner_that_delivers_removes_the_duplicate(env, monkeypatch):
-    _setup(env)
-    res = _settle(env, monkeypatch, commit=_OWN_TEST)
+# --- the #1482 duplicate: still removed, and measured without it -----------
+
+def test_a_declared_duplicate_of_new_cases_leaves_before_the_owner_is_measured(
+        env, monkeypatch):
+    """#1482's shape: fix-001 added a test of the token, the owner wrote the
+    behavioural test and names the duplicate. It leaves in one commit of
+    leerie's, BEFORE the owner's conformance, which measures the tree
+    without it."""
+    _plan(env)
+    _base(env)
+    _integrate(env, {DUP: DUP_TEXT}, recorded=[DUP])
+    seen: list[list[str]] = []
+    res = _settle(env, monkeypatch, commit={OWN: OWN_TEXT}, declared=[DUP],
+                  seen=seen)
     assert res["status"] == "complete", res
-    assert DUP not in _files(env)
-    assert "src/a.test.ts" in _files(env)
-    assert _subjects(env)[0] == (
-        "leerie: feat-001 owns these tests; remove the duplicate(s) "
-        "fix-001's conformer added")
+    assert DUP not in _files(env) and OWN in _files(env)
+    assert len(seen) == 1 and DUP not in seen[0] and OWN in seen[0]
+    assert _leerie_commits(env) == [
+        "leerie: feat-001's tests replace these; remove the test file(s) "
+        "fix-001 added"]
     assert run_git_out(env["tree"], "log", "-1", "--format=%an") == "leerie"
     assert run_git_out(env["tree"], "status", "--porcelain") == ""
-    assert res["conformance_warnings"][-1:] == [
-        f"removed ['{DUP}']: test file(s) a predecessor's conformer added "
-        "that this planned test owner's own tests replace"]
+    assert res["conformance_warnings"][0] == (
+        f"removed ['{DUP}']: test file(s) a plan predecessor added that this "
+        "planned test owner's own tests replace, every case in them new to "
+        "the run")
 
 
-def test_an_owner_that_is_blocked_keeps_the_conformers_test(env, monkeypatch):
-    """Blocked (and so accepted-blocked, which merges nothing either): the
-    owner's branch is never integrated, and the change keeps its test.
-    Before the fix the producer's round had already thrown it away."""
-    _setup(env)
-    res = _settle(env, monkeypatch, commit=_OWN_TEST,
-                  blocked="strict-conformer: tests red")
-    assert res["status"] == "blocked", res
+def test_an_owner_test_reading_the_removed_file_is_measured_without_it(
+        env, monkeypatch):
+    """The owner's test imports from the duplicate it names. The removal is
+    before the owner's conformance, so the tree its measurements run on —
+    the one that ships — is the one without the file, and its red is seen
+    there. Before the fix the removal came after the last measurement, and
+    the measured tree still held the file."""
+    _plan(env)
+    _base(env)
+    _integrate(env, {DUP: DUP_TEXT}, recorded=[DUP])
+    seen: list[list[str]] = []
+    reads = {OWN: 'import { helper } from "./a.onclick.test";\n' + OWN_TEXT}
+    _settle(env, monkeypatch, commit=reads, declared=[DUP], seen=seen)
+    assert seen == [_files(env)]
+    assert DUP not in seen[0]
+
+
+# --- moved existing cases: never removed -------------------------------------
+
+def test_existing_cases_moved_into_a_new_file_are_never_removed(
+        env, monkeypatch):
+    """Review 2's reproduction: the base's core test holds the parse cases;
+    fix-001 moves them (an addition and an edit, no rename) into a new file
+    beside the owner's planned one, editing the import. Even named by the
+    owner, the file holds cases that existed in the base, so it stays.
+    Before the fix it was removed, and existing coverage of parse was gone."""
+    _plan(env, owner_files=("src/new.test.ts",))
+    _base(env, {CORE: 'import { parse } from "./core";\n' + PARSE_CASE
+                + 'test("core runs", () => {});\n'})
+    moved = "src/parser.test.ts"
+    _integrate(env, {CORE: 'import { run } from "./core";\n'
+                           'test("core runs", () => {});\n',
+                     moved: 'import { parse } from "./parser";\n'
+                            + PARSE_CASE}, recorded=[moved])
+    # What the directory form recorded for the same commit (its conformer
+    # result's `owned_tests`, the file beside the owner's planned one): that
+    # form removed it on the owner's delivery. Nothing reads it now.
+    env["st"].data["conformance"] = {"fix-001": {"result": {"owned_tests": {
+        moved: env["st"].data["added_tests"]["fix-001"][moved]}}}}
+    env["st"].save()
+    res = _settle(env, monkeypatch,
+                  commit={"src/new.test.ts": OWN_TEXT}, declared=[moved])
+    assert res["status"] == "complete", res
+    assert (env["tree"] / moved).read_text().endswith(PARSE_CASE)
+    assert not _leerie_commits(env)
+    assert res["conformance_warnings"][0] == (
+        f"kept ['{moved}']: named in superseded_tests but no test file a plan "
+        "predecessor added for this owner, unchanged and with every case new "
+        "to the run")
+
+
+def test_a_whole_existing_file_moved_is_never_new(env, monkeypatch):
+    """A rename git does not see (the file moved and edited past its
+    similarity): every line it keeps was removed from the base's file."""
+    _plan(env)
+    _base(env, {CORE: 'import { parse } from "./core";\n' + PARSE_CASE})
+    run_git_out(env["tree"], "rm", "-q", CORE)
+    moved = "src/headers.test.ts"
+    _integrate(env, {moved: 'import { parse } from "./headers";\n'
+                            '// moved\n' + PARSE_CASE}, recorded=[moved])
+    res = _settle(env, monkeypatch, commit={OWN: OWN_TEXT}, declared=[moved])
+    assert moved in _files(env)
+    assert res["status"] == "complete", res
+
+
+# --- the owner decides, not the directory -----------------------------------
+
+def test_a_duplicate_the_owner_does_not_name_stays(env, monkeypatch):
+    """Beside the owner's planned file, new cases, but not named: kept.
+    Before the fix its directory alone removed it."""
+    _plan(env)
+    _base(env)
+    _integrate(env, {DUP: DUP_TEXT}, recorded=[DUP])
+    res = _settle(env, monkeypatch, commit={OWN: OWN_TEXT})
+    assert res["status"] == "complete", res
     assert (env["tree"] / DUP).read_text() == DUP_TEXT
-    assert not [s for s in _subjects(env) if s.startswith("leerie: ")]
+    assert not _leerie_commits(env)
 
 
-def test_an_owner_that_fails_keeps_the_conformers_test(env, monkeypatch):
-    _setup(env)
-    res = _settle(env, monkeypatch, commit=None, fail=True)
+def test_a_named_file_anywhere_is_removed_when_its_cases_are_new(
+        env, monkeypatch):
+    """The implementer variant's shape: the owner added its case to an
+    existing file elsewhere and names the earlier subtask's new file, in
+    another directory from anything it planned."""
+    _plan(env, owner_files=("other/spec.test.ts",))
+    _base(env)
+    elsewhere = "src/scripts/header-echo.test.ts"
+    _integrate(env, {elsewhere: DUP_TEXT}, recorded=[elsewhere])
+    res = _settle(env, monkeypatch, commit={
+        "src/old.test.ts": 'import { f } from "./a";\n' + OWN_TEXT},
+        declared=[elsewhere])
+    assert res["status"] == "complete", res
+    assert elsewhere not in _files(env)
+
+
+def test_a_file_the_owner_changed_is_the_owners(env, monkeypatch):
+    _plan(env)
+    _base(env)
+    _integrate(env, {DUP: DUP_TEXT}, recorded=[DUP])
+    res = _settle(env, monkeypatch, commit={DUP: DUP_TEXT + "// more\n"},
+                  declared=[DUP])
+    assert res["status"] == "complete", res
+    assert (env["tree"] / DUP).read_text().endswith("// more\n")
+    assert not _leerie_commits(env)
+
+
+def test_a_file_recorded_for_another_owner_is_not_this_owners(
+        env, monkeypatch):
+    _plan(env)
+    _base(env)
+    _integrate(env, {DUP: DUP_TEXT}, recorded=[DUP], owners=("feat-002",))
+    _settle(env, monkeypatch, commit={OWN: OWN_TEXT}, declared=[DUP])
+    assert DUP in _files(env)
+
+
+def test_an_owner_that_fails_keeps_the_predecessors_test(env, monkeypatch):
+    _plan(env)
+    _base(env)
+    _integrate(env, {DUP: DUP_TEXT}, recorded=[DUP])
+    res = _settle(env, monkeypatch, fail=True)
     assert res["status"] == "failed", res
     assert (env["tree"] / DUP).read_text() == DUP_TEXT
 
 
-def test_a_file_the_owner_changed_is_the_owners(env, monkeypatch):
-    _setup(env)
-    res = _settle(env, monkeypatch,
-                  commit={DUP: DUP_TEXT + "// and the behaviour\n"})
-    assert res["status"] == "complete", res
-    assert (env["tree"] / DUP).read_text().endswith("// and the behaviour\n")
-    assert not [s for s in _subjects(env) if s.startswith("leerie: ")]
-
-
-def test_a_duplicate_for_another_owner_is_not_this_owners(env, monkeypatch):
-    _setup(env)
-    env["st"].data["conformance"]["fix-001"]["result"]["owned_tests"][DUP][
-        "owners"] = ["feat-002"]
-    res = _settle(env, monkeypatch, commit=_OWN_TEST)
-    assert res["status"] == "complete", res
-    assert DUP in _files(env)
+def test_a_blocked_owner_does_not_settle_complete(env, monkeypatch):
+    """Blocked after its measurement (strict conformer): it does not settle
+    complete, and only a complete subtask is integrated, so its tree — the
+    removal with it — never reaches the run branch, which keeps fix-001's
+    test."""
+    _plan(env)
+    _base(env)
+    _integrate(env, {DUP: DUP_TEXT}, recorded=[DUP])
+    res = _settle(env, monkeypatch, commit={OWN: OWN_TEXT}, declared=[DUP],
+                  blocked="strict-conformer: tests red")
+    assert res["status"] == "blocked", res
+    assert env["st"].data["subtask_status"][OWNER] != "complete"
 
 
 def test_removal_happens_only_once(env, monkeypatch):
-    """A second settle of the same owner (a resume, a re-drive) finds the
-    file gone and commits nothing more."""
-    _setup(env)
-    _settle(env, monkeypatch, commit=_OWN_TEST)
+    _plan(env)
+    _base(env)
+    _integrate(env, {DUP: DUP_TEXT}, recorded=[DUP])
+    _settle(env, monkeypatch, commit={OWN: OWN_TEXT}, declared=[DUP])
     lr = env["leerie"]
     assert _run(lr._remove_superseded_tests(
-        OWNER, env["run_dir"], str(env["tree"]), env["st"])) == []
-    assert sum(s.startswith("leerie: ") for s in _subjects(env)) == 1
+        OWNER, env["run_dir"], str(env["tree"]), env["st"], [DUP])) \
+        == ([], [DUP])
+    assert len(_leerie_commits(env)) == 1
+
+
+# --- the change's side: every worker's added test is recorded ----------------
+
+def test_a_test_file_the_implementer_added_is_recorded_for_the_owner(
+        env, monkeypatch):
+    """The implementer variant (#1482's comment): the change's IMPLEMENTER
+    commits a new test file and no conformer adds anything. Settling
+    complete records it for the planned owner, with its blob, so the owner
+    can name it. Before the fix only conformer rounds were recorded."""
+    (env["run_dir"] / "plan.json").write_text(json.dumps({
+        "task": "x", "waves": [], "subtasks": {
+            OWNER: {"change_kind": "fix", "title": "Fix f",
+                    "depends_on": [], "requires": [],
+                    "provides": ["f-fixed"]},
+            "test-001": {"change_kind": "test", "title": "Test f",
+                         "depends_on": [], "provides": [],
+                         "requires": [{"tag": "f-fixed",
+                                       "extent": "in_plan"}]}}}))
+    _base(env)
+    res = _settle(env, monkeypatch, commit={
+        "src/a.ts": "export const f = () => 1;\n",
+        "src/a.echo.test.ts": DUP_TEXT,
+        "src/fixtures/rows.json": "[]\n"})
+    assert res["status"] == "complete", res
+    assert env["st"].data["added_tests"] == {OWNER: {"src/a.echo.test.ts": {
+        "blob": run_git_out(env["tree"], "rev-parse",
+                            "HEAD:src/a.echo.test.ts"),
+        "owners": ["test-001"]}}}
+
+
+def test_with_no_planned_owner_nothing_is_recorded(env, monkeypatch):
+    _plan(env)
+    _base(env)
+    (env["run_dir"] / "plan.json").write_text(json.dumps({
+        "task": "x", "waves": [], "subtasks": {
+            OWNER: {"change_kind": "fix", "title": "Fix f", "depends_on": [],
+                    "requires": [], "provides": []}}}))
+    _settle(env, monkeypatch, commit={"src/a.echo.test.ts": DUP_TEXT})
+    assert not env["st"].data.get("added_tests")

@@ -82,9 +82,8 @@ The orchestrator gives you, in your prompt:
   is present, the change's new tests are theirs: **write no test of the
   change's new behaviour**. You still update an existing test the change
   broke or left underspecified, and add what that repair needs (a fixture,
-  a helper). A test file you add where an owner plans its tests is removed
-  from the owner's branch when the owner delivers its own. When the block
-  is absent, no other subtask is planned to test this change.
+  a helper). Moving existing cases is a repair, not a new test. When the
+  block is absent, no other subtask is planned to test this change.
 - Possibly a `BASELINE:` block recording the build/lint/test health of
   the **base tree** (before any subtask's change), measured by the
   orchestrator directly. This is authoritative — treat it as ground
