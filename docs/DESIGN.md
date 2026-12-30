@@ -20008,6 +20008,13 @@ consulted. So:
      a crossing: the item stays unmet by `falsifier`, its evidence naming
      the moved numbers and the limit as the falsifier's reading. A side
      that gives no verdict decides nothing (§9), and the pass stands.
+     Both runs are read by the one verdict a saved probe has (*A probe has
+     one verdict*): a fail is a fail at the quoted assertion — on the
+     stricter run, the quoted assertion with the same value replaced in it.
+     A run that fails anywhere else — a stricter value its language does
+     not compile, a setup step that throws, a file that fails with no case
+     — is no verdict, never a fail: it says nothing about the limit, and
+     reading it as one would keep a correct fix unmet every round.
      Putting the numbers back, not applying them alone, is the test: in
      the measured run the structural change and the moved constant were
      both needed for the pass, and that is exactly the pass this rule

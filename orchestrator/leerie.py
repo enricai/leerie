@@ -98630,14 +98630,19 @@ def _numeric_literal_moves(repo: str | Path, base: str, head: str
 
 
 def _falsifier_stricter_probe(st: "State", saved: dict,
-                              limits: list[dict]) -> dict | None:
+                              limits: list[dict],
+                              quote: str) -> dict | None:
     """The saved probe `saved` (`{dir, file}`) with each entry's
     `limit_quote` replaced by its `stricter_limit` inside its `line_quote`,
     written to a store of its own beside it
     (`<saved dir name>-stricter-<_probe_digest>`, named by what it holds, as
-    `_falsifier_save_probe`'s are): `{dir, file}`, or None when it cannot be
-    read, a line is no longer in it, or it cannot be written (DESIGN §8 *A
-    limit the item does not state is the falsifier's reading*, #1506)."""
+    `_falsifier_save_probe`'s are): `{dir, file, quote}`, `quote` the
+    sample's assertion quote with the same replacement made
+    (`_stricter_quote`), so the one verdict reads a fail at the stricter
+    assertion as a fail at the quoted one; or None when it cannot be read, a
+    line is no longer in it, the quote cannot be carried over, or it cannot
+    be written (DESIGN §8 *A limit the item does not state is the
+    falsifier's reading*, #1506)."""
     rel = str(saved.get("file") or "")
     src_dir = Path(str(saved.get("dir") or ""))
     if not rel or not saved.get("dir"):
@@ -98647,6 +98652,7 @@ def _falsifier_stricter_probe(st: "State", saved: dict,
     except OSError:
         return None
     out = body
+    q: str | None = quote
     for e in limits:
         line = str(e["line_quote"]).encode()
         if out.count(line) != 1:
@@ -98654,13 +98660,45 @@ def _falsifier_stricter_probe(st: "State", saved: dict,
         out = out.replace(line, line.replace(
             str(e["limit_quote"]).encode(),
             str(e["stricter_limit"]).encode(), 1), 1)
+        q = _stricter_quote(q, e) if q is not None else None
+    if q is None:
+        return None
     dst = src_dir.parent / f"{src_dir.name}-stricter-{_probe_digest(rel, out)}"
     try:
         if not _regular_file_beneath(dst, dst / rel):
             _write_beneath(st.run_dir, dst / rel, out)
     except OSError:
         return None
-    return {"dir": str(dst), "file": rel}
+    return {"dir": str(dst), "file": rel, "quote": q}
+
+
+def _stricter_quote(quote: str, e: dict) -> str | None:
+    """`quote` with chosen limit `e`'s replacement on its line made in it,
+    in the `_scope_norm` form a quote is matched in
+    (`_falsifier_quoted_assertion_lines`): the line inside the quote is
+    replaced whole; a quote inside the line gets the stricter value when the
+    replaced limit (its first occurrence, the one `_falsifier_stricter_probe`
+    replaces) lies inside it, and is unchanged when it lies outside or the
+    quote names other lines; None when the limit straddles the quote's
+    edge — the quote no longer names one line of the stricter probe."""
+    nq = _scope_norm(quote)
+    line = str(e["line_quote"])
+    limit = str(e["limit_quote"])
+    nl = _scope_norm(line)
+    ns = _scope_norm(line.replace(limit, str(e["stricter_limit"]), 1))
+    if nl and nl in nq:
+        return nq.replace(nl, ns, 1)
+    k = nl.find(nq) if nq else -1
+    if k < 0:
+        return nq
+    j = nl.find(_scope_norm(limit))
+    n = len(_scope_norm(limit))
+    if j + n <= k or j >= k + len(nq):
+        return nq
+    if k <= j and j + n <= k + len(nq):
+        return (nq[:j - k] + _scope_norm(str(e["stricter_limit"]))
+                + nq[j - k + n:])
+    return None
 
 
 def _falsifier_item_quotes(entries: object, normalized: list[dict],
@@ -114932,8 +114970,10 @@ async def _chosen_limit_crossing(st: "State", caps: dict, where: Path,
     with each limit replaced by its stricter value
     (`_falsifier_stricter_probe`) cannot be written or does not measure
     `fail` on HEAD, or when HEAD with every moved number put back
-    (`_commit_blobs`) does not measure `fail` with the probe — a side that
-    gives no verdict decides nothing (§9). Else `{limits, moved[{path, from,
+    (`_commit_blobs`) does not measure `fail` with the probe. Both runs are
+    read by the one verdict (`_saved_probe_rerun_verdict`): only a fail at
+    the quoted assertion is a fail, and a side that gives no verdict decides
+    nothing (§9). Else `{limits, moved[{path, from,
     to, line}], put_back_sha}`: both sides measured failing."""
     limits = [e for e in smp.get("chosen_limits") or []
               if isinstance(e, dict)]
@@ -114948,7 +114988,9 @@ async def _chosen_limit_crossing(st: "State", caps: dict, where: Path,
     if not moves:
         return None
     via = bool(smp.get("via_browser_suite"))
-    stricter = await _off_loop(_falsifier_stricter_probe, st, saved, limits)
+    quote = str(smp.get("assertion_quote") or "")
+    stricter = await _off_loop(_falsifier_stricter_probe, st, saved, limits,
+                               quote)
     if stricter is None:
         log(f"  delivery re-drive: item {i}'s stricter probe could not be "
             "written — no verdict, the pass stands")
@@ -114959,10 +115001,14 @@ async def _chosen_limit_crossing(st: "State", caps: dict, where: Path,
                               via_browser_suite=via)],
         f"redrive-probe-i{i}-stricter", rev=head)
     r = got[0] if got else {"unmeasured": True}
-    if r.get("unmeasured") or r.get("passed"):
-        # Passing settles the item; no verdict decides nothing (§9).
+    v = await _saved_probe_rerun_verdict(
+        st, where, stricter["dir"], stricter["file"], stricter["quote"], r,
+        via_browser_suite=via)
+    if v != "fail":
+        # Passing settles the item; a run failing anywhere but its quoted
+        # assertion gives no verdict, and no verdict decides nothing (§9).
         log(f"  delivery re-drive: item {i}'s probe "
-            + ("gives no verdict" if r.get("unmeasured") else "passes")
+            + ("passes" if v == "pass" else "gives no verdict")
             + " under a stricter reading of the words its limit reads — "
             "the pass stands")
         return None
@@ -114979,8 +115025,8 @@ async def _chosen_limit_crossing(st: "State", caps: dict, where: Path,
         f"redrive-probe-i{i}-put-back", rev=put_back)
     r = got[0] if got else {"unmeasured": True}
     v = await _saved_probe_rerun_verdict(
-        st, where, str(saved.get("dir")), str(saved["file"]),
-        str(smp.get("assertion_quote") or ""), r, via_browser_suite=via)
+        st, where, str(saved.get("dir")), str(saved["file"]), quote, r,
+        via_browser_suite=via)
     if v != "fail":
         return None
     return {"limits": [{k: str(e.get(k) or "") for k in (

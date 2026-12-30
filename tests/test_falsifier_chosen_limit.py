@@ -21,8 +21,8 @@ tuned value shipped. So:
 
 The re-check tests drive the real `_redrive_recheck_items`,
 `_chosen_limit_crossing`, `_numeric_literal_moves`, `_commit_blobs`,
-`_falsifier_stricter_probe` and `_saved_probe_rerun_verdict` over a real git
-repository. Only the held-out runner (`_evaluate_acceptance_sets`) is a
+`_falsifier_stricter_probe`, `_stricter_quote` and `_saved_probe_rerun_verdict`
+over a real git repository. Only the held-out runner (`_evaluate_acceptance_sets`) is a
 stand-in: it "runs" the probe by reading the committed source at the asked
 commit and the probe's limit from the probe file it is handed, so each
 verdict follows from the bytes actually measured. Synthetic code throughout.
@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -173,12 +174,29 @@ def test_the_stricter_probe_is_a_store_of_its_own(leerie, tmp_path):
     class _St:
         run_dir = tmp_path
     got = leerie._falsifier_stricter_probe(
-        _St(), {"dir": str(store), "file": PROBE_REL}, [LIMIT])
+        _St(), {"dir": str(store), "file": PROBE_REL}, [LIMIT], LINE)
     body = (Path(got["dir"]) / PROBE_REL).read_bytes()
     assert body == PROBE.replace(b"toBeLessThan(30000)",
                                  b"toBeLessThan(20000)")
     assert Path(got["dir"]).parent == store.parent
     assert (store / PROBE_REL).read_bytes() == PROBE
+    # The quote names the stricter line, as the one verdict matches it.
+    assert got["quote"] == "expect(measure()).toBeLessThan(20000);"
+
+
+@pytest.mark.parametrize("quote,want", [
+    (LINE, "expect(measure()).toBeLessThan(20000);"),       # the line
+    (f"test(...)\n{LINE}\n}}",                               # line inside
+     "test(...) expect(measure()).toBeLessThan(20000); }"),
+    ("toBeLessThan(30000)", "toBeLessThan(20000)"),         # limit inside
+    ("expect(measure())", "expect(measure())"),             # limit outside
+    ("expect(other()).toBe(1)", "expect(other()).toBe(1)"),  # another line
+    ("(30000);", "(20000);"),
+    ("toBeLessThan(300", None),                             # straddles
+])
+def test_the_stricter_quote_names_what_the_stricter_probe_says(
+        leerie, quote, want):
+    assert leerie._stricter_quote(quote, LIMIT) == want
 
 
 # --- moved numbers, by the parse tree --------------------------------------
@@ -334,6 +352,10 @@ def recheck(leerie, tmp_path, monkeypatch):
     (store / PROBE_REL).write_bytes(PROBE)
     runs: list[tuple] = []
     unmeasured: set[str] = set()
+    # label suffix -> the red result that side's run returns in place of a
+    # plain failing file: the runner's report as `_evaluate_acceptance_sets`
+    # gives it (`caseless_failing_files`, `failing_run_messages`).
+    red_as: dict[str, dict] = {}
 
     async def fake_eval(st, caps, tree, sets, label, *, rev="HEAD", **_kw):
         sha = _git(Path(tree), "rev-parse", rev)
@@ -349,10 +371,25 @@ def recheck(leerie, tmp_path, monkeypatch):
                 out.append({"index": s_["index"], "passed": False,
                             "unmeasured": True, "failing_files": []})
                 continue
+            shape = next((v for k, v in red_as.items()
+                          if label.endswith(k)), None)
+            if shape is not None:
+                out.append({"index": s_["index"], "passed": False,
+                            "failing_files": [rel], **shape(rel)})
+                continue
             out.append({"index": s_["index"], "passed": passed,
                         "failing_files": [] if passed else [rel]})
         return out
     monkeypatch.setattr(leerie, "_evaluate_acceptance_sets", fake_eval)
+
+    async def facts(st, tree, src, rel, case):
+        # The probe's assertions are its `expect(` lines, as its framework's
+        # are; read from the placed probe's own source.
+        text = Path(src).read_text()
+        return {"asserts": [{"start": n, "end": n} for n, ln in
+                            enumerate(text.splitlines(), 1)
+                            if "expect(" in ln], "steps": []}
+    monkeypatch.setattr(leerie, "_probe_case_facts_placed", facts)
     met_refalsified: list[list[int]] = []
 
     async def no_fresh(st, caps, models, efforts, staging, out):
@@ -361,10 +398,13 @@ def recheck(leerie, tmp_path, monkeypatch):
     monkeypatch.setattr(leerie, "_redrive_falsify_met", no_fresh)
 
     def run(*srcs: str, limits: bool = True,
-            unmeasured_sides: tuple = ()) -> tuple[dict, "_St"]:
+            unmeasured_sides: tuple = (),
+            red_sides: dict | None = None) -> tuple[dict, "_St"]:
         c0 = _git(repo, "rev-parse", "HEAD")
         unmeasured.clear()
         unmeasured.update(unmeasured_sides)
+        red_as.clear()
+        red_as.update(red_sides or {})
         for n, src in enumerate(srcs):
             _write_commit(repo, src, f"round {n + 1}")
         extra = ({"chosen_limits": [LIMIT], "limits_on": c0}
@@ -532,3 +572,74 @@ def test_a_stricter_probe_that_cannot_be_written_decides_nothing(
     assert got["unmet"] is False and "limit_crossing" not in got
     assert [lbl.rsplit("-", 1)[-1] for lbl, *_ in runs] == ["i0"]
     assert met == [[0]]
+
+
+# --- every run the rule reads has the one verdict ---------------------------
+# The stricter-reading run is read as every saved probe's re-run is
+# (`_saved_probe_rerun_verdict`): only a fail at the quoted assertion is a
+# fail. Reproduced on PR #1514's review: the falsifier typed a stricter value
+# its language does not compile ("20s" in `toBeLessThan(30000)`); the
+# stricter run went red with no case recorded and was read as a measured
+# fail, so a correct fix came back unmet with `limit_crossing` every round.
+
+def _caseless(rel: str) -> dict:
+    """A file that fails on an error no case owns (a compile error)."""
+    return {"caseless_failing_files": [rel], "failing_run_messages": {}}
+
+
+def _at_line(n: int, value: str) -> Callable[[str], dict]:
+    def shape(rel: str) -> dict:
+        return {"failing_run_messages": {rel: {CASE: [
+            f"Expected < {value}\n    at Object.<anonymous> ({rel}:{n}:24)"
+        ]}}}
+    return shape
+
+
+@needs_parser
+def test_a_stricter_run_that_fails_with_no_case_decides_nothing(recheck):
+    """A stricter probe that does not compile fails with no case recorded:
+    no verdict, the pass stands, and no put-back run is made."""
+    run, runs, met, _repo = recheck()
+    got, _st = run(TUNED, red_sides={"stricter": _caseless})
+    assert got["unmet"] is False and "limit_crossing" not in got
+    assert got["probe_pass"]["case_id"] == CASE
+    assert [lbl.rsplit("-", 1)[-1] for lbl, *_ in runs] == [
+        "i0", "stricter"]
+    assert met == [[0]]
+
+
+@needs_parser
+def test_a_stricter_run_that_fails_outside_its_assertion_decides_nothing(
+        recheck):
+    """A stricter run whose case fails at its import line, not the quoted
+    assertion, is no verdict: the pass stands."""
+    run, runs, _met, _repo = recheck()
+    got, _st = run(TUNED, red_sides={"stricter": _at_line(1, "20s")})
+    assert got["unmet"] is False and "limit_crossing" not in got
+    assert [lbl.rsplit("-", 1)[-1] for lbl, *_ in runs] == [
+        "i0", "stricter"]
+
+
+@needs_parser
+def test_a_stricter_run_that_fails_at_its_assertion_is_a_fail(recheck):
+    """A fail at the stricter probe's own assertion line — the quoted
+    assertion with the stricter value in it — is a measured fail, and a
+    put-back that fails at the quoted assertion too makes the crossing."""
+    run, runs, _met, _repo = recheck()
+    got, _st = run(TUNED, red_sides={"stricter": _at_line(3, "20000"),
+                                     "back": _at_line(3, "30000")})
+    assert got["unmet"] is True
+    assert got["limit_crossing"]["moved"] == [
+        {"path": "src/bound.ts", "from": "30_000", "to": "26_000",
+         "line": 3}]
+    assert [lbl.rsplit("-", 1)[-1] for lbl, *_ in runs] == [
+        "i0", "stricter", "back"]
+
+
+@needs_parser
+def test_a_put_back_run_that_fails_outside_its_assertion_decides_nothing(
+        recheck):
+    run, _runs, _met, _repo = recheck()
+    got, _st = run(TUNED, red_sides={"stricter": _at_line(3, "20000"),
+                                     "back": _caseless})
+    assert got["unmet"] is False and "limit_crossing" not in got

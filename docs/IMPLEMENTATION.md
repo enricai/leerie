@@ -15223,15 +15223,25 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `_falsifier_saved_limits(saved, res, item)` is
   `_falsifier_chosen_limits` over the saved probe's bytes and
   `_falsifier_item_text(item)`.
-  `_falsifier_stricter_probe(st, saved, limits) -> dict | None` writes the
-  saved probe with each entry's `limit_quote` replaced by its
+  `_falsifier_stricter_probe(st, saved, limits, quote) -> dict | None` writes
+  the saved probe with each entry's `limit_quote` replaced by its
   `stricter_limit` inside its `line_quote` to a store of its own beside the
-  saved one (`<saved dir name>-stricter-<_probe_digest>`), `{dir, file}`.
+  saved one (`<saved dir name>-stricter-<_probe_digest>`), `{dir, file,
+  quote}`: `quote` is the sample's `assertion_quote` with the same
+  replacement made, in the `_scope_norm` form the quote is matched in (a
+  line inside the quote is replaced whole; a quote inside a line gets the
+  replaced value when the limit lies inside it, is unchanged when it lies
+  outside, and the probe is None when the limit straddles the quote's
+  edge — `_stricter_quote(quote, e) -> str | None`, one entry's
+  replacement).
   `_chosen_limit_crossing(st, caps, where, i, smp) -> dict | None` is what
   `_redrive_recheck_items` asks when a sample with `chosen_limits` and
   `limits_on` reads `pass`: None (the pass stands) when no number moved
   between `limits_on` and `where`'s HEAD, when the stricter probe cannot be
-  written or passes or gives no verdict there, or when HEAD with the moved numbers put back (`_commit_blobs`) does
+  written or does not measure `fail` there (`_saved_probe_rerun_verdict`
+  over the stricter store, file and quote: a run failing outside the
+  quoted assertion, or a file failing with no case, is `unmeasured`), or
+  when HEAD with the moved numbers put back (`_commit_blobs`) does
   not measure `fail` with the probe (`_saved_probe_rerun_verdict`); else
   `{limits, moved[{path, from, to, line}], put_back_sha}`, both sides
   measured failing (`_limit_crossing_evidence(c)` its evidence text).

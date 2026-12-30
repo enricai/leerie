@@ -20245,15 +20245,27 @@ a limit the item states — any item whose words hold a digit, whatever span
 the falsifier quotes ("within" of "within 30 seconds") — is never a chosen
 one. A probe with no chosen limit, a put-back with no verdict and a probe
 still failing are read as before; a stricter probe that gives no verdict or
-cannot be written decides nothing, so the pass stands and no put-back runs. The rest pin the parts:
+cannot be written decides nothing, so the pass stands and no put-back runs.
+Both runs are read by the one verdict (`_saved_probe_rerun_verdict`, its
+`_probe_case_facts_placed` stubbed to the probe's `expect(` lines): a
+stricter run that fails with no case (a stricter value that does not
+compile) or at its import line settles the item with no put-back run, and so
+does a put-back that fails with no case; a stricter run failing at its own
+assertion line — the quoted assertion with the stricter value in it,
+`_stricter_quote` (7 cases: the line, a line inside, the limit inside or
+outside a fragment, another line, a straddle) — is a fail. The rest pin the parts:
 `_falsifier_chosen_limits`, `_falsifier_saved_limits`, the schema, the shown
 probe and note (never the stricter value), `_falsifier_stricter_probe`,
 `_numeric_put_back` (TypeScript, Python, a number an edit put beside, a file
 no grammar reads), `_numeric_literal_moves` and `_numeric_token`. On
-origin/main 36 of the 40 fail (the 4 that pass assert behaviour that holds on
+origin/main 46 of the 51 fail (the 5 that pass assert behaviour that holds on
 both); making `_chosen_limit_crossing` return None fails 5, dropping the
 item-digit rule fails 1, and letting a stricter side with no verdict fall
-through to the put-back fails 2.
+through to the put-back fails 2. On the branch's first commit (7178e9082)
+the two stricter runs failing with no case or outside the assertion come
+back unmet (`limit_crossing`); reading the stricter run by `passed` /
+`unmeasured` again fails those 2, and reading it with the unreplaced quote
+fails the test of a stricter run failing at its own assertion.
 `tests/scenarios/test_false_done_chosen_limit.py` (1 test) is the producer
 side on a real run: a scripted falsifier's confirmed sample records only its
 checked entry as `chosen_limits`, with `limits_on` a commit the run's
