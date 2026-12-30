@@ -20383,8 +20383,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    probe or a keep-both swing's — that the group's self-check ran (its
    call log: a call naming no file runs every one). A handed defect
    answered `not_attempted`, or not answered at all, a handed probe no
-   self-check call ran, and an item key handed on a reading answered
-   `not_attempted` or not at all (below, #1104), are *untried*; nothing
+   self-check call ran, and an item key — a probe's or a reading's —
+   answered `not_attempted` or not at all (below, #1104, #1486), are
+   *untried*; nothing
    else is read, never the worker's prose. Before anything of the group's commit is measured, its
    own session is asked once more, in the same round and on the same
    charge (`untried_target_reasks`), to attempt every untried target it
@@ -20411,28 +20412,35 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    groups holding one each were skipped `nothing_left` — and drew every
    member's round, so the next round was every owner's last and started from
    the same 7 unmet items and 9 defects.
-   *A fixer answers every item it is handed on a reading, typed, and only
-   an attempt spends its turn* (#1104). An unmet item's evidence that is
-   not a probe — the judge's reading, its untouched paths, its passing
-   command — has no test the fixer can run, so being handed it is not
-   attempting it either. Each such evidence key (`<item>:<key>`, e.g.
-   `5:judge`) is shown on its entry and answered by that key
-   (`item_answers`): `fixed` (the commit implements what the reading says
-   is missing), `not_attempted`, `contested_reading` (the fixer holds
-   the reading wrong; it says why, and the answer is recorded for a
-   person, never an exemption), or `in_run_test` (what the reading asks
-   is kept from it by lines of a test the run wrote, which it may not
-   change: it names the test file and the lines, and they become the
-   orchestrator's question, *A note located in a test the run wrote is a
-   question about that test*, below; #1471). Only an answer to a key the
-   group was handed, of one of those four, is kept; its words are never
-   read. `in_run_test` is no attempt and no untried key: it is not asked
-   again in the round, no later group of the round is handed the note
-   before its question is asked, and it closes nothing of the item's
-   reading — the next round's note carries the decision. Such
-   an item is measured by the check that found it: the judge reads it
-   again on the group's own commit (rule 4), and a probe of the same item
-   passing is its probe's progress, never the reading's. A key answered
+   *A fixer answers every item key it is handed, typed, and only an
+   attempt spends its turn* (#1104, #1486). Being handed an unmet item is
+   not attempting it, whatever its evidence: a reading (the judge's, its
+   untouched paths, its passing command) has no test the fixer can run,
+   and a confirmed probe failing after the round says nothing about
+   whether the fixer tried — nor does a self-check call that ran every
+   file. Each evidence key of a handed item (`<item>:<key>`, e.g.
+   `5:judge` or `5:falsifier:<digest>`) is shown on its entry and answered
+   by that key (`item_answers`): `fixed` (the commit makes the probe pass,
+   or implements what the reading says is missing), `not_attempted`,
+   `cannot_fix` (the fixer worked on it and could not fix it; it says
+   why), `contested_reading` (the fixer holds the evidence wrong; it
+   says why), or `in_run_test` (what the key asks is kept from it by lines
+   of a test the run wrote, which it may not change: it names the test file
+   and the lines, and they become the orchestrator's question, *A note
+   located in a test the run wrote is a question about that test*, below;
+   #1471). A `cannot_fix` or `contested_reading` answer is recorded for
+   a person, never an exemption; an item still open once its owners' turns
+   are spent reaches the outcome unmet, for a person, as any other. Only an
+   answer to a key the group was handed, of one of those five, is kept; its
+   words are never read, and no answer is ever a measurement. `in_run_test`
+   is no attempt and no untried key: it is not asked again in the round, no
+   later group of the round is handed the note before its question is
+   asked, and it closes nothing of the item's evidence — the next round's
+   note carries the decision. Such an item is measured by the check that
+   found it: its probe re-run on the group's commit, and for a reading the
+   judge's re-read on that commit (rule 4); a probe of the item passing is
+   its probe's progress, never the reading's.
+   A key answered
    `not_attempted`, or not answered, was never tried, and is an untried
    target exactly as a defect is (*Handing a round a target is not
    attempting it*, above): the group's own session is asked once more to
@@ -20442,13 +20450,20 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    `items_driven`, so rule 8's swing still sees it open, and so do later
    groups when the group committed (a turn that changed nothing closes it
    for the round, rule 3). A probe passing on the commit never makes a
-   reading tried: only the judge's re-read measures it.
+   reading tried: only the judge's re-read measures it; it makes its own
+   probe key no longer untried, as it does an untried probe.
    Measured (#1104, two unattended runs of TypeScript repositories, leerie
    0.113.177 → 0.113.223): four items the judge read unmet 3/3 were each
    handed to kept rounds whose fixers wrote "I did not touch the [items]"
    or fixed only the probe beside them; every such round was kept on the
    probe, counted the item driven and spent its owners' turns, and both
    runs ended `unconverged` with those items never attempted.
+   Measured (#1486, one measurement run of a TypeScript repository, leerie
+   0.113.433): one group of 13 subtasks was handed 12 to 15 probe-backed
+   items in each of four rounds; its fixers wrote each time that they had
+   not worked on them, but the first self-check call ran every file, the
+   items had no key to answer, and every one was counted driven and handed
+   back next round as if attempted.
    So is an existing test whose base form fails on the tree the re-drive
    starts from (`existing_behaviour`, measured just before it): one typed
    `base_form_case` note per test file, routed like a control, driven once
@@ -21653,9 +21668,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
 
    The rule is the note's, not the defect's: every note handed to a round,
    defect or item, is closable by a change the round may keep. An unmet
-   item handed on a reading is answered the same way (rule 1, *A fixer
-   answers every item it is handed on a reading*): a fixer whose fix the
-   reading asks for breaks lines of a test the run wrote answers
+   item's key, its probe's or a reading's, is answered the same way (rule
+   1, *A fixer answers every item key it is handed, typed*): a fixer whose
+   fix the key asks for breaks lines of a test the run wrote answers
    `in_run_test` with them, and when they are in a test the run added the
    same question is asked of them before the item is handed again — the
    item's words and its evidence in place of the defect's, does carrying
