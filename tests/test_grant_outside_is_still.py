@@ -1,16 +1,19 @@
-"""A grant a test builds twice reads the same world twice (#1464).
+"""A grant a test builds twice reads the same world twice (#1464, #1517).
 
-A grant names everything outside the state root by listing each directory on
-the root's path (`_beside`). In production that path is `/`, which nothing
-changes during a run. A test's state root lies beneath its temp root, whose
-ancestors — TMPDIR, pytest's basetemp root, the xdist session — other
-workers and other suites write into: `_fresh_status`'s `leerie-index-*`
-directory in another worker made two grants of one test differ by its path.
+A grant names everything outside a root by listing each directory on the
+root's path (`_beside`). In production that path starts at `/`, which nothing
+changes during a run. A test's temp root lies beneath directories — TMPDIR,
+`/tmp`, pytest's basetemp root, the xdist session — other workers and other
+suites write into: `_fresh_status`'s `leerie-index-*` directory in another
+worker made two grants of one test differ by its path when the root lay
+beneath the temp root (#1464), and another worker's `mktemp` file in `/tmp`
+did when the root lay above it, `SHARED_TMP` for `_reads_outside(tmp=False)`
+(#1517).
 
-`tests/conftest.py::_outside_the_world_is_still` lists the directories above
-the test's temp root once per test; everything beneath it, which the test
-makes, is listed live. docs/TESTING.md *A test's world is its own, not the
-host's*.
+`tests/conftest.py::_outside_the_world_is_still` lists every directory above
+the test's temp root once per test, whatever root the listing walks to;
+everything beneath it, which the test makes, is listed live. docs/TESTING.md
+*The directories above a test's temp root are still*.
 
 The test's world itself is read the same wherever its temp root lies: beneath
 `SHARED_TMP` (GitHub's runners, `/tmp`), which no grant names, conftest's
@@ -31,13 +34,13 @@ from tests.test_worker_confinement import _St, run  # noqa: F401  (fixture)
 
 @pytest.fixture
 def above(tmp_path_factory):
-    """A directory above this test's temp root, where another process (here,
-    the test playing one) writes: removed after."""
+    """A directory `up` levels above this test's temp root, where another
+    process (here, the test playing one) writes: removed after."""
     made: list[Path] = []
 
-    def make() -> Path:
-        d = (Path(os.path.realpath(tmp_path_factory.getbasetemp())).parent
-             / f"leerie-index-{uuid.uuid4().hex[:8]}")
+    def make(up: int = 1) -> Path:
+        d = (Path(os.path.realpath(tmp_path_factory.getbasetemp())).parents[
+                 up - 1] / f"leerie-index-{uuid.uuid4().hex[:8]}")
         d.mkdir()
         made.append(d)
         return d
@@ -147,3 +150,66 @@ def test_the_kinds_read_alike_beneath_the_unnamed_temp_root(
     m = leerie._measurement_grants(st, tree)
     assert h.ro == m.ro
     assert t.ro == m.ro
+
+
+def _unnamed_beneath(leerie, tmp_path_factory, monkeypatch) -> Path:
+    """`SHARED_TMP` pointed at the temp root's parent, as on GitHub's
+    runners, where the temp root lies beneath `/tmp`."""
+    shared = Path(os.path.realpath(tmp_path_factory.getbasetemp())).parent
+    monkeypatch.setattr(leerie, "SHARED_TMP", shared)
+    return shared
+
+
+def test_a_file_made_above_the_unnamed_temp_root_changes_no_grant(
+        leerie, tmp_path, tmp_path_factory, monkeypatch, above):
+    """#1517: with the root beneath `SHARED_TMP`, `_reads_outside(tmp=False)`
+    lists every directory down to `SHARED_TMP`, a root above the test's temp
+    root: a file another process makes there (GitHub's `/tmp`) between two
+    reads is in neither."""
+    _unnamed_beneath(leerie, tmp_path_factory, monkeypatch)
+    root = tmp_path / "state"
+    root.mkdir()
+    first = leerie._reads_outside(root, tmp=False)
+    other = above(2)
+    second = leerie._reads_outside(root, tmp=False)
+    assert str(other) not in second
+    assert second == first
+
+
+def test_the_kinds_read_alike_across_a_write_above_the_unnamed_temp_root(
+        leerie, tmp_path_factory, monkeypatch, world, above):
+    """#1517's comparison, with another process's file (seed-repo.sh's
+    `mktemp -t leerie-reseed-*`, in `/tmp`) made between the grants."""
+    st, tree = world
+    _unnamed_beneath(leerie, tmp_path_factory, monkeypatch)
+    h = leerie._measurement_grants(st, tree, leerie.SETUP_HOOK_KIND)
+    other = above(2)
+    t = leerie._measurement_grants(st, tree, leerie.TOOLCHAIN_KIND)
+    m = leerie._measurement_grants(st, tree)
+    assert str(other) not in m.ro
+    assert h.ro == m.ro
+    assert t.ro == m.ro
+
+
+def test_a_root_beside_the_world_is_still_above_it(leerie, tmp_path_factory,
+                                                   above):
+    """A root off the temp root's path that shares its ancestors (a
+    directory beside the test's temp root) reads the directories above the
+    temp root once too; what the test makes beneath that root is listed
+    live."""
+    beside = above(1)
+    root = beside / "state"
+    root.mkdir()
+    try:
+        first = leerie._beside(Path("/"), root)
+        other = above(2)
+        mine = beside / "mine"
+        mine.mkdir()
+        try:
+            second = leerie._beside(Path("/"), root)
+        finally:
+            mine.rmdir()
+    finally:
+        root.rmdir()
+    assert str(other) not in second
+    assert set(second) - set(first) == {str(mine)}

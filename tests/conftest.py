@@ -1693,34 +1693,46 @@ def _own_temp_dir_restored():
 
 @pytest.fixture(autouse=True)
 def _outside_the_world_is_still(request, tmp_path_factory, monkeypatch):
-    """The directories above this test's own temp root are listed once per
-    test (docs/TESTING.md *A test's world is its own, not the host's*,
-    #1464). A grant names everything outside the state root by listing
-    each directory on its path (`_beside`); in production that path is
-    `/`, which nothing changes during a run, but a test's state root lies
-    beneath its temp root, whose ancestors (TMPDIR, pytest's basetemp
-    root, the xdist session) other workers and other suites write into,
-    so two grants of one test differed by another process's file. The
-    listing is split at the temp root — `_beside(top, root)` is
-    `_beside(top, world) + _beside(world, root)`, level for level — and
-    only the part above the test's world is taken once: everything the
-    test makes is listed live, by the real function."""
+    """Every directory above this test's own temp root is listed once per
+    test, whatever path the listing walks (docs/TESTING.md *The
+    directories above a test's temp root are still*, #1464, #1517). A
+    grant names everything outside a root by listing each directory on
+    the root's path (`_beside`); in production that path starts at `/`,
+    which nothing changes during a run, but a test's temp root lies
+    beneath directories (TMPDIR, `/tmp`, pytest's basetemp root, the xdist
+    session) other workers and other suites write into, so two grants of
+    one test differed by another process's file. That holds for a root
+    beneath the temp root (#1464: the state root), for one above it
+    (#1517: `_reads_outside(tmp=False)` lists down to `SHARED_TMP`), and
+    for one beside it. The levels of `_beside(top, root)` that list a
+    directory above the temp root are taken from the real listing once
+    per `(top, root)`; the levels from the first directory on the path
+    that is not above it (`cut`) are listed live, by the real function:
+    everything the test makes is beneath its temp root."""
     if "leerie" not in request.fixturenames:
         yield
         return
     leerie = request.getfixturevalue("leerie")
     real = leerie._beside
     world = Path(os.path.realpath(tmp_path_factory.getbasetemp()))
-    above: dict[Path, list[str]] = {}
+    above: dict[tuple[Path, Path], list[str]] = {}
 
     def beside(top: Path, root: Path) -> list[str]:
         top, root = Path(top), Path(root)
-        if top == world or not (root.is_relative_to(world)
-                                and world.is_relative_to(top)):
+        cut = top
+        for part in root.parts[len(top.parts):]:
+            if cut == world or not world.is_relative_to(cut):
+                break
+            cut = cut / part
+        if cut == top:
             return real(top, root)
-        if top not in above:
-            above[top] = real(top, world)
-        return above[top] + real(world, root)
+        # `_beside` lists level by level, so the entries of the directories
+        # above `cut` lead its output; taken from the whole listing, a
+        # symlink is left out against `root` exactly as the real one does.
+        if (top, root) not in above:
+            above[top, root] = [p for p in real(top, root)
+                                if not Path(p).parent.is_relative_to(cut)]
+        return above[top, root] + real(cut, root)
     monkeypatch.setattr(leerie, "_beside", beside)
     yield
 
