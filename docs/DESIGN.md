@@ -29993,24 +29993,40 @@ for every gating check and ratchet (`_ci_narrowed`):
    `.` or a glob, as the quote writes it, so a bare word of prose names no
    directory and a glob is no wider than the one the quote states — and
    holding a letter or digit, so `.`, `/` and `*` name nothing; a rule as
-   the quote writes it, holding a letter or digit too. The quote, not
+   the quote writes it, holding a letter or digit too — and, since the
+   quote's words are prose, a rule is kept only as a name the check itself
+   reports: a whole token of the text of a diagnostic the narrowing hid
+   too (never of leerie's own words for a failure placed in no file), so
+   `the` or `from` written in the quote names no rule. A path the quote
+   writes is literal: only an entry holding `*` or `?` is a glob, and
+   `[`, `]`, `{` and `}` in any other entry are the characters of a file's
+   name, never a class or a set that matches other files. The quote, not
    the task around it: a task file can name another file elsewhere, even
-   to keep it checked. Dropping an entry never widens a licence: when
-   every scope entry the worker named, or every rule, is dropped, the
-   licence is void, since an empty scope is any file and empty rules any
-   rule (`_ci_licence_grounded`). What a
-   dropped entry would have covered is probed like any unlicensed
-   narrowing. The cost is convergence only, never a false done: a task
-   that names its files in prose alone, or a rule by a name the tool does
-   not print (`line-too-long` for a tool printing `E501`), gets no
-   licence, and its round is re-asked or rolled back. A rule that is an
-   ordinary word of the quote (`format`) is still written there, and
-   licenses diagnostics whose text holds it as a whole token.
+   to keep it checked. *A licence always names files.* An empty scope is
+   never every file: a licence naming only rules covers a diagnostic only
+   in a file that its own quote writes as a path — the file itself or a
+   directory above it, spelled as a scope entry is grounded — so a quote
+   that names one file licenses that file's diagnostics of the rule, and
+   one that names no file licenses none. Dropping an entry never widens a
+   licence: when every scope entry the worker named, or every rule, is
+   dropped, the licence is void (`_ci_licence_grounded`). What a dropped
+   entry would have covered is probed like any unlicensed narrowing.
+   Residuals: a task that names its files in prose alone, a rule by a
+   name the tool does not print (`line-too-long` for a tool printing
+   `E501`), or a rule off for every file with no path written in its
+   words gets no licence, and its round is re-asked or rolled back — a
+   cost to convergence (mode 2), never a false done. And a rule that is
+   an ordinary word written both in the quote and in a hidden
+   diagnostic's text (`line` in a tool's `line too long`) is taken as
+   a rule name, so it licenses that word's diagnostics — but only in the
+   files the licence names, never a file its quote does not write: which
+   token of a tool's free text is the rule's name is not decidable
+   without a table of tools (§12), which leerie does not keep.
    *A licence covers what it names, never
    the path:* a vanished diagnostic is licensed only when its file lies in
-   a licence's scope (any file, when it names only rules) and its text
-   carries one of that licence's rules as a whole token, never inside a
-   longer one (any rule, when it names only
+   a licence's scope (or, for a licence naming only rules, is a file its
+   quote writes) and its text carries one of that licence's rules as a
+   whole token, never inside a longer one (any rule, when it names only
    files). A path is not a unit of permission: one ignore file can hold
    the exclusion the task asks for and one it does not, and a second
    file's change can cite the same quote for files the quote never named.

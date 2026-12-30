@@ -4518,7 +4518,7 @@ which are specified in their own sections.)
 | `surrogate_fixer` | `prompts/surrogate_fixer.md` | sonnet | 0 or 1 per acceptance gate (only when a set still fails after the repair rounds and neither M1/M2 nor the set audit fired) | `{summary, files_changed[]}` — acting (`ACT_TOOLS`, 150 turns, autonomous) in a ref-less clone of the own start; never sees a set (its grant names none, `_worker_grants`) |
 | `ci_checks` | `prompts/ci_checks.md` | sonnet | 0 or 1 per run (phase 4, `_discover_ci_checks`, before the base-health baseline; only when a file matching `CI_CONFIG_GLOBS` exists on the base, and not under `skip_base_baseline`), plus at most `judgment_check_rounds` − 1 re-asks of the same session shape while a toolchain entry is refused (`_ci_toolchain_settle`), plus at most 1 per selected check whose strict form could not launch at the baseline and at most 2 per selected check whose strict reading is red and locates no diagnostic (`_ci_respell_strict`, sid `ci-checks-strict-<id>[-<n>]`, in its own `_judge_checkout(st, staging, "ci-checks-strict", rev=base_sha)`) | `{checks[{id, kind, command, argv, shell[], cwd, env[{name, value}], other_job_inputs[{job, what}], prerequisites[{command, argv, shell[], cwd, root: none \| part \| all, rootless_argv[], leaves[tree \| tool_store \| database], uses_database}], trigger[], path_filters[], requires[], strict_argv[], strict_command, source{file, job, step}, coverage{summary_path, config_file, thresholds[{glob, metric, min}]}, notes, toolchain[{tool, version, source: setup_step \| version_file \| runner_image \| none, file, quote, url, label_url, label_quote}]}], excluded[{file, job, reason}]}` — read-only (`INSPECT_TOOLS`, 40 turns) in its own detached checkout of the staging base (`_judge_checkout(st, staging, "ci-checks")`, no install), never staging itself; code checks provenance and selects (see *CI parity* below) |
 | `ci_reading` | `prompts/ci_reading.md` | sonnet (effort medium) | at the CI-parity baseline, 1 per selected check whose strict run is red, launched and clean (`_ci_read`, sid `ci-reading-<id>`), plus 1 for its red plain run when the strict reading quoted nothing (`ci-reading-<id>-plain`), plus at most 1 send-back of a refused proposal (`ci-reading-<id>-2`) | `{omitted_line, strict_argv[]}` — no tools (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd(st)`, 4 turns), from `_ci_whole_strict`; code keeps `omitted_line` only when it is one line of the output and no located diagnostic (`_ci_omitted_pattern_from`), and runs `strict_argv` before keeping it (see *CI parity* below) |
-| `check_narrowing` | `prompts/check_narrowing.md` | sonnet (effort medium) | per round's merge-check measurement (`_ci_round_regressions` with `narrowing`), 1 per gating check or diagnostic ratchet whose whole commit reading lost a diagnostic key, in a file the round did not change, that its start reading held, or a gate whose start failed with a reading placing the failure in no file and whose commit passes (`_CI_FAILURE_KEY`) (`_ci_narrowing_paths`, sid `check-narrowing-<label>-<id>`); none when nothing vanished | `{narrowing: [{path, how, task_requires, task_quote, task_scope, task_rules}]}` — no tools (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd(st)`, 4 turns), from `_ci_narrowed`; code keeps a path only when the round changed it, licenses the files and rules its `task_scope` and `task_rules` name, each only as the quote writes it (`_ci_licence_grounded`), when `task_requires` is true and `task_quote` is found verbatim in the task text shown (`_audit_quote_in`), and counts a narrowing only when the probe commit with every named path put back reports again a vanished key no licence covers (see *A kept round's merge checks* below) |
+| `check_narrowing` | `prompts/check_narrowing.md` | sonnet (effort medium) | per round's merge-check measurement (`_ci_round_regressions` with `narrowing`), 1 per gating check or diagnostic ratchet whose whole commit reading lost a diagnostic key, in a file the round did not change, that its start reading held, or a gate whose start failed with a reading placing the failure in no file and whose commit passes (`_CI_FAILURE_KEY`) (`_ci_narrowing_paths`, sid `check-narrowing-<label>-<id>`); none when nothing vanished | `{narrowing: [{path, how, task_requires, task_quote, task_scope, task_rules}]}` — no tools (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd(st)`, 4 turns), from `_ci_narrowed`; code keeps a path only when the round changed it, licenses the files and rules its `task_scope` and `task_rules` name, each only as the quote writes it and a rule only as a vanished diagnostic's text holds it too, an empty scope only the files the quote writes (`_ci_licence_grounded`, `_ci_licensed`), when `task_requires` is true and `task_quote` is found verbatim in the task text shown (`_audit_quote_in`), and counts a narrowing only when the probe commit with every named path put back reports again a vanished key no licence covers (see *A kept round's merge checks* below) |
 | `integrator` | `prompts/integrator.md` | sonnet | on conflict during wave integration | resolved merge commit on `leerie/runs/<run-id>` |
 | `fit_judge` | `prompts/fit_judge.md` | sonnet | 0 or more per subtask (P1 recursive decomposition — one per `_recursive_decompose()` call) | P1 Task-Context Fit score (0–1) with rationale and diffuse analysis. DESIGN §5½ (P1) |
 | `splitter` | `prompts/splitter.md` | sonnet | 0 or more per subtask (P1 recursive decomposition — coupled-minority path only; migration sweeps use deterministic `_partition_files()`) | child subtask list with ids, titles, and success criteria. DESIGN §5½ (P1) |
@@ -16689,15 +16689,19 @@ no such ratchet start is next rec. Then:
   `_audit_quote_in(haystack, task_quote)`, where `haystack` is the task and
   the shown file texts joined by newlines (never the required items), and
   a `task_scope` or `task_rules` left not empty after
-  `_ci_licence_grounded(quote, scope, rules) -> (scope, rules, dropped)`
-  (DESIGN §8 *A licence names only what its quote names*): a scope entry
-  is kept when its normalised form (stripped, a leading `./` removed,
-  `os.path.normpath`) holds a letter or digit and one of its spellings —
-  as written, normalised, with a trailing `/`, with a leading `./` —
-  that holds a `/`, `.`, `*`, `?` or `[` occurs in the quote as a whole
-  token, `_ci_token_in(spelling, quote, _CI_PATH_JOINERS)`; a rule is
-  kept when it holds a letter or digit and `_ci_token_in(rule, quote,
-  _CI_RULE_JOINERS)`; when the answer named scope entries and none is
+  `_ci_licence_grounded(quote, scope, rules, reported) -> (scope, rules,
+  dropped)` (DESIGN §8 *A licence names only what its quote names*), with
+  `reported` the texts (after the tab) of the vanished keys but
+  `_CI_FAILURE_KEY`: a scope entry is kept when
+  `_ci_path_written(entry, quote) -> bool` — its normalised form
+  (stripped, a leading `./` removed, `os.path.normpath`) holds a letter
+  or digit and one of its spellings — as written, normalised, with a
+  trailing `/`, with a leading `./` — that holds a `/`, `.`, `*`, `?` or
+  `[` occurs in the quote as a whole token, `_ci_token_in(spelling,
+  quote, _CI_PATH_JOINERS)`; a rule is kept when it holds a letter or
+  digit, `_ci_token_in(rule, quote, _CI_RULE_JOINERS)` and
+  `_ci_token_in(rule, text, _CI_RULE_JOINERS)` for some `text` of
+  `reported` (a name the check reports, not any word of the quote); when the answer named scope entries and none is
   kept, or rules and none is kept, both come back empty (void, never
   wider); `dropped` is every entry not kept, in order. `_ci_token_in(token,
   text, joiners) -> bool`: some occurrence of `token` in `text` (letter
@@ -16721,13 +16725,19 @@ no such ratchet start is next rec. Then:
   licences) -> bool`: for some licence with a scope or rules, the key's
   file (its part before the tab, normalised as written and under the rec's
   `cwd`) satisfies `_ci_path_in_scope(path, entry)` for an entry of its
-  `scope` (or `scope` is empty) and its text (after the tab) holds one of
+  `scope` — or, when `scope` is empty, `_ci_path_written(p, quote)` for
+  the licence's `quote` and `p` that file or a directory above it with a
+  trailing `/`, the root excepted (`_ci_path_and_parents(path) ->
+  list[str]`) (an empty scope is never every file: a quote writing no
+  file licenses none) — and its text (after the tab) holds one of
   its `rules` as a whole token, `_ci_token_in(rule, text,
   _CI_RULE_JOINERS)`, never as a substring (or `rules` is empty).
   `_ci_path_in_scope`: the entry stripped of whitespace and a leading `./`
   and normalised is the path, or a directory above it
-  (`path.startswith(entry + "/")`), or `fnmatch.fnmatchcase(path,
-  entry)`; `.` is no scope (a grounded entry is never `.`).
+  (`path.startswith(entry + "/")`), or, only for an entry holding `*` or
+  `?` (a glob; any other entry is literal, its `[`, `]`, `{`, `}` its
+  name's own characters), `fnmatch.fnmatchcase(path, entry)`; `.` is no
+  scope (a grounded entry is never `.`).
   `_CI_FAILURE_KEY` is never covered by a licence naming rules (its text
   is leerie's). With licences and
   `_CI_FAILURE_KEY` in `outside`, the row's `failure_in_licence` is

@@ -805,6 +805,107 @@ def test_the_exclusion_the_quote_writes_alone_is_kept(leerie, world):
     assert w["measured"] == ["r1g1-post"]
 
 
+# DESIGN §8 *A licence always names files* (fourth review of #1494): an
+# empty scope is never every file, a rule is a name the check reports, and
+# a path the quote writes is literal unless it holds `*` or `?`.
+@pytest.mark.parametrize("rule,refused,licensed", [
+    pytest.param("format", ["tests/run_b.txt\tformat"], 1,
+                 id="reported_rule_covers_only_the_quotes_file"),
+    pytest.param("the", KEYS, None, id="quote_word_the_check_never_reports"),
+])
+def test_a_rule_only_licence_covers_only_the_files_its_quote_writes(
+        leerie, world, rule, refused, licensed):
+    """The review's reproduction: the task asks run_a off the format check;
+    the round ignores run_a and run_b; the worker types no scope and a rule
+    on that verified quote. An empty scope covers only what the quote
+    writes — run_a — so run_b's hidden diagnostic is put back, reported
+    again and broke `narrowed` (mode 1: kept unprobed before). A word of
+    the quote the check never reports (`the`) is no rule: the licence is
+    void and both are refused."""
+    w = world
+    w["st"].data["task"] = ASK_A
+    w["answer"] = _ask_answer(ASK_A, scope=[], rules=[rule])
+    out = _round(leerie, w, _exclude_round(w))
+    narrowed, = out["broke"]
+    assert narrowed["why"] == "narrowed"
+    assert narrowed["diagnostics"] == refused
+    row, = out["narrowing"]
+    assert row["returned"] == refused
+    assert row.get("licensed") == licensed
+    entry, = row["paths"]
+    if licensed:
+        assert entry["task_scope"] == [] and entry["task_rules"] == [rule]
+    else:
+        assert entry["task_asked"] is False
+        assert entry["task_ungrounded"] == [rule]
+        assert entry["task_licence_ungrounded"] is True
+    assert w["measured"] == ["r1g1-post", "r1g1-narrow"]
+
+
+def test_a_rule_licence_whose_quote_names_no_file_licenses_none(leerie,
+                                                                world):
+    """A quote asking a rule off that writes no path licenses no file: the
+    round that turns the rule off everywhere is probed and refused (a
+    convergence cost, never a false done)."""
+    w = world
+    ask = "Turn the format rule off; trailing spaces are fine here."
+    w["st"].data["task"] = ask
+    w["answer"] = _ask_answer(ask, scope=[], rules=["format"])
+    out = _round(leerie, w, _exclude_round(w))
+    narrowed, = out["broke"]
+    assert narrowed["diagnostics"] == KEYS
+    row, = out["narrowing"]
+    assert row["licensed"] == 0
+    assert row["paths"][0]["task_rules"] == ["format"]
+
+
+def test_a_bracketed_literal_path_is_not_widened(leerie, world):
+    """The quote names a file literally called `tests/run_[ab].txt`; the
+    round ignores run_a and run_b. The entry is that one file, not a class
+    matching run_a and run_b: both are put back and broke `narrowed`."""
+    w = world
+    ask = "Exclude tests/run_[ab].txt from the format check; it is generated."
+    w["st"].data["task"] = ask
+    w["answer"] = _ask_answer(ask, scope=["tests/run_[ab].txt"])
+    out = _round(leerie, w, _exclude_round(w))
+    narrowed, = out["broke"]
+    assert narrowed["diagnostics"] == KEYS
+    row, = out["narrowing"]
+    assert row["licensed"] == 0
+    assert row["paths"][0]["task_scope"] == ["tests/run_[ab].txt"]
+
+
+def test_an_empty_scope_licenses_only_files_the_quote_writes(leerie):
+    rec = {"cwd": "web"}
+    q = "Turn E501 off for gen/a.py, web/x.py and the vendor/ directory."
+    lic = [{"scope": [], "rules": ["E501"], "quote": q}]
+    # Read as written and under the check's cwd, as a scope entry is.
+    for key in ["gen/a.py\t3: E501 x", "vendor/x/y.py\t3: E501 x",
+                "x.py\t3: E501 x"]:
+        assert leerie._ci_licensed(rec, key, lic), key
+    for key in ["gen/b.py\t3: E501 x", "src/a.py\t3: E501 x",
+                "gen/a.py\t3: F401 x", "vendorx/y.py\t3: E501 x"]:
+        assert not leerie._ci_licensed(rec, key, lic), key
+    # No quote, or one writing no path, licenses no file.
+    assert not leerie._ci_licensed(rec, "gen/a.py\t3: E501 x",
+                                   [{"scope": [], "rules": ["E501"]}])
+    assert not leerie._ci_licensed(
+        rec, "gen/a.py\t3: E501 x",
+        [{"scope": [], "rules": ["E501"], "quote": "Turn E501 off."}])
+
+
+def test_a_scope_entry_is_a_glob_only_with_star_or_question_mark(leerie):
+    for path, entry, want in [
+            ("tests/run_a.txt", "tests/run_[ab].txt", False),
+            ("tests/run_[ab].txt", "tests/run_[ab].txt", True),
+            ("tests/run_a.txt", "tests/run_{a,b}.txt", False),
+            ("tests/run_a.txt", "tests/run_*.txt", True),
+            ("tests/run_a.txt", "tests/run_?.txt", True),
+            ("tests/run_a.txt", "tests/run_[ab]*", True),
+            ("tests/run_[x]/a.txt", "tests/run_[x]/", True)]:
+        assert leerie._ci_path_in_scope(path, entry) is want, (path, entry)
+
+
 @pytest.mark.parametrize("quote,scope,rules,want", [
     (ASK_A, ["tests/run_a.txt", "./tests/run_a.txt"], [],
      (["tests/run_a.txt", "./tests/run_a.txt"], [], [])),
@@ -827,11 +928,21 @@ def test_the_exclusion_the_quote_writes_alone_is_kept(leerie, world):
      ([], ["E501"], ["E5"])),
     ("Turn off E501 for generated code.", [], ["E5"], ([], [], ["E5"])),
     (ASK_A, [], ["t", "format"], ([], ["format"], ["t"])),
+    # A word of the quote the check never reports names no rule.
+    (ASK_A, [], ["the", "from", "check", "is"],
+     ([], [], ["the", "from", "check", "is"])),
+    (ASK_A, [], ["format", "check"], ([], ["format"], ["check"])),
+    ("Turn off E501 and W2 for gen/a.py.", ["gen/a.py"], ["E501", "W2"],
+     (["gen/a.py"], ["E501"], ["W2"])),
     ("Turn off line-too-long.", [], ["E501"], ([], [], ["E501"])),
 ])
 def test_licence_grounded_keeps_what_the_quote_writes(leerie, quote, scope,
                                                       rules, want):
-    assert leerie._ci_licence_grounded(quote, scope, rules) == want
+    """Each entry is kept only as its quote writes it, and a rule only as a
+    name the check reports too (`reported`: the hidden diagnostics' text)."""
+    reported = ["format", "3: E501 line too long", "would reformat"]
+    assert leerie._ci_licence_grounded(quote, scope, rules,
+                                       reported) == want
 
 
 def test_a_rule_licence_covers_only_its_rule(leerie, world):
@@ -843,7 +954,7 @@ def test_a_rule_licence_covers_only_its_rule(leerie, world):
     w["pre"] = _commit(w["repo"], {"tab.cfg": "on\n",
                                    "src/legacy.txt": "a\tb\n"},
                        "a start with the tab rule on")
-    ask = "Turn the tab rule off; tabs are fine in this repository."
+    ask = "Turn the tab rule off for src/legacy.txt; tabs are fine there."
     w["st"].data["task"] = ask
     post = _commit(w["repo"], {"tab.cfg": None,
                                ".fmtignore": "\n".join(RUN_TESTS) + "\n"},
@@ -964,12 +1075,14 @@ def test_licensed_reads_paths_only(leerie):
     for rule, text in [("E5", "3: E501 line"), ("t", "format"),
                        ("unused", "x (no-unused-vars)")]:
         assert not leerie._ci_licensed(
-            rec, f"gen/a.py\t{text}", [{"scope": [], "rules": [rule]}])
+            rec, f"gen/a.py\t{text}", [{"scope": ["gen/"],
+                                          "rules": [rule]}])
     for rule, text in [("E0425", "error[E0425]: no x"),
                        ("no-unused-vars", "x (no-unused-vars)"),
                        ("E501", "3: E501: line too long")]:
         assert leerie._ci_licensed(
-            rec, f"gen/a.py\t{text}", [{"scope": [], "rules": [rule]}])
+            rec, f"gen/a.py\t{text}", [{"scope": ["gen/"],
+                                          "rules": [rule]}])
 
 
 def _keep_partial_start(leerie, w, reading: dict) -> None:
@@ -1115,22 +1228,31 @@ def test_a_failure_naming_no_file_outside_the_licence_is_broke(
 
 def test_a_rule_licence_cannot_place_a_failure_naming_no_file(
         leerie, world, monkeypatch):
-    """A licence naming a rule, and a failure whose output names no file
-    and no rule: no rule name is read from leerie's own words, and a rule
-    cannot be taken out of the start the way files can — no verdict,
-    unread, and nothing broke or measured for it."""
+    """A licence naming rules, and a failure whose output names no file and
+    no rule: no rule name is read from leerie's own words, so no rule the
+    worker typed is one the check reports — the licence is void and the
+    failure goes to the probe like any unlicensed narrowing, failing again
+    and broke `narrowed` (never kept on the worker's word). A licence
+    that does name a grounded rule still cannot take that rule out of the
+    start the way files can: no verdict."""
     w = world
     _unplaced(leerie, monkeypatch)
     w["st"].data["task"] = ASK
     w["answer"] = _ask_answer(ASK, scope=[], rules=["format", "check"])
     out = _round(leerie, w, _exclude_round(w), keep_start=False)
-    assert out["broke"] == []
-    assert out["narrowing_unread"] == {
-        "fmt": "the start's failure names no file, and the task's licence "
-               "names rules"}
+    narrowed, = out["broke"]
+    assert narrowed["diagnostics"] == [leerie._CI_FAILURE_KEY]
     row, = out["narrowing"]
-    assert isinstance(row["failure_in_licence"], str)
-    assert w["measured"] == ["r1g1-post", "r1g1-start"]
+    assert "task_asked" not in row and "failure_in_licence" not in row
+    entry, = row["paths"]
+    assert entry["task_licence_ungrounded"] is True
+    assert entry["task_ungrounded"] == ["format", "check"]
+    assert w["measured"] == ["r1g1-post", "r1g1-start", "r1g1-narrow"]
+    assert asyncio.run(leerie._ci_failure_in_licence(
+        w["st"], {}, w["repo"], [dict(GATE)], w["pre"],
+        [{"scope": ["tests/run_a.txt"], "rules": ["format"]}],
+        label="r1g1")) == ("the start's failure names no file, and the "
+                           "task's licence names rules")
     assert leerie._ci_licensed(GATE, leerie._CI_FAILURE_KEY,
                                [{"scope": [], "rules": ["check"]}]) is False
 

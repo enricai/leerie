@@ -17182,8 +17182,24 @@ the fix: mode 1); the exclusion the quote writes alone is kept with no probe
 (`test_the_exclusion_the_quote_writes_alone_is_kept`, mode 2); and
 `_ci_licence_grounded` is unit-tested over paths, `./` spellings, `.`, `/`,
 `*` and a `*` bullet, a bare prose word, a directory beside a file, a glob
-and its directory, a list spanning lines, and rules by whole token
-(`test_licence_grounded_keeps_what_the_quote_writes`, 13 cases). Every
+and its directory, a list spanning lines, and rules by whole token, a
+rule kept only as a name the hidden diagnostics' text holds too (a word of
+the quote the check never reports — `the`, `from`, `check`, `is` — dropped)
+(`test_licence_grounded_keeps_what_the_quote_writes`, 16 cases). A licence
+always names files (fourth review of #1494): on the review's reproduction —
+no scope and the rule `format` on a quote naming run_a, the round ignoring
+run_a and run_b — only run_a is licensed and run_b is put back, reported
+again and broke `narrowed`, and a quote word the check never reports (`the`)
+voids the licence so both are refused
+(`test_a_rule_only_licence_covers_only_the_files_its_quote_writes`, two
+cases, red before the fix: mode 1); a rule licence whose quote writes no
+path licenses no file (`test_a_rule_licence_whose_quote_names_no_file_licenses_none`);
+a literal path holding `[ab]` is not widened to run_a and run_b
+(`test_a_bracketed_literal_path_is_not_widened`); `_ci_licensed` with an
+empty scope reads the licence's quote, as written and under the cwd, by file
+and directory (`test_an_empty_scope_licenses_only_files_the_quote_writes`);
+and `_ci_path_in_scope` reads an entry as a glob only with `*` or `?`
+(`test_a_scope_entry_is_a_glob_only_with_star_or_question_mark`). Every
 put-back restores the start's tree entry
 (`test_commit_restoring_puts_each_path_back_whatever_was_done_to_it`:
 changed, added, deleted with its mode, mode changed, file and directory
@@ -17212,8 +17228,11 @@ files: an asked exclusion is kept with no probe
 (`test_an_asked_exclusion_of_a_check_naming_no_file_is_kept`, mode 2), P1
 on such a check is broke on the failure
 (`test_a_failure_naming_no_file_outside_the_licence_is_broke`), and a
-licence naming rules leaves it unread, no rule name read from leerie's own
-words (`test_a_rule_licence_cannot_place_a_failure_naming_no_file`); a
+licence naming rules is void there — no rule name is read from leerie's own
+words, so no typed rule is one the check reports — and the failure is
+probed and broke `narrowed`, while a licence that does name a grounded rule
+still gives no verdict on it
+(`test_a_rule_licence_cannot_place_a_failure_naming_no_file`); a
 diagnostic ratchet's start that is not whole and that nothing settles is unread
 (`test_a_ratchets_partial_start_nothing_settles_is_unread`); a commit
 staging's repository no longer holds is not shipping

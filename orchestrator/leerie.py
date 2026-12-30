@@ -72929,8 +72929,11 @@ def _ci_reading_unmeasured(rec: dict, res: object) -> bool:
 
 def _ci_path_in_scope(path: str, entry: str) -> bool:
     """Whether repository path `path` lies in licence scope `entry`: the
-    path itself, a directory above it or a glob matching it (`fnmatch`,
-    whose `*` crosses `/`). A grounded entry is never `.`
+    path itself, a directory above it or, for an entry holding `*` or `?`,
+    a glob matching it (`fnmatch`, whose `*` crosses `/`). Any other entry
+    is literal (DESIGN §8 *A licence names only what its quote names*): its
+    `[`, `]`, `{` and `}` are a file name's characters, never a class that
+    matches other files. A grounded entry is never `.`
     (`_ci_licence_grounded`), so `.` is no scope. Paths only, every
     language and tool."""
     s = entry.strip()
@@ -72939,7 +72942,19 @@ def _ci_path_in_scope(path: str, entry: str) -> bool:
     if not norm or norm == ".":
         return False
     return (path == norm or path.startswith(norm + "/")
-            or fnmatch.fnmatchcase(path, s))
+            or (any(c in s for c in "*?") and fnmatch.fnmatchcase(path, s)))
+
+
+def _ci_path_and_parents(path: str) -> list[str]:
+    """`path` and every directory above it, each with a trailing `/`
+    (`a/b/c.txt` → `a/b/c.txt`, `a/b/`, `a/`): the spellings in which a
+    quote can write the file; the root is no directory a quote names.
+    Paths only."""
+    out = [path]
+    while os.path.dirname(path) not in ("", "/", path):
+        path = os.path.dirname(path)
+        out.append(path + "/")
+    return out
 
 
 # DESIGN §8 *A licence names only what its quote names* (#1485): the
@@ -72973,31 +72988,41 @@ def _ci_token_in(token: str, text: str, joiners: str) -> bool:
     return False
 
 
-def _ci_licence_grounded(quote: str, scope: list[str], rules: list[str]
+def _ci_path_written(entry: str, quote: str) -> bool:
+    """Whether `quote` writes path `entry` (DESIGN §8 *A licence names only
+    what its quote names*): it holds a letter or digit and a spelling of
+    it holding a path character — as written, normalised, with a trailing
+    `/` or a leading `./` — is a whole token of the quote (`_ci_token_in`,
+    `_CI_PATH_JOINERS`), so a bare word of prose writes no directory and
+    `.`, `/` or `*` no path. Strings only, every language and tool."""
+    s = entry.strip()
+    norm = os.path.normpath(s[2:] if s.startswith("./") else s)
+    if not any(c.isalnum() for c in norm):
+        return False
+    return any(any(c in sp for c in "/.*?[")
+               and _ci_token_in(sp, quote, _CI_PATH_JOINERS)
+               for sp in (s, norm, norm + "/", "./" + norm,
+                          "./" + norm + "/"))
+
+
+def _ci_licence_grounded(quote: str, scope: list[str], rules: list[str],
+                         reported: list[str]
                          ) -> tuple[list[str], list[str], list[str]]:
     """`(scope, rules, dropped)`: what of a typed licence its verified
     `quote` itself writes (DESIGN §8 *A licence names only what its quote
-    names*). A scope entry is kept when it holds a letter or digit and a
-    spelling of it holding a path character — as written, normalised,
-    with a trailing `/` or a leading `./` — is a whole token of the quote
-    (`_ci_token_in`, `_CI_PATH_JOINERS`); a rule when it holds a letter
-    or digit and is a whole token of the quote (`_CI_RULE_JOINERS`).
-    Dropping never widens: when every scope entry, or every rule, named is
-    dropped, the licence is void — both empty — since an empty scope is
-    any file and empty rules any rule. `dropped` lists every entry not
-    kept, in order."""
-    def path_written(entry: str) -> bool:
-        s = entry.strip()
-        norm = os.path.normpath(s[2:] if s.startswith("./") else s)
-        if not any(c.isalnum() for c in norm):
-            return False
-        return any(any(c in sp for c in "/.*?[")
-                   and _ci_token_in(sp, quote, _CI_PATH_JOINERS)
-                   for sp in (s, norm, norm + "/", "./" + norm,
-                              "./" + norm + "/"))
-    kept_scope = [e for e in scope if path_written(e)]
+    names*). A scope entry is kept when the quote writes it as a path
+    (`_ci_path_written`); a rule when it holds a letter or digit and is a
+    whole token (`_CI_RULE_JOINERS`) both of the quote and of one of
+    `reported`, the texts of the diagnostics the narrowing hid — a name
+    the check reports, never merely a word of the quote. Dropping never
+    widens: when every scope entry, or every rule, named is dropped, the
+    licence is void — both empty. `dropped` lists every entry not kept,
+    in order."""
+    kept_scope = [e for e in scope if _ci_path_written(e, quote)]
     kept_rules = [r for r in rules if any(c.isalnum() for c in r)
-                  and _ci_token_in(r, quote, _CI_RULE_JOINERS)]
+                  and _ci_token_in(r, quote, _CI_RULE_JOINERS)
+                  and any(_ci_token_in(r, t, _CI_RULE_JOINERS)
+                          for t in reported)]
     dropped = ([e for e in scope if e not in kept_scope]
                + [r for r in rules if r not in kept_rules])
     if (scope and not kept_scope) or (rules and not kept_rules):
@@ -73009,11 +73034,14 @@ def _ci_licensed(rec: dict, key: str, licences: list[dict]) -> bool:
     """Whether vanished diagnostic `key` (file, tab, text, the file under
     check `rec`'s cwd) is one a licence covers (DESIGN §8 *A narrowing the
     task asks for is the work, not a suppression*): for some licence
-    `{scope, rules}`, its file — read under the cwd or from the repository
-    root — lies in one of `scope` (`_ci_path_in_scope`; any file when
-    `scope` is empty), and its text holds one of `rules` as a whole token
-    (`_ci_token_in`, never a substring; any rule when `rules` is empty).
-    A licence names at least one of the two (`_ci_narrowing_paths`).
+    `{scope, rules, quote}`, its file — read under the cwd or from the
+    repository root — lies in one of `scope` (`_ci_path_in_scope`), or,
+    when `scope` is empty, is written in the licence's `quote` as a path,
+    itself or a directory above it (`_ci_path_written`: an empty scope is
+    never every file, DESIGN §8 *A licence always names files*), and its
+    text holds one of `rules` as a whole token (`_ci_token_in`, never a
+    substring; any rule when `rules` is empty). A licence names at least
+    one of the two (`_ci_narrowing_paths`).
     `_CI_FAILURE_KEY` lies at the cwd and is never covered by a licence
     naming rules: its text is leerie's."""
     cwd = (rec.get("cwd") or ".").strip().rstrip("/")
@@ -73027,8 +73055,11 @@ def _ci_licensed(rec: dict, key: str, licences: list[dict]) -> bool:
             # The failure's text is leerie's, not the tool's: no rule name
             # is read from it (`_ci_failure_in_licence` decides it).
             continue
-        if ((not scope or any(_ci_path_in_scope(p, e)
-                              for p in paths for e in scope))
+        quote = str(lic.get("quote") or "")
+        if ((any(_ci_path_in_scope(p, e) for p in paths for e in scope)
+             if scope else
+             any(_ci_path_written(d, quote)
+                 for p in paths for d in _ci_path_and_parents(p)))
                 and (not rules or any(_ci_token_in(r, text,
                                                    _CI_RULE_JOINERS)
                                       for r in rules))):
@@ -73107,7 +73138,8 @@ async def _ci_narrowing_paths(st: "State", caps: dict, rec: dict,
     work, not a suppression*) — is the worker's typed `task_requires` with
     its `task_quote` found verbatim in the task text it was shown, never in
     the required items, and a `task_scope` or `task_rules` that names
-    something once each is cut to what the quote itself writes
+    something once each is cut to what the quote itself writes, a rule to
+    one the `vanished` diagnostics' text holds too
     (`_ci_licence_grounded`); the licence is those two, what
     `_ci_licensed` reads. None when the worker failed."""
     argv = rec.get("strict_argv") if not rec.get("gate") else None
@@ -73173,6 +73205,10 @@ async def _ci_narrowing_paths(st: "State", caps: dict, rec: dict,
     out: list[dict] = []
     seen: set[str] = set()
     own = set(changed)
+    # The names a rule may be: the check's own words for what it hid, never
+    # leerie's for a failure placed in no file.
+    reported = [k.partition("\t")[2] for k in vanished
+                if k != _CI_FAILURE_KEY]
     for x in (res or {}).get("narrowing") or []:
         path = os.path.normpath(str((x or {}).get("path") or "").strip())
         if path in own and path not in seen:
@@ -73187,8 +73223,8 @@ async def _ci_narrowing_paths(st: "State", caps: dict, rec: dict,
             named = bool(scope or rules)
             dropped: list[str] = []
             if found:
-                scope, rules, dropped = _ci_licence_grounded(quote, scope,
-                                                             rules)
+                scope, rules, dropped = _ci_licence_grounded(
+                    quote, scope, rules, reported)
             asked = bool(found and (scope or rules))
             entry = {"path": path, "how": str(x.get("how") or "")[:300],
                      "task_asked": asked}
