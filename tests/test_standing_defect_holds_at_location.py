@@ -232,8 +232,9 @@ def test_the_note_asks_for_the_code_on_the_defects_lines(leerie):
          "why_ships_a_defect": "reported"}
     head = leerie._format_standing_defects_note([d]).split("\n[", 1)[0]
     held = head.index(f"`reason_kind` `{leerie.STANDING_DEFECT_HOLDS}`")
-    lines = head.index("on its lines (`line`..`line_end`, or where they "
-                       "moved to on this tree)")
+    # The lines are where its code is on this tree, already placed by
+    # `_rows_on`, so the note no longer says "or where they moved to" (#1483).
+    lines = head.index("on its lines (`line`..`line_end`) in the file")
     elsewhere = head.index("such as a name or a signature found elsewhere "
                            "in the file, is no answer")
     assert held < lines < elsewhere < head.index("One that does not hold")

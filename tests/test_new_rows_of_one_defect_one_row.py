@@ -153,9 +153,11 @@ def test_a_reported_row_and_a_set_aside_of_one_defect_are_one_row(
     rec = _redecide(leerie, w, m, e)
     # The group's one row keeps the set-asides' item (#1007) and both
     # findings' words (#1376).
+    # It carries the code at its line on the commit it judged (#1483).
     assert rec["residual_defects"] == [
         dict(leerie._residual_defect_row(row), item=0,
-             member_claims=[SHIPPED["explanation"], AGAIN["explanation"]])]
+             member_claims=[SHIPPED["explanation"], AGAIN["explanation"]],
+             quote=EMPTY["quote"], lines_of=rec["sha"])]
     assert rec["same_defects"] == {"prs-0": "reported-0",
                                    "prs-1": "reported-0"}
     assert _asked(wk) == 1
@@ -182,9 +184,11 @@ def test_open_with_a_reported_row_the_operators_yes_adds_none(
     w.st.save()
     leerie._apply_shipped_set_aside_answers(w.st)
     rec = w.st.data["conformance"]["_shipped"]
+    # It carries the code at its line on the commit it judged (#1483).
     assert rec["residual_defects"] == [
         dict(leerie._residual_defect_row(row), item=0,
-             member_claims=[SHIPPED["explanation"], AGAIN["explanation"]])]
+             member_claims=[SHIPPED["explanation"], AGAIN["explanation"]],
+             quote=EMPTY["quote"], lines_of=rec["sha"])]
     assert rec["open_set_asides"] == []
 
 

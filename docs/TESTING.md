@@ -3539,6 +3539,56 @@ the review quote as written tried fails 1. The `holds` tests of
 `tests/test_standing_defect_answered_by_id.py` quote the defect's own line,
 and pass unchanged.
 
+### A carried defect is read where its code is on the tree read (#1483)
+
+`tests/test_defect_located_on_tree.py` pins DESIGN §9 *A location is of one
+tree; on another it is where its code is*, on real git and the real
+functions (the State's `_run_repo` names a real repository). The flagged
+code is found at line 2 of one commit, then moves to line 9 and line 12 as
+later commits add lines above it. Paths: a conformer row recorded on the
+tree it judged carries that line's text and that tree (`_rows_anchored`),
+a review row's lines become where its quote stands there, a blank line
+carries none; the row's lines on a later commit are where its code is
+(12), its lines then of that tree, and a fix attempt that rewrote the line
+in place is carried from the row's own tree onto the rewritten line, where
+a `holds` quoting it is an answer; git blame on the commit a re-drive
+group left names the moved code's own writer, not the commit that moved it
+(`_defect_writers`); a `holds` after two carries is checked on the moved
+code, never on what now sits at the old number, and a row its code places
+nowhere on the shipped tree (no `lines_of` to carry from) is located by
+its whole file there; a review finding the row
+was found on is matched on one tree (its lines carried from its review's
+commit, or, that commit unknown, where its quote stands on the row's
+tree), keeps an unanswered row while its quote is in the shipped file and
+lets it leave once gone, and a finding elsewhere in the file is not its;
+the round's note shows the row at its new lines with its code; and, on the
+real `_run_final_conformance` / `_redecide_final_defects` path of
+`tests/test_defect_standing_from_shipped_tree.py`'s harness, a standing row
+recorded without `lines_of` (as an operator's answer adds one) is anchored
+on its record's tree, so after its line is rewritten in place a `holds`
+quoting the new line keeps it and the run is `unconverged`. On origin/main
+the file errors at setup (`_rows_anchored` does not exist); driven by hand
+on one repository, main names the mover as the writer, rejects the `holds`
+on the moved code and matches no review finding across trees, where this
+branch gives none, accepts and matches one. Mutations: relocation off
+fails 5; the review match back on any line of the file fails 1; no carry
+from `lines_of` fails 2; standing rows not anchored fails 1 (the defect
+leaves); a placed row's `lines_of` left as it was fails 2; no placement by
+quote when the review's commit is unknown fails 1; the `holds` check
+deciding "no lines" from the recorded row rather than the placed one fails
+1. Counting a finding
+neither placement puts on the row's tree as one it was found on fails 2 in
+`tests/test_final_defects_of_the_shipping_tree.py` (a set-aside the
+re-drive met keeps its standing defect through a review quote that is not
+on that defect's tree). Its existing neighbours' exact-row assertions now
+also pin each new row's `quote` and `lines_of`
+(`tests/test_new_rows_of_one_defect_one_row.py`,
+`tests/test_set_aside_restating_standing_defect_one_row.py`,
+`tests/test_unanswered_finding_is_a_defect.py`), and
+`tests/test_standing_defect_holds_at_location.py` reads the note's
+location sentence without "or where they moved to on this tree": the lines
+it is shown are already where the code is.
+
 ### A set-aside linked to a standing defect adds no row of its own (#789)
 
 `tests/test_set_aside_restating_standing_defect_one_row.py` pins DESIGN §9
