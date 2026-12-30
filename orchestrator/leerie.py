@@ -55932,10 +55932,18 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
                         "change a re-drive round may keep can close: it was "
                         "handed to a re-drive worker once, then settled "
                         f"({got.get('reason')})")
-    for _alias, holder in _repo_holders(st.data):
-        for conflict in _redrive_conflicts(holder.get("delivery_redrive")):
-            if conflict.get("reason"):
-                reasons.append(str(conflict["reason"]))
+    # A conflict's defects are named where their code is on the tree that
+    # ships, its repository's, not on the round's commit its sentence was
+    # first written on (DESIGN §9 *A carried defect is reported where its
+    # code is on the tree the report is of*; #1481).
+    for alias, holder in _repo_holders(st.data):
+        with (_bound_repo(alias) if alias else contextlib.nullcontext()):
+            ship = _shipping_commit(st)
+            for conflict in _redrive_conflicts(
+                    holder.get("delivery_redrive")):
+                text = _redrive_conflict_text(st, conflict, ship)
+                if text:
+                    reasons.append(text)
     # Each repository's final conformance (`_repo_holders`), bound, so its
     # record and `_keyed` read that repository's tree that ships.
     for alias, _holder in _repo_holders(st.data):
@@ -96138,10 +96146,18 @@ async def _apply_set_aside_answers(st: "State", caps: dict,
                     if isinstance(d, dict)]
         with (_bound_repo(alias) if alias is not None
               else contextlib.nullcontext()):
+            # Each row anchored on the pass's tree, the record that holds
+            # it (`_rows_anchored`); the judge is shown the candidates as
+            # prompt rows, as `_restatement_prompt` shows the standing ones
+            # (DESIGN §9 *A relocation field reaches no prompt*; #1483).
+            rows = dict(zip(rows, await _off_loop(
+                _rows_anchored, st, list(rows.values()),
+                str(fin.get("tree_sha") or ""))))
             try:
                 judged, groups = await _restatement_links(
-                    st, recorded, rows, caps, models, efforts,
-                    sid="restatement_judge-answers")
+                    st, recorded,
+                    {q: _defect_prompt_row(r) for q, r in rows.items()},
+                    caps, models, efforts, sid="restatement_judge-answers")
             except (WorkerError, subprocess.TimeoutExpired) as e:
                 log(f"  intent: restatement judge gave no answer "
                     f"({_brief_worker_exc(e)}) — every refused set-aside is "
@@ -111174,15 +111190,36 @@ def _own_defect_reask_note(rows: list[dict], keep_fixed: list[dict],
 
 
 def _own_defect_conflict_reason(rnd: int, gi: int, rows: list[dict],
-                                keys: list[str]) -> str:
-    """The outcome reason of an own-defect conflict (#1121)."""
-    shown = "; ".join(f"[{d.get('kind')}] {d.get('where')}" for d in rows)
+                                keys: list[str],
+                                at: Mapping[str, str] | None = None) -> str:
+    """The outcome reason of an own-defect conflict (#1121): each defect
+    named as `at` names it on the tree the report is of (`_defects_at`),
+    else without lines (`_defect_named`; #1481)."""
+    shown = "; ".join(f"[{d.get('kind')}] {_defect_at_named(d, at)}"
+                      for d in rows)
     return ("the delivery re-drive declared a conflict: round "
             f"r{rnd} g{gi}'s own lines still carry solution defect(s) {shown} "
             "after its worker was given them back once — the defect and what "
             f"the round fixed ({', '.join(keys) or 'nothing named'}) cannot "
             "both hold with the approaches tried, so the defect is not driven "
             "again — a person decides")
+
+
+def _redrive_conflict_text(st: "State", c: dict, ship: str) -> str:
+    """A delivery re-drive conflict's outcome reason on `ship`, the commit
+    the run ships: an own-defect conflict that keeps its defects' rows
+    (`defects`) has its sentence made again with each named where its code
+    is there (`_defects_at`; DESIGN §9 *A carried defect is reported where
+    its code is on the tree the report is of*; #1481); any other conflict,
+    or one recorded before its rows were kept, its `reason` as recorded
+    ("" when none)."""
+    rows = [d for d in c.get("defects") or [] if isinstance(d, dict)]
+    if c.get("own_defect") and rows:
+        return _own_defect_conflict_reason(
+            int(c["round"]), int(c["group"]), rows,
+            [str(h) for h in c.get("handed") or []],
+            _defects_at(st, rows, ship))
+    return str(c.get("reason") or "")
 
 
 def _redrive_own_defects(st: "State", before: set[str], pre_sha: str,
@@ -111237,14 +111274,22 @@ async def _own_defect_judge(leerie_dir: Path, st: "State", caps: dict,
         st.data["current_phase"] = "phase 5: delivery re-drive"
     got = await _off_loop(_redrive_own_defects, st, set(vrec["own_before"]),
                           str(vrec["pre_sha"]), head)
-    return None if got is None else {"own": got[0],
-                                     "reported": sorted(got[1])}
+    if got is None:
+        return None
+    # Each own defect named where its code is on `head`, the commit the
+    # hand-back and a conflict speak of (DESIGN §9 *A carried defect is
+    # reported where its code is on the tree the report is of*; #1481).
+    return {"own": got[0], "reported": sorted(got[1]),
+            "at": await _off_loop(_defects_at, st, got[0], head)}
 
 
 def _own_defect_hand_back(rec: dict, vrec: dict, head: str, own: list[dict],
-                          reported: Iterable[str]) -> dict:
+                          reported: Iterable[str],
+                          at: Mapping[str, str] | None = None) -> dict:
     """The hand-back (`_redrive_hand_back`) of a round's own defects `own`,
-    judged on `head` with `reported` the keys that judgment reports."""
+    judged on `head` with `reported` the keys that judgment reports; `at`
+    names each, by key, where its code is on `head` (`_defects_at`), else
+    it is named without lines (`_defect_named`; #1481)."""
     live, cleared = vrec["live"], rec.get("defects_cleared") or {}
     keep_fixed = [cleared[n["key"]] for n in live
                   if n.get("kind") == "solution_defect"
@@ -111256,14 +111301,15 @@ def _own_defect_hand_back(rec: dict, vrec: dict, head: str, own: list[dict],
                       "defects": [_solution_defect_key(d) for d in own]},
             "why": f"the judgment of its commit finds {len(own)} solution "
                    "defect(s) in lines it wrote ("
-                   + "; ".join(f"[{d.get('kind')}] {d.get('where')}"
+                   + "; ".join(f"[{d.get('kind')}] {_defect_at_named(d, at)}"
                                for d in own) + ")",
             "note": _own_defect_reask_note(own, keep_fixed, keep_notes,
                                            str(vrec["pre_sha"]))}
 
 
 def _own_defect_settle(rec: dict, ge: dict, vrec: dict,
-                       own: list[dict]) -> None:
+                       own: list[dict],
+                       at: Mapping[str, str] | None = None) -> None:
     """The own defects `own` the judgment of a round given them back once
     still reports: each the round attempted is a conflict for a person (rule
     5), paired with each note the round was handed, never handed again
@@ -111275,7 +111321,11 @@ def _own_defect_settle(rec: dict, ge: dict, vrec: dict,
     hand-back never named it (the repair wrote it anew); any other answer is
     no attempt — `in_run_test` is `_redrive_run_test_decisions`'
     question, a claim the adjudication's, `not_attempted` leaves it open.
-    A hand-back that failed showed the worker nothing: no attempt."""
+    A hand-back that failed showed the worker nothing: no attempt. `at`
+    names each where its code is on the round's commit (`_defects_at`); the
+    conflict keeps its defects' rows and the keys it was handed, so the
+    outcome names each on the tree that ships (`_redrive_conflict_text`;
+    #1481)."""
     entry = ge["own_defect_reasks"][-1]
     if entry.get("error"):
         return
@@ -111289,11 +111339,13 @@ def _own_defect_settle(rec: dict, ge: dict, vrec: dict,
     rnd, gi = int(vrec["round"]), int(vrec["group"])
     keys = [_solution_defect_key(d) for d in own]
     handed = sorted({str(n["key"]) for n in vrec["live"] if n.get("key")})
-    reason = _own_defect_conflict_reason(rnd, gi, own, handed)
+    reason = _own_defect_conflict_reason(rnd, gi, own, handed, at)
     rec.setdefault("conflicts", []).append(
         {"pairs": [[k, h] for k in keys for h in handed] or
                   [[k, f"r{rnd}g{gi}"] for k in keys],
-         "round": rnd, "group": gi, "own_defect": True, "reason": reason})
+         "round": rnd, "group": gi, "own_defect": True, "reason": reason,
+         "defects": [_residual_defect_row(d) for d in own],
+         "handed": handed})
     log(f"  WARNING: {reason}")
     # The conflict's other side is the item whose fix the defect was the
     # price of: its probe is contested by the item, so no later probe of
@@ -118971,11 +119023,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     {"sha": post_sha, "keys": [_solution_defect_key(d)
                                                for d in judged["own"]]}]
                 if ge.get("own_defect_reasks"):
-                    _own_defect_settle(rec, ge, vrec, judged["own"])
+                    _own_defect_settle(rec, ge, vrec, judged["own"],
+                                       judged.get("at"))
                 else:
                     back = _own_defect_hand_back(
                         rec, vrec, post_sha, judged["own"],
-                        judged["reported"])
+                        judged["reported"], judged.get("at"))
         if back is not None:
             if followed:
                 vrec["keeps"] = keeps
@@ -122911,10 +122964,19 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             "on the integrated tree but --skip-completeness-check is set — "
             "surfaced as advisory, run not blocked")
         final_defects = []
-    for d in final_defects:
+    # Each row anchored on the tree this record is of, and named where its
+    # code is there (DESIGN §9 *A carried defect is reported where its code
+    # is on the tree the report is of*; #1481, #1483).
+    final_tree = str((post_stamp if post_taken else pre_tree) or "")
+    final_rows = await _off_loop(
+        _rows_anchored, st, [_residual_defect_row(d) for d in final_defects],
+        final_tree)
+    final_at = await _off_loop(_defects_at, st, final_rows, final_tree)
+    for d in final_rows:
         warnings.append(
             "unfixed after the last round — handed to the delivery "
-            f"re-drive: [{d.get('kind')}] {(d.get('where') or '').strip()}: "
+            f"re-drive: [{d.get('kind')}] "
+            f"{final_at[_solution_defect_key(d)]}: "
             f"{(d.get('concrete_case') or '').strip()}")
 
     # Zero rounds ran: the last measurement stands in for the result.
@@ -122936,11 +122998,8 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     }
     if timed_out_final:
         final_rec["unmeasured_axes"] = timed_out_final
-    if final_defects:
-        final_rec["residual_defects"] = await _off_loop(
-            _rows_anchored, st, [_residual_defect_row(d)
-                                  for d in final_defects],
-            final_rec["tree_sha"])
+    if final_rows:
+        final_rec["residual_defects"] = final_rows
     if any(k["risks"] for k in kept_rounds):
         final_rec["rounds"] = [{"round": k["round"], "risks": k["risks"]}
                                for k in kept_rounds if k["risks"]]
@@ -122975,8 +123034,8 @@ def _defect_identity(d: dict) -> tuple[str, str, str]:
 def _format_final_defects_note(defects: list[dict]) -> str:
     """The next final-conformer round's note: the previous round's
     solution defects it reported and did not fix, typed (DESIGN §9,
-    final-tree pass)."""
-    rows = [_residual_defect_row(d) for d in defects]
+    final-tree pass), each as its prompt row (`_defect_prompt_row`)."""
+    rows = [_defect_prompt_row(d) for d in defects]
     return ("UNFIXED SOLUTION DEFECTS: the previous round of this pass "
             "reported these solution_defects and did not fix them. Fix each "
             "at its root in this round and report it with fixed: true; one "
@@ -123043,7 +123102,8 @@ def _final_defects_record(st: "State") -> tuple[dict, str] | None:
 def _residual_defects_reason(st: "State") -> str | None:
     """The outcome reason for the final conformance's residual solution
     defects (DESIGN §6 *The run outcome is decided once*), or None: of the
-    record `_final_defects_record` names."""
+    record `_final_defects_record` names, each named where its code is on
+    the tree that ships (`_defect_at` on `_shipping_commit`; #1481)."""
     got = _final_defects_record(st)
     if got is None:
         return None
@@ -123052,7 +123112,11 @@ def _residual_defects_reason(st: "State") -> str | None:
             if isinstance(d, dict)]
     if not rows:
         return None
-    shown = "; ".join(f"[{d.get('kind')}] {d.get('where')}: "
+    # Each named where its code is on the tree that ships, whatever tree the
+    # record read (DESIGN §9 *A carried defect is reported where its code is
+    # on the tree the report is of*; #1481).
+    ship = _shipping_commit(st)
+    shown = "; ".join(f"[{d.get('kind')}] {_defect_at(st, d, ship)}: "
                       f"{str(d.get('concrete_case') or '')[:200]}"
                       for d in rows[:3])
     more = f" (+{len(rows) - 3} more)" if len(rows) > 3 else ""
@@ -123077,8 +123141,9 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
     """The re-decision's note on the pass's standing solution defects
     (DESIGN §9 *The final conformance's verdict is of the tree that
     ships*): each typed, with its id `defect-<j>`, to be judged on this
-    tree, its lines where its code is on it (`_rows_on`; #1483)."""
-    rows = [{"defect_id": f"defect-{j}", **_residual_defect_row(d)}
+    tree, its lines where its code is on it (`_rows_on`; #1483), each as
+    its prompt row (`_defect_prompt_row`)."""
+    rows = [{"defect_id": f"defect-{j}", **_defect_prompt_row(d)}
             for j, d in enumerate(defects)]
     return ("UNFIXED SOLUTION DEFECTS: an earlier look at this run's change "
             "reported these solution_defects and the run did not fix them "
@@ -123088,8 +123153,10 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
             "it in `set_aside` with its `defect_id` as `finding_id`, "
             f"`reason_kind` `{STANDING_DEFECT_HOLDS}`, and as `quote` the "
             "exact code that still has the defect, at its location: on its "
-            "lines (`line`..`line_end`) in the file its `file` names (in "
-            "any file of this tree when it has no `file`) — a "
+            "lines (`line`..`line_end`) in the file its `file` names "
+            "(anywhere in that file when it has no lines; in any file of "
+            "this tree when it has no `file` or that file is not in this "
+            "tree) — a "
             f"`{STANDING_DEFECT_HOLDS}` whose quote is not on those lines, "
             "such as a name or a signature found elsewhere in the file, is "
             "no answer — and do not report it "
@@ -123119,7 +123186,8 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
 
 
 def _residual_defect_row(d: dict) -> dict:
-    """A solution defect as every record and note of them keeps it: its
+    """A solution defect as every record of them keeps it (a prompt shows
+    it as `_defect_prompt_row`): its
     words (with `member_claims`, the words of the findings grouped into
     it, #1376) and its typed location (DESIGN §9 *A defect's location is
     typed*), the lines, the required item and the contract anchor only
@@ -123172,25 +123240,20 @@ def _defect_quoted(d: dict) -> bool:
 def _defect_on(git: list[str], d: dict, rev: str, text: str | None) -> dict:
     """Solution defect `d` read on `rev`, whose file at its `file` is `text`
     (None: no such file), in the repository `git` names: with its code
-    (`_defect_quoted`), its `line`/`line_end` where its `quote` stands
-    there, searched from its typed lines first as a review finding's is
-    (`_review_quote_lines`), else its lines carried from the tree they are
-    of (`lines_of`) through the diff (`_lines_carried`), `lines_of` then
-    `rev`; else none — its whole file is then where it is; with no code,
-    `d` as it is (DESIGN §9 *A location is of one tree; on another it is
-    where its code is*; #1483)."""
+    (`_defect_quoted`), placed there by the one rule (`_code_placed`, from
+    `lines_of`, the tree its lines are of) — its `line`/`line_end` and
+    `lines_of` then of `rev`; unplaced, with no lines, its whole file where
+    it is; with no code, `d` as it is (DESIGN §9 *A location is of one tree;
+    on another it is where its code is*; #1483)."""
     if not _defect_quoted(d):
         return d
     path, lo, hi = _defect_location(d)
-    sp = (None if text is None else _review_quote_lines(
-        text, {"quote": d["quote"], "line_start": lo, "line_end": hi}))
-    at = ((sp[0] + 1, sp[1]) if sp is not None else
-          _lines_carried(git, d["lines_of"], rev, path, lo, hi or lo)
-          if text is not None and d.get("lines_of") else None)
+    at = _code_placed(git, path, d["quote"], lo, hi,
+                      str(d.get("lines_of") or ""), rev, text)
     out = {k: v for k, v in list(d.items())
            if k not in ("line", "line_end")}
-    return out if at is None else {**out, "line": at[0], "line_end": at[1],
-                                   "lines_of": rev}
+    return ({**out, "line": at[0], "line_end": at[1], "lines_of": rev}
+            if isinstance(at, tuple) else out)
 
 
 def _rows_on(st: "State", rows: list[dict], rev: str) -> list[dict]:
@@ -123203,25 +123266,109 @@ def _rows_on(st: "State", rows: list[dict], rev: str) -> list[dict]:
 def _rows_anchored(st: "State", rows: list[dict], rev: str) -> list[dict]:
     """`rows` recorded as of `rev`, the tree they judged: each with lines
     and no `lines_of` given its code there and `lines_of` `rev` — its
-    `quote` (a review finding's) at the lines it stands on in `rev`'s file,
-    or, with none, the text of its lines there when not blank. What locates
-    a row on a later tree (`_defect_on`; DESIGN §9 *A location is of one
-    tree; on another it is where its code is*; #1483)."""
+    `quote` (a finding's) at the lines it stands on within its typed lines
+    in `rev`'s file, else at its one place there (`_quote_placed`; standing
+    at neither, the row is left as it is), or, with none, the text of its
+    lines there when not blank. What locates a row on a later tree
+    (`_defect_on`; DESIGN §9 *A location is of one tree; on another it is
+    where its code is*; #1483)."""
     out = []
     for d in rows:
         path, lo, hi = _defect_location(d)
         text = (_blob_at(st, rev, path) if lo is not None
                 and not d.get("lines_of") else None)
         sp = (None if text is None or not _defect_quoted(d) else
-              _review_quote_lines(text, {"quote": d["quote"],
-                                         "line_start": lo, "line_end": hi}))
+              _quote_placed(text, d["quote"], lo, hi))
         code = ("" if text is None or _defect_quoted(d) else
                 "\n".join(text.split("\n")[lo - 1:hi]))
-        out.append({**d, "line": sp[0] + 1, "line_end": sp[1],
-                    "lines_of": rev} if sp is not None else
+        out.append({**d, "line": sp[0], "line_end": sp[1], "lines_of": rev}
+                   if isinstance(sp, tuple) else
                    {**d, "quote": code, "lines_of": rev}
                    if _ws_norm(code) else d)
     return out
+
+
+# The fields of a solution defect that only locate it on another tree: the
+# code at its lines and the tree they are of (DESIGN §9 *A relocation field
+# reaches no prompt*; #1481, #1483). No worker's prompt shows them
+# (`_defect_prompt_row`).
+_DEFECT_RELOCATION_FIELDS = ("quote", "lines_of")
+
+
+def _defect_prompt_row(d: dict) -> dict:
+    """`_residual_defect_row(d)` as a worker's prompt shows it — the one row
+    shape a defect row reaches any prompt as, on every side (the rows asked
+    about and the rows they are compared with): without
+    `_DEFECT_RELOCATION_FIELDS` (DESIGN §9 *A relocation field reaches no
+    prompt*; #1483)."""
+    return {k: v for k, v in _residual_defect_row(d).items()
+            if k not in _DEFECT_RELOCATION_FIELDS}
+
+
+def _defect_worded(d: dict, loc: str) -> str:
+    """`loc`, where a report names solution defect `d`, with the words `d`
+    was reported with (`where`), labelled as where it was found — words,
+    never parsed for a location (DESIGN §9 *A carried defect is reported
+    where its code is on the tree the report is of*; #1481) — unless they
+    are empty or say no more than `loc` or its file."""
+    where = str(d.get("where") or "").strip()
+    if not where or where in (loc, _defect_location(d)[0]):
+        return loc
+    return f"{loc} (where it was found: {where})"
+
+
+def _defect_named(d: dict) -> str:
+    """A solution defect named without lines: its typed `file`, else its
+    `where` (a defect anchored to a required item or to the defect contract
+    has no file), with its words (`_defect_worded`). What a report says
+    where no tree is read."""
+    path = _defect_location(d)[0]
+    return _defect_worded(d, path or str(d.get("where") or "").strip())
+
+
+def _defect_at(st: "State", d: dict, rev: str) -> str:
+    """Where solution defect `d` is on `rev` (a commit or tree of the run's
+    own repository), as a report names it, with its words (`_defect_worded`;
+    DESIGN §9 *A carried defect is reported where its code is on the tree
+    the report is of*; #1481): placed there by the one rule (`_code_placed`
+    from `lines_of`), `file:a-b`; unplaced, its file and that the code it
+    was found at moved or is gone there; its file alone when it has no code
+    or no `lines_of`, `rev` or `lines_of` cannot be read, or its quote
+    stands in several places with no carry (its typed lines are of a tree
+    not read: nothing says the code left); its `where` with no `file`."""
+    path, lo, hi = _defect_location(d)
+    of = str(d.get("lines_of") or "")
+    if not path or not _defect_quoted(d) or not of or not rev:
+        return _defect_named(d)
+    git = _git_at(_run_repo(st))
+    for x in (of, rev):
+        if subprocess.run(["git", *git, "rev-parse", "--verify", "-q",
+                           f"{x}^{{tree}}"],
+                          capture_output=True, check=False).returncode:
+            return _defect_named(d)
+    at = _code_placed(git, path, d["quote"], lo, hi, of, rev,
+                      _blob_at(st, rev, path))
+    if at == "several":
+        return _defect_named(d)
+    if at is None:
+        return _defect_worded(d, f"{path} (the code it was found at is not "
+                                 "in it on this tree: moved or gone)")
+    a, b = at
+    return _defect_worded(d, f"{path}:{a}" if a == b else f"{path}:{a}-{b}")
+
+
+def _defects_at(st: "State", rows: Iterable[dict],
+                rev: str) -> dict[str, str]:
+    """`_defect_at` of each of `rows` on `rev`, by `_solution_defect_key`."""
+    return {_solution_defect_key(d): _defect_at(st, d, rev)
+            for d in rows if isinstance(d, dict)}
+
+
+def _defect_at_named(d: dict, at: Mapping[str, str] | None) -> str:
+    """Solution defect `d` as `at` (`_defects_at`, by key) names it on the
+    tree a report is of, else without lines (`_defect_named`): a record made
+    before `at` was kept has none (#1481)."""
+    return (at or {}).get(_solution_defect_key(d)) or _defect_named(d)
 
 
 def _typed_cause_paths(d: dict) -> list[str]:
@@ -123253,19 +123400,23 @@ def _defect_writers(git_args: list[str], rev: str, d: dict,
     names for its typed lines, and those that added, changed or deleted one
     of its `_defect_cause_paths`. Read from typed paths only, never from its
     words; empty when it has none or no commit of `rng` wrote it. Its lines
-    are where its code is at `rev` (`_defect_on`; #1483)."""
+    are where its code is at `rev` (`_defect_on`; #1483): unplaced there,
+    its whole file is where it is (`_defect_cause_paths`)."""
     r = subprocess.run(["git", *git_args, "rev-list", rng],
                        capture_output=True, text=True, check=False)
     ours = set(r.stdout.split()) if r.returncode == 0 else set()
     if not ours:
         return set()
     if _defect_quoted(d):
+        # Bytes, decoded: a newline-translating read makes a lone `\r` a
+        # line off every number git gives (DESIGN §12 *A line number is
+        # git's*).
         shown = subprocess.run(["git", *git_args, "show",
                                 f"{rev}:{_defect_location(d)[0]}"],
-                               capture_output=True, text=True,
-                               errors="replace", check=False)
+                               capture_output=True, check=False)
         d = _defect_on(git_args, d, rev,
-                       shown.stdout if shown.returncode == 0 else None)
+                       shown.stdout.decode("utf-8", "replace")
+                       if shown.returncode == 0 else None)
     path, lo, hi = _defect_location(d)
     out = (_blamed_commits(git_args, rev, path, lo, max(lo, hi))
            if path and lo is not None and hi is not None else set())
@@ -123428,21 +123579,30 @@ def _standing_defect_restates(res: dict, j: int, d: dict,
     return out
 
 
-def _standing_defect_review_quotes(st: "State", d: dict) -> list[dict]:
-    """The verified review findings standing defect `d` was found on: those
+def _standing_defect_review_reads(st: "State",
+                                  d: dict) -> list[tuple[dict, str]]:
+    """The verified review findings standing defect `d` was found on, each
+    with the commit its review read ("" when unknown): those
     of the whole-PR reviews (`pr_review`, `pr_review_shipped`, each not
     crashed) that are the bound repository's (`_own_repo_finding`), with a
     quote at its typed `file` whose lines overlap its lines on one tree,
-    `lines_of`, the tree `d`'s lines are of — the finding's carried there
-    from the commit its review read (`_lines_carried`), else, that commit
-    unknown or the carry unread, where its quote stands in that tree's file
-    (`_review_quote_lines`); one neither places is not on that tree (#1483).
-    Every such finding at its file when `d` has no lines or no `lines_of`.
-    Empty with no `file`."""
+    `lines_of`, the tree `d`'s lines are of — each finding placed there by
+    the one rule (`_code_placed`) from the commit its review read (by its
+    quote alone when that commit is unknown) — or whose own typed lines
+    overlap `d`'s typed lines, the numbers a conformer shown that finding
+    may have copied (of the finding's tree). One is set apart only on
+    evidence it is about other code: neither overlap, and placed away from
+    `d`'s lines or not on that tree (its file absent, its lines deleted, its
+    quote nowhere); one whose quote stands in several places with no carry
+    is kept — ambiguity never takes evidence from a defect (DESIGN §9 *A
+    location is of one tree; on another it is where its code is*;
+    #1483). Every such
+    finding at its file when `d` has no lines or no `lines_of`. Empty with
+    no `file`."""
     path, lo, hi = _defect_location(d)
     if not path:
         return []
-    of = d.get("lines_of") if lo is not None else None
+    of = str(d.get("lines_of") or "") if lo is not None else ""
     text = _blob_at(st, of, path) if of else None
     out = []
     for r in [st.data.get("pr_review"), st.data.get("pr_review_shipped")]:
@@ -123453,45 +123613,61 @@ def _standing_defect_review_quotes(st: "State", d: dict) -> list[dict]:
                     and _ws_norm(str(f.get("quote") or ""))
                     and _pr_finding_path(f) == path):
                 continue
+            read = str(_epoch_load(r.get("head")).get(_review_alias(f))
+                       or "")
             if not of:
-                out.append(f)
+                out.append((f, read))
                 continue
-            a = int(f.get("line_start") or 0)
-            read = _epoch_load(r.get("head")).get(_review_alias(f))
-            at = read and _lines_carried(
-                _git_at(_run_repo(st)), read, of, path, a,
-                max(a, int(f.get("line_end") or 0)))
-            sp = (None if at or text is None else
-                  _review_quote_lines(text, f))
-            at = at or (sp and (sp[0] + 1, sp[1]))
-            if at and not (at[1] < lo or at[0] > (hi or lo)):
-                out.append(f)
+            a, b = _review_finding_lines(f)
+            at = _code_placed(_git_at(_run_repo(st)), path, str(f["quote"]),
+                              a, b, read, of, text)
+            # Its own numbers too: a conformer shown the finding may have
+            # copied them, so `d`'s typed lines can be of the finding's
+            # tree rather than `of` — compared there, they are one tree's.
+            if (at == "several" or (isinstance(at, tuple) and not (
+                    at[1] < lo or at[0] > (hi or lo)))
+                    or (a is not None and not (b < lo or a > (hi or lo)))):
+                out.append((f, read))
     return out
 
 
-def _lines_carried(git: list[str], base: str, rev: str, path: str, lo: int,
-                   hi: int) -> tuple[int, int] | None:
-    """Lines `lo..hi` of `path` at `base`, carried to `rev` in the
-    repository `git` names (the arguments after `git`) through the diff
-    between them: a line before a changed run keeps its number, one after
-    it shifts by the run's net change, one inside it becomes that run's new
-    lines (DESIGN §9 *A location is of one tree; on another it is where its
-    code is*, #1483; §8 rule 5, #1404). None when the diff cannot be read."""
-    if base == rev:
-        return lo, hi
+def _standing_defect_review_quotes(st: "State", d: dict) -> list[dict]:
+    """The findings of `_standing_defect_review_reads(st, d)`."""
+    return [f for f, _read in _standing_defect_review_reads(st, d)]
+
+
+def _review_finding_lines(f: dict) -> tuple[int | None, int | None]:
+    """Review finding `f`'s typed lines, `(line_start, line_end)` — `(None,
+    None)` with no `line_start`."""
+    a = int(f.get("line_start") or 0) or None
+    return a, (max(a, int(f.get("line_end") or 0)) if a else None)
+
+
+def _diff_hunks(git: list[str], base: str, rev: str,
+                path: str) -> list[tuple[int, int, int, int]] | None:
+    """The changed runs of `path` from `base` to `rev` in the repository
+    `git` names (the arguments after `git`), as git's zero-context diff
+    gives them: `(old start, old count, new start, new count)` each. None
+    when the diff cannot be read."""
     r = subprocess.run(["git", "--literal-pathspecs", *git,
                         "diff", "-U0", "--no-renames", "--no-color",
                         "--no-ext-diff", base, rev, "--", path],
                        capture_output=True, check=False)
     if r.returncode != 0:
         return None
-    hunks = [(int(m.group(1)),
-              int(m.group(2)) if m.group(2) is not None else 1,
-              int(m.group(3)),
-              int(m.group(4)) if m.group(4) is not None else 1)
-             for row in _git_lines(r.stdout.decode("utf-8", "replace"))
-             if (m := _DIFF_HUNK_BOTH_RE.match(row))]
+    return [(int(m.group(1)),
+             int(m.group(2)) if m.group(2) is not None else 1,
+             int(m.group(3)),
+             int(m.group(4)) if m.group(4) is not None else 1)
+            for row in _git_lines(r.stdout.decode("utf-8", "replace"))
+            if (m := _DIFF_HUNK_BOTH_RE.match(row))]
 
+
+def _carried_through(hunks: list[tuple[int, int, int, int]], lo: int,
+                     hi: int) -> tuple[int, int]:
+    """Lines `lo..hi` carried through `hunks` (`_diff_hunks`): a line before
+    a changed run keeps its number, one after it shifts by the run's net
+    change, one inside it becomes that run's new lines."""
     def carry(x: int, last: bool) -> int:
         shift = 0
         for old, n_old, new, n_new in hunks:
@@ -123510,6 +123686,92 @@ def _lines_carried(git: list[str], base: str, rev: str, path: str, lo: int,
             shift += n_new - n_old
         return x + shift
     return carry(lo, False), carry(hi, True)
+
+
+def _all_deleted(hunks: list[tuple[int, int, int, int]], lo: int,
+                 hi: int) -> bool:
+    """Whether every line of `lo..hi` lies in a run `hunks` deletes with
+    nothing in its place: no line of them stands on the later tree."""
+    return all(any(n_new == 0 and old <= x < old + n_old
+                   for old, n_old, _new, n_new in hunks)
+               for x in range(lo, hi + 1))
+
+
+def _lines_carried(git: list[str], base: str, rev: str, path: str, lo: int,
+                   hi: int) -> tuple[int, int] | None:
+    """Lines `lo..hi` of `path` at `base`, carried to `rev` in the
+    repository `git` names (the arguments after `git`) through the diff
+    between them (`_carried_through`; DESIGN §9 *A location is of one tree;
+    on another it is where its code is*, #1483; §8 rule 5, #1404). None when
+    the diff cannot be read."""
+    if base == rev:
+        return lo, hi
+    hunks = _diff_hunks(git, base, rev, path)
+    return None if hunks is None else _carried_through(hunks, lo, hi)
+
+
+def _quote_placed(text: str, quote: str, lo: int | None = None,
+                  hi: int | None = None) -> tuple[int, int] | str | None:
+    """Where `quote` stands in `text` by its words alone: the 1-based lines
+    `(a, b)` it spans within lines `lo..hi` when it stands there, else at
+    its one place in `text`; `"several"` when it stands at more than one
+    place and not within `lo..hi`; None when `text` does not hold it. Raw
+    and with diff markers stripped (`_pr_quote_forms`), normalised as a
+    citation is (`_delivery_cite_norm`). Never its first match of several
+    (DESIGN §9 *A location is of one tree; on another it is where its code
+    is*; #1483)."""
+    lines = text.split("\n")
+    whole = _delivery_cite_norm(text)
+    several = False
+    for form in _pr_quote_forms(quote):
+        q = _delivery_cite_norm(form)
+        if not q:
+            continue
+        if lo is not None and q in _delivery_cite_norm(
+                "\n".join(lines[lo - 1:hi or lo])):
+            span = _quote_span(lines, q, lo - 1, hi or lo)
+        elif whole.count(q) == 1:
+            span = _quote_span(lines, q, 0, len(lines))
+        else:
+            several = several or q in whole
+            continue
+        if span is not None:
+            return span[0] + 1, span[1]
+    return "several" if several else None
+
+
+def _code_placed(git: list[str], path: str, quote: str, lo: int | None,
+                 hi: int | None, of: str, rev: str, text: str | None,
+                 *, standing: bool = False) -> tuple[int, int] | str | None:
+    """Where code `quote`, on lines `lo..hi` of `path` at tree `of`, is on
+    `rev`, whose file at `path` is `text` (None: no such file), in the
+    repository `git` names — the one rule every reader of a carried
+    location places it by (DESIGN §9 *A location is of one tree; on another
+    it is where its code is*; #1483). The diff decides first: the lines
+    carried from `of` through git's diff of the file (`_carried_through`),
+    narrowed to the lines `quote` stands on within them — never searched
+    for outside them. Every one of them deleted: None. No carry (no `of`,
+    no lines, or a diff not read): `quote` at its one place
+    (`_quote_placed`), `"several"` when it stands at more than one. None —
+    unplaced — when `rev` has no such file or `quote` stands nowhere.
+    `standing`: only where `quote` itself still stands — carried lines that
+    do not hold it give None (a review finding is evidence only while its
+    quoted code is on the tree, DESIGN §9 *One claim, one decision*,
+    #1064)."""
+    if text is None:
+        return None
+    hunks = (None if not of or lo is None else
+             [] if of == rev else _diff_hunks(git, of, rev, path))
+    if hunks is None:
+        return _quote_placed(text, quote)
+    hi = hi or lo
+    if _all_deleted(hunks, lo, hi):
+        return None
+    a, b = _carried_through(hunks, lo, hi)
+    within = _quote_placed("\n".join(text.split("\n")[a - 1:b]), quote,
+                           1, b - a + 1)
+    return ((a + within[0] - 1, a + within[1] - 1)
+            if isinstance(within, tuple) else None if standing else (a, b))
 
 
 def _quote_at_lines(text: str, quote: str,
@@ -123551,16 +123813,17 @@ def _standing_defect_holds_verified(st: "State", d: dict, res: dict, j: int,
     """Whether the re-decision round answered standing defect `j` (`d`)
     `STANDING_DEFECT_HOLDS` by its id with a quote of the code at the
     defect's location on `commit`, the tree that ships (#1063): standing on
-    a line of its lines there, where its code is (`_defect_on`; #1483), or
-    of the lines the review quotes it was found on stand on there
-    (`_standing_defect_review_quotes`), in the file its typed `file` names;
-    with a `file` and no lines there (none typed, or its code placed
-    nowhere), anywhere in that file; with no `file`, in a file of that tree
-    (#803). Only such a `holds` is an answer: one whose
-    quote is elsewhere — not in the file (#979), or only away from the
-    defect's lines, as a name or a signature is — is no evidence the code
-    still has the defect, and the defect is unanswered (DESIGN §9 *One
-    claim, one decision*)."""
+    a line of its lines there, placed by the one rule (`_defect_on`), or of
+    the lines the review quotes it was found on are placed on there
+    (`_standing_defect_review_reads`, `_code_placed`), in the file its typed
+    `file` names; with a `file` and no lines there (none typed, its code
+    unplaced, or a review quote in several places), anywhere in that file;
+    with no `file`, or its file not on `commit`, in a file of that tree
+    (#803, #1483). Only such a `holds` is an answer: one whose quote is
+    elsewhere — not in the file (#979), or only away from the defect's
+    lines, as a name or a signature is — is no evidence the code still has
+    the defect, and the defect is unanswered (DESIGN §9 *One claim, one
+    decision*)."""
     quotes = [str(e.get("quote") or "")
               for e in _standing_defect_answers(res, j)
               if e.get("reason_kind") == STANDING_DEFECT_HOLDS
@@ -123571,19 +123834,30 @@ def _standing_defect_holds_verified(st: "State", d: dict, res: dict, j: int,
     if not path:
         return any(_quote_in_tree(st, commit, q) for q in quotes)
     shipped = _blob_at(st, commit, path)
-    if not _ws_norm(shipped or ""):
+    if shipped is None:
+        # Its file is not on `commit` (moved to another, or deleted): the
+        # defect is unplaced there, and, as for one with no `file`, any file
+        # of that tree is where it may be (#1483).
+        return any(_quote_in_tree(st, commit, q) for q in quotes)
+    if not _ws_norm(shipped):
         return False
+    git = _git_at(_run_repo(st))
     # At no line on `commit` — none typed, or its code placed nowhere
     # there — its whole file is where it is (#1483).
-    _p, lo, hi = _defect_location(
-        _defect_on(_git_at(_run_repo(st)), d, commit, shipped))
+    _p, lo, hi = _defect_location(_defect_on(git, d, commit, shipped))
+    spans = [] if lo is None else [(lo, hi or lo)]
+    for f, read in _standing_defect_review_reads(st, d):
+        at = _code_placed(git, path, str(f["quote"]),
+                          *_review_finding_lines(f), read, commit, shipped,
+                          standing=True)
+        # A review quote in several places is at no one line there: its
+        # whole file is where it is.
+        if at == "several":
+            lo = None
+        elif isinstance(at, tuple):
+            spans.append(at)
     if lo is None:
         return any(_ws_norm(q) in _ws_norm(shipped) for q in quotes)
-    spans = [(lo, hi or lo)]
-    for f in _standing_defect_review_quotes(st, d):
-        sp = _review_quote_lines(shipped, f)
-        if sp is not None:
-            spans.append((sp[0] + 1, sp[1]))
     return any(_quote_at_lines(shipped, q, spans) for q in quotes)
 
 
@@ -123679,7 +123953,7 @@ def _standing_defect_finding(j: int, d: dict) -> dict:
     in other words — a decision on the row decides all of them (DESIGN §9
     *Every row the pass adds is asked too*; #1376) — and its typed
     location."""
-    row = _residual_defect_row(d)
+    row = _defect_prompt_row(d)
     others = row.get("member_claims") or []
     return {"finding_id": f"defect-{j}", "kind": row["kind"],
             "item": row.get("item"), "where": row["where"],
@@ -123865,7 +124139,7 @@ def _restatement_candidates(res: dict, standing: list[dict],
                 and str(d.get("concrete_case") or "").strip()
                 and not (of_pass and d.get("fixed") is True)
                 and _solution_defect_key(d) not in keys):
-            out[f"reported-{i}"] = _residual_defect_row(d)
+            out[f"reported-{i}"] = _defect_prompt_row(d)
     asides = [str(e.get("finding_id") or "").strip()
               for e in res.get("set_aside") or [] if isinstance(e, dict)]
     unanswered = ([] if of_pass
@@ -123887,7 +124161,7 @@ def _restatement_prompt(standing: list[dict],
     answered with a standing defect's id, another candidate's id, or ""."""
     return ("STANDING DEFECTS:\n"
             + json.dumps([{"defect_id": f"defect-{j}",
-                           **_residual_defect_row(d)}
+                           **_defect_prompt_row(d)}
                           for j, d in enumerate(standing)], indent=1)
             + "\n\nCANDIDATE ROWS:\n"
             + json.dumps([{"id": c, **row} for c, row in candidates.items()],
@@ -124496,8 +124770,9 @@ async def _redecision_of(leerie_dir: Path, st: State, caps: dict,
             if why_left is None:
                 kept.append(d)
                 continue
+            at = await _off_loop(_defect_at, st, d, tree)
             log(f"  final conformance (shipping tree): standing "
-                f"[{d.get('kind')}] {d.get('where')} left before the round "
+                f"[{d.get('kind')}] {at} left before the round "
                 f"— {why_left}")
         # A finding is shown only while its quote is in the shipping
         # commit's file (#1064), and the scope applies; both before the
@@ -124704,9 +124979,10 @@ async def _redecision_of(leerie_dir: Path, st: State, caps: dict,
                                    st, j, d, res, shown_findings,
                                             latest_tree, commit, claim,
                                             judged, groups)
+            at = await _off_loop(_defect_at, st, d, commit)
             if gone:
                 log(f"  final conformance (shipping tree): defect-{j} "
-                    f"[{d.get('kind')}] {d.get('where')} left — {gone}")
+                    f"[{d.get('kind')}] {at} left — {gone}")
                 # Its case is in no other record once cleared: kept for a
                 # defect the fix that cleared it wrote (DESIGN §8 rule 1;
                 # #980).
@@ -124741,7 +125017,7 @@ async def _redecision_of(leerie_dir: Path, st: State, caps: dict,
                     res, j, d, shown_findings, judged, groups)]
                 + [c for c, k in judged.items() if k == j]))
             log(f"  final conformance (shipping tree): defect-{j} "
-                f"[{d.get('kind')}] {d.get('where')} stays — "
+                f"[{d.get('kind')}] {at} stays — "
                 + (f"the same defect as {', '.join(same)}, which adds no "
                    "row of its own" if same else
                    f"required item {anchor} is not measured met on this "

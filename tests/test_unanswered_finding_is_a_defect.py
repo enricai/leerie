@@ -102,7 +102,11 @@ def test_a_finding_fixed_only_in_its_checkout_ships_as_a_defect(
     reason = leerie._residual_defects_reason(w.st)
     assert reason is not None and reason.startswith(
         "1 solution defect(s) on the tree that ships")
-    assert f"[{UNANSWERED}] src/b.ts:2-2" in reason
+    # Named where its code is on the tree that ships, with the words it was
+    # reported with (DESIGN §9 *A carried defect is reported where its code
+    # is on the tree the report is of*; #1481).
+    assert (f"[{UNANSWERED}] src/b.ts:2 (where it was found: src/b.ts:2-2)"
+            in reason)
     assert leerie._decide_outcome(w.st, any_commits=True) != "done"
 
 

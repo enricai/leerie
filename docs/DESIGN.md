@@ -32528,44 +32528,94 @@ Two further disciplines sit at the §12 axis:
   lines of the commit that review read. So a row is recorded anchored on
   the tree it judged (the pass's tree, or the commit a re-decision judged):
   its lines, its code (`quote`) and that tree (`lines_of`) all of that one
-  tree — a review finding's quote at the lines it stands on there, or, for
-  a row the conformer reports, the text of its line there, read by code.
-  Every mechanism that reads a row's lines on a tree — who wrote it (git
-  blame, §8 *Delivery re-drive* rule 1), whether it is in a test the run
-  wrote, where a `holds` quote must stand, the lines the round is shown —
-  reads them where its quote stands in its file on that tree, searched
-  from its typed lines first, as a review finding's quote is
-  (`_defect_on`). Its typed lines are only where to look first. When its
-  quote is not there — a fix attempt rewrote the line in place — its lines
-  are carried from `lines_of` through the diff (a line inside a changed
-  run becomes that run's new lines); placed either way, its lines are then
-  of the tree it was read on. A row recorded without `lines_of` — one an
+  tree — a review finding's quote where it stands within its typed lines
+  there, else at its one place in that file, or, for a row the conformer
+  reports, the text of its lines there, read by code. A finding's quote
+  that stands at neither (in several places and not at its lines, or not
+  at all) anchors nothing: the row is recorded without `lines_of`.
+  Every mechanism that reads a row's lines on another tree — who wrote it
+  (git blame, §8 *Delivery re-drive* rule 1), whether it is in a test the
+  run wrote, where a `holds` quote must stand, the lines the round is
+  shown, where a report names it — places it there by one rule
+  (`_code_placed`), and the diff decides first: its lines are carried from
+  `lines_of` through git's diff of its file (a line inside a changed run
+  becomes that run's new lines — a fix attempt that rewrote the defective
+  line in place leaves the defect on the lines that replaced it), and its
+  quote only narrows the carried lines to those it stands on within them.
+  The quote is never searched for outside the carried lines: a line like
+  `return None` or `}` stands in many places of a file, and the first of
+  them is unrelated code — placing a rewritten row there named the wrong
+  writer, showed the round the wrong line, and failed a correct `holds`
+  that quoted the right one, so the defect read as unanswered and left by
+  a code exit. Only when no carry can be made (no `lines_of`, or a diff
+  that cannot be read) does the quote alone place it, and only at its one
+  place in the file. A row is **unplaced** when its file is not on that
+  tree (moved to another file, or deleted), when every one of its lines was
+  deleted (nothing replaced it there; its code is never put onto identical
+  text elsewhere), or when no carry can be made and its quote is in several
+  places or none. Unplaced, it is at no line of its file, and the whole
+  file is its location (a blame of who wrote it reads the whole file; a
+  `holds` may quote any line of it, and, with the file gone, any file of
+  the tree, as for a defect with no file). Unplaced is never gone and
+  never fixed: no exit reads it. A row recorded without `lines_of` — one an
   operator's answer adds to a record, or one recorded before rows carried
   it — is anchored on the tree of the record that holds it when a
-  re-decision next reads its standing defects, as the tree its lines were
-  always taken to be of. Unplaced, it is at no line of that file, and the
-  whole file is its location. And the review findings a row was found on
-  are those whose lines overlap its lines on that one tree: each finding's
-  lines carried there from the commit its review read, else, that commit
-  unknown, where its quote stands in that tree's file; one neither places
-  is not on that tree. The code a conformer row carries only locates it:
-  one line, often a signature, says nothing of whether the defect is gone,
-  so it is no code exit's evidence.
-  A row with lines and no quote (recorded before rows carried one, or
-  whose line was blank) is read at its typed lines. With no lines or no
-  `lines_of`, every review finding at its file is one it was found on —
-  more of them, so it leaves later, never sooner. Measured
-  (#1483, 31 saved runs): of 51 standing rows read on a later commit than
-  the one they were found on, 28 read different code at their old numbers
-  — blame named whoever wrote that other code, and a `holds` was checked
-  against it. The narrower rules this replaces each re-located one reader
-  their own way: the `holds` check carried the lines through the diff from
-  the latest judgment's tree, which is not the tree a twice-carried row's
-  lines are of (#1063), and the code exit and the `holds` check took the
-  review findings whose lines overlapped the defect's with two trees'
-  numbers compared as one. A defect the run
-  builds from a finding on a required item — a set-aside of that item's
-  unmet finding the task refuses, say — also carries `item`, that item's
+  re-decision next reads its standing defects. And the review findings a
+  row was found on are those whose lines overlap its lines on that one
+  tree, each finding placed there by the same rule from the commit its
+  review read (by its quote alone when that commit is unknown) — or whose
+  own lines overlap the row's typed lines on the finding's tree: a
+  conformer shown a review finding may copy its numbers, so a conformer
+  row's typed lines can be of the review's tree rather than the one it
+  judged, and compared there they are one tree's numbers. A finding is set
+  apart from the row only on evidence that it is about other code: neither
+  overlap, and placed away from the row's lines or its code not on the
+  row's tree (its file absent, every line deleted, its quote nowhere in the
+  file). One
+  whose quote stands in several places with no carry is kept — ambiguity
+  never takes evidence away from a row, so it never brings a code exit
+  nearer. The code a conformer row carries only locates it: one line,
+  often a signature, says nothing of whether the defect is gone, so it is
+  no code exit's evidence. A row with lines and no quote (recorded before
+  rows carried one, or whose line was blank) is read at its typed lines.
+  With no lines or no `lines_of`, every review finding at its file is one
+  it was found on — more of them, so it leaves later, never sooner.
+  Measured (#1483, 31 saved runs): of 51 standing rows read on a later
+  commit than the one they were found on, 28 read different code at their
+  old numbers — blame named whoever wrote that other code, and a `holds`
+  was checked against it. The narrower rules this replaces each re-located
+  one reader their own way: the `holds` check carried the lines through
+  the diff from the latest judgment's tree, which is not the tree a
+  twice-carried row's lines are of (#1063); the code exit and the `holds`
+  check took the review findings whose lines overlapped the defect's with
+  two trees' numbers compared as one; and a first draft of this rule
+  searched the quote first and took its first match anywhere in the file.
+  **A carried defect is reported where its code is on the tree the report
+  is of.** Every report of where a defect is — the run's outcome and so
+  the PR's `## Unconverged`, each conflict and contested probe the delivery
+  re-drive declares and each hand-back's reason, the final conformance's
+  warnings and log — places it on the tree the report is of by the same
+  rule (`_defect_at`): placed, it is named `file:a-b` there; unplaced,
+  by its file, saying the code it was found at moved or is gone there; with
+  no `quote` or `lines_of`, or a tree that cannot be read, by its file
+  alone, never by lines of an unknown tree and never as moved. A report
+  names its `where` too, the words it was reported with, labelled as where
+  it was found (words, never parsed for a location). The outcome text is
+  decided from the typed rows on the tree that ships, not copied from a
+  sentence written on a re-drive round's commit. Before this, a defect
+  found at lines 32945-32950 was reported there on a tree that held
+  unrelated code at those lines, its own code rewritten 115 lines lower
+  (#1481).
+  **A relocation field reaches no prompt.** `quote` and `lines_of` locate
+  a row; they are evidence no judge, conformer or fixer decides on. A
+  defect row reaches a worker's prompt only as one row shape without them
+  (`_defect_prompt_row`) — on every side of every prompt: the standing
+  rows a round is shown, the rows it is asked about and the candidate rows
+  they are compared with, a refused set-aside included. A shown finding's
+  own `quote` is the finding, as every round shows it, not a row's
+  relocation field.
+  A defect the run builds from a finding on a required item — a set-aside
+  of that item's unmet finding the task refuses, say — also carries `item`, that item's
   index, typed as the file is. A defect with no `file` but an `item` is
   anchored to the item, not to code: its location is the item, and the
   item's own verdict on the tree that ships decides it (*The final
@@ -35728,14 +35778,14 @@ or without a quote, and vetoed every other way out — the adjudication of an
 the code where the defect is, on the tree that ships (#1063): found there,
 whitespace-normalised, standing on a line of the defect's location in the
 file its `file` names. That location is its lines on the tree that ships:
-where the code it carries stands there, else its lines carried from the
-tree they are of through the diff (a line before a changed run keeps its
-number, one after it shifts, one inside it becomes that run's new lines)
-(§9 *A location is of one tree; on another it is where its code is*), and
-the lines on which the verified review quotes it was found on stand there.
-A defect with a
-`file` and no lines is located by its file alone, one with no `file` by any
-file of that tree. A `holds` whose quote is elsewhere — absent from the
+its lines carried from the tree they are of through the diff (a line
+before a changed run keeps its number, one after it shifts, one inside it
+becomes that run's new lines), narrowed to where the code it carries
+stands within them (§9 *A location is of one tree; on another it is where
+its code is*), and the lines on which the verified review quotes it was
+found on stand there. A defect with a `file` and no lines, or unplaced on
+that tree, is located by its file alone; one with no `file`, or whose file
+is not on that tree, by any file of that tree. A `holds` whose quote is elsewhere — absent from the
 file (#979), or present only away from the defect's lines, as a name or a
 signature is — is no answer, the defect is unanswered, and the code exits
 apply to it as to any unanswered defect. That is no location check of the

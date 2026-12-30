@@ -219,12 +219,15 @@ def test_the_review_a_row_was_found_on_is_compared_on_one_tree(
 def test_the_round_is_shown_its_standing_rows_where_their_code_is(
         leerie, world):
     """The note the re-decision round reads shows each standing row's
-    lines on the commit it judges, with its code."""
+    lines on the commit it judges, without the code that located it."""
     [shown] = leerie._rows_on(world.st, [world.quoted], world.again)
     note = leerie._format_standing_defects_note([shown])
     assert '"line": 12' in note and '"line_end": 12' in note
     assert '"line": 2,' not in note
-    assert FLAGGED.strip() in note
+    # Its code and tree only locate it: the round is shown neither (DESIGN
+    # §9 *A relocation field reaches no prompt*).
+    assert FLAGGED.strip() not in note and world.found not in note
+    assert '"quote"' not in note and '"lines_of"' not in note
 
 
 def test_a_row_recorded_without_its_tree_is_anchored_on_its_records(
@@ -258,3 +261,186 @@ def test_a_row_recorded_without_its_tree_is_anchored_on_its_records(
     assert [leerie._solution_defect_key(r) for r in rows] == [key]
     assert rows[0]["lines_of"] == fin["tree_sha"]
     assert out == "unconverged"
+
+
+# --- The diff decides first; the quote only narrows within the carried
+# lines (the review of #1507: a quote-first search took a one-line quote's
+# first match anywhere in the file).
+
+A = "a.py"
+OTHER = ["def other():", "    x = 1", "    return None", ""]
+PAD = [f"# line {n}" for n in range(5, 46)]
+FLAGGED_NONE = "        return None"
+FOUND = [*OTHER, *PAD, FLAGGED_NONE, "# end"]
+# C rewrites line 46 in place — still the defect — and adds two lines above.
+STILL = "        return values or None  # still the defect"
+CHANGED = [*OTHER, *PAD[:-1], "# added one", "# added two", PAD[-1], STILL,
+           "# end"]
+
+
+def _write(repo: Path, files: dict[str, str | None], msg: str,
+           who: str = "t") -> str:
+    for path, text in files.items():
+        p = repo / path
+        if text is None:
+            p.unlink()
+            continue
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(text.encode())
+    run_git_cwd_first_stdout(repo, "add", "-A")
+    run_git_cwd_first_stdout(repo, "-c", f"user.name={who}", "-c",
+                             f"user.email={who}@t", "commit", "-qm", msg)
+    return run_git_cwd_first_stdout(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repeated(leerie, tmp_path, monkeypatch):
+    """The reviewer's scenario: a row at a.py:46 `        return None` on
+    the pass's tree T; C rewrites it (still defective) and adds two lines
+    above, so its line is 48; line 3, in another function, is `    return
+    None` — the same text, whitespace-normalised."""
+    repo = init_git_repo(tmp_path / "repo")
+    root = _write(repo, {"README": "r\n"}, "root")
+    t = _write(repo, {A: "\n".join(FOUND) + "\n"}, "T", "author")
+    c = _write(repo, {A: "\n".join(CHANGED) + "\n"}, "C", "fixer")
+    monkeypatch.setattr(leerie, "_run_repo", lambda st: repo)
+    st = SimpleNamespace(data={})
+    row = {"kind": "bug", "where": f"{A}:46", "concrete_case": "None leaks",
+           "why_ships_a_defect": "w", "file": A, "line": 46}
+    [anchored] = leerie._rows_anchored(st, [row], t)
+    assert (anchored["quote"], anchored["lines_of"]) == (FLAGGED_NONE, t)
+    return SimpleNamespace(repo=repo, st=st, root=root, t=t, c=c,
+                           row=anchored, git=leerie._git_at(repo))
+
+
+def _holds(leerie, quote: str) -> dict:
+    return {"set_aside": [{"finding_id": "defect-0", "quote": quote,
+                           "reason_kind": leerie.STANDING_DEFECT_HOLDS}]}
+
+
+def test_a_rewritten_one_line_row_is_carried_never_put_on_its_first_match(
+        leerie, repeated):
+    """Carry wins: the row is at 48 on C, where the line that replaced it
+    is — never line 3, the first `return None` of the file."""
+    [at] = leerie._rows_on(repeated.st, [repeated.row], repeated.c)
+    assert (at["line"], at["line_end"], at["lines_of"]) == (
+        48, 48, repeated.c)
+    assert leerie._code_placed(repeated.git, A, FLAGGED_NONE, 46, 46,
+                               repeated.t, repeated.c,
+                               "\n".join(CHANGED) + "\n") == (48, 48)
+
+
+def test_a_holds_quoting_the_carried_line_verifies_and_the_defect_stays(
+        leerie, repeated):
+    """A correct `holds` quotes line 48, the rewritten code that still has
+    the defect: it is an answer, so no code exit reads the defect as
+    unanswered — it stays, though its file changed since the pass. A
+    `holds` quoting line 3 (the same text in another function) is none."""
+    good = _holds(leerie, STILL.strip())
+    assert leerie._standing_defect_holds_verified(
+        repeated.st, repeated.row, good, 0, repeated.c)
+    assert leerie._standing_defect_cleared(
+        repeated.st, 0, repeated.row, good, {}, repeated.t, repeated.c,
+        None) is None
+    wrong = _holds(leerie, "return None")
+    assert not leerie._standing_defect_holds_verified(
+        repeated.st, repeated.row, wrong, 0, repeated.c)
+
+
+def test_blame_of_a_rewritten_row_names_the_commit_that_wrote_it(
+        leerie, repeated):
+    """Who wrote the defect on C: the fixer's commit, which rewrote line 48
+    — so its group owns it. Placed on line 3, blame named the author of
+    another function, outside the range, and no group owned it."""
+    assert leerie._defect_writers(repeated.git, repeated.c, repeated.row,
+                                  f"{repeated.t}..{repeated.c}") == {
+        repeated.c}
+
+
+def test_code_moved_to_another_file_is_unplaced_never_gone(
+        leerie, repeated):
+    """The function moves to b.py and a.py is deleted: the row is at no
+    line (its file is not on that tree), never placed on other code; a
+    `holds` quoting the moved code in b.py is an answer — the defect stays
+    — and blame reads its whole file, the commit that removed it."""
+    moved = _write(repeated.repo, {A: None, "b.py": "\n".join(CHANGED)
+                                   + "\n"}, "moves it", "mover")
+    [at] = leerie._rows_on(repeated.st, [repeated.row], moved)
+    assert "line" not in at and at["file"] == A
+    good = _holds(leerie, STILL.strip())
+    assert leerie._standing_defect_holds_verified(
+        repeated.st, repeated.row, good, 0, moved)
+    assert leerie._defect_writers(repeated.git, moved, repeated.row,
+                                  f"{repeated.c}..{moved}") == {moved}
+
+
+def test_deleted_lines_are_unplaced_never_put_on_identical_text(
+        leerie, repeated):
+    """C2 deletes line 48 outright; `    return None` still stands on line
+    3. The row is unplaced (whole file), never at line 3 or at the line
+    after the deletion."""
+    lines = [ln for ln in CHANGED if ln != STILL]
+    gone = _write(repeated.repo, {A: "\n".join(lines) + "\n"}, "deletes it")
+    [placed] = leerie._rows_on(repeated.st, [repeated.row], repeated.c)
+    assert leerie._code_placed(repeated.git, A, placed["quote"], 48, 48,
+                               repeated.c, gone,
+                               "\n".join(lines) + "\n") is None
+    [at] = leerie._rows_on(repeated.st, [placed], gone)
+    assert "line" not in at
+
+
+def test_with_no_carry_a_quote_in_several_places_is_unplaced(
+        leerie, repeated):
+    """No `lines_of` to carry from: the quote alone places a row only at its
+    one place. `return None` stands at lines 3 and 46: unplaced, its whole
+    file its location — and a review finding with that quote is kept, never
+    set apart: ambiguity takes no evidence away."""
+    text = "\n".join(FOUND) + "\n"
+    assert leerie._quote_placed(text, "return None") == "several"
+    assert leerie._quote_placed(text, "return None", 46, 46) == (46, 46)
+    assert leerie._quote_placed(text, "# line 7") == (7, 7)
+    assert leerie._quote_placed(text, "not here") is None
+    bare = {k: v for k, v in repeated.row.items() if k != "lines_of"}
+    [at] = leerie._rows_on(repeated.st, [bare], repeated.t)
+    assert "line" not in at
+    f = {"path": A, "line_start": 3, "line_end": 3, "verified": True,
+         "quote": "return None", "kind": "bug", "explanation": "e"}
+    repeated.st.data["pr_review"] = {"head": "", "findings": [f]}
+    assert leerie._standing_defect_review_quotes(repeated.st,
+                                                 repeated.row) == [f]
+    # Placed at one place away from the row's lines, it is set apart.
+    far = {**f, "quote": "x = 1"}
+    repeated.st.data["pr_review"] = {"head": "", "findings": [far]}
+    assert leerie._standing_defect_review_quotes(repeated.st,
+                                                 repeated.row) == []
+
+
+def test_line_numbers_are_gits_with_crlf_and_a_lone_cr(
+        leerie, tmp_path, monkeypatch):
+    """A file with CRLF endings and a lone `\\r` inside its first line: git
+    counts lines by `\\n` alone. The row is placed, and blamed, at git's
+    numbers — a newline-translating read made the lone `\\r` a line and put
+    blame one line off, on the next commit's line."""
+    repo = init_git_repo(tmp_path / "repo")
+    root = _write(repo, {"c.py": "a\rb\r\nx\r\n"}, "root")
+    found = _write(repo, {"c.py": "a\rb\r\nx\r\n    flagged()\r\n"},
+                   "writes the defect", "author")
+    later = _write(repo, {"c.py": "a\rb\r\nx\r\n    flagged()\r\ntail\r\n"},
+                   "adds a line after it", "later")
+    monkeypatch.setattr(leerie, "_run_repo", lambda st: repo)
+    st = SimpleNamespace(data={})
+    git = leerie._git_at(repo)
+    row = {"kind": "bug", "where": "c.py:3", "concrete_case": "c",
+           "why_ships_a_defect": "w", "file": "c.py", "line": 3}
+    [anchored] = leerie._rows_anchored(st, [row], found)
+    assert anchored["quote"].strip() == "flagged()"
+    [at] = leerie._rows_on(st, [anchored], later)
+    assert (at["line"], at["line_end"]) == (3, 3)
+    assert leerie._defect_writers(git, later, anchored,
+                                  f"{root}..{later}") == {found}
+    # A span its quote narrows: lines 2-4 on `later`, the code on line 3.
+    # Read as git counts lines, blame reads line 3 (the defect's writer);
+    # a newline-translating read narrowed it to line 4, the next commit's.
+    wide = {**anchored, "line": 2, "line_end": 4, "lines_of": later}
+    assert leerie._defect_writers(git, later, wide,
+                                  f"{root}..{later}") == {found}
