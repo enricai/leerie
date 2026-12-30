@@ -56599,6 +56599,68 @@ def _format_upstream_artifacts_for_sid(leerie_dir: Path,
     return _format_upstream_artifacts_section(payloads)
 
 
+# A planned test owner that settled with one of these statuses delivers no
+# tests, so the change it was to test is no longer its (DESIGN §9 *A change's
+# new tests have one planned owner*).
+_UNDELIVERED_OWNER_STATUSES = frozenset({"failed", "blocked", "unconverged",
+                                         "accepted_external"})
+
+
+def _planned_test_owners(leerie_dir: Path, sid: str,
+                         st: "State") -> list[dict]:
+    """The plan's subtasks that own `sid`'s new tests (DESIGN §9 *A change's
+    new tests have one planned owner*): its direct successors in the plan's
+    graph (`_build_predecessor_graph`, the scheduler's own) whose
+    `change_kind` is `test`, less any that settled without delivering. Each
+    `{id, title, success_criteria_seed, files_likely_touched}`, sorted by id.
+    Read from `plan.json`, as the upstream-artifact lookup is, so a resume
+    sees what a fresh run saw; `[]` when it is missing, unreadable or does
+    not hold `sid`."""
+    try:
+        plan = json.loads((leerie_dir / "plan.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return []
+    subtasks = plan.get("subtasks") if isinstance(plan, dict) else None
+    if not isinstance(subtasks, dict) or sid not in subtasks:
+        return []
+    preds, _, _ = _build_predecessor_graph(subtasks, quiet=True)
+    status = st.data.get("subtask_status") or {}
+    return [{"id": s,
+             "title": spec.get("title") or "",
+             "success_criteria_seed": spec.get("success_criteria_seed") or "",
+             "files_likely_touched": [f for f in spec.get(
+                 "files_likely_touched") or [] if isinstance(f, str)]}
+            for s, spec in sorted(subtasks.items())
+            if isinstance(spec, dict) and spec.get("change_kind") == "test"
+            and sid in preds.get(s, set())
+            and status.get(s) not in _UNDELIVERED_OWNER_STATUSES]
+
+
+def _format_planned_test_owners_section(owners: list[dict]) -> str | None:
+    """The `PLANNED_TEST_OWNERS:` prompt block for every worker that may add
+    tests in a subtask's tree, one JSON line per owner, or None for none.
+    Data only: what each worker may still add is its own prompt's rule."""
+    if not owners:
+        return None
+    return "\n".join(
+        ["PLANNED_TEST_OWNERS: the plan gives this change's new tests to the "
+         "subtask(s) below, which run after this one."]
+        + [json.dumps(o, sort_keys=True) for o in owners])
+
+
+async def _round_added_test_files(tree: str, start: str,
+                                  test_globs: list[str] | None) -> list[str]:
+    """The test-shaped files (`_is_test_file`) the commits `start..HEAD` in
+    `tree` added, sorted. A rename is an addition of its new path."""
+    r = await _run_proc(["git", *_tree_git_args(tree), "diff", "--no-renames",
+                         "--name-only", "--diff-filter=A", "-z",
+                         f"{start}..HEAD", "--"], cwd=tree)
+    if r.returncode != 0:
+        return []
+    return sorted({f for f in r.stdout.split("\0")
+                   if f and _is_test_file(f, test_globs)})
+
+
 def _format_upstream_artifacts_section(payloads: list[dict]) -> str | None:
     """Render upstream artifact payloads as a prompt section, or None
     if there is nothing to render. Inlines `content` verbatim — see
@@ -56831,9 +56893,10 @@ def _implementer_base_prompt(sid: str, leerie_dir: Path, caps: dict,
     """The implementer's user-prompt lines up to (not including) the
     continuation and orchestrator-note lines: the subtask spec pointer,
     `cwd_line` (what the working directory is), the evidence-gate bound,
-    the clarification gate and the provision, artifact, convention and
-    owned-region sections. Shared by `_run_implementer` (the subtask's own
-    worktree) and the delivery re-drive (the integrated staging tree)."""
+    the clarification gate and the provision, artifact, convention,
+    owned-region and planned-test-owner sections. Shared by
+    `_run_implementer` (the subtask's own worktree) and the delivery
+    re-drive (the integrated staging tree)."""
     # DESIGN §11 mid-execution clarification: the worker may exit with
     # `needs-clarification` only when --clarify is in effect. Without
     # --clarify (the default) the user has not opted into questions, so
@@ -56885,6 +56948,11 @@ def _implementer_base_prompt(sid: str, leerie_dir: Path, caps: dict,
     region_section = _format_owned_region_section(leerie_dir, sid)
     if region_section is not None:
         up.append(region_section)
+    # DESIGN §9 *A change's new tests have one planned owner*.
+    owners_section = _format_planned_test_owners_section(
+        _planned_test_owners(leerie_dir, sid, st))
+    if owners_section is not None:
+        up.append(owners_section)
     return up
 
 
@@ -59331,6 +59399,11 @@ async def _run_conformer(sid: str, leerie_dir: Path, worktree: str,
           f"RULES_FILES: {rules_paths_str}",
           f"DIFF_BASE: {diff_base} (compare with `git diff {diff_base}..HEAD`)"]
     _append_conformer_context_sections(up, blt_results, blt_scope, st)
+    # DESIGN §9 *A change's new tests have one planned owner*.
+    owners_section = _format_planned_test_owners_section(
+        _planned_test_owners(leerie_dir, sid, st))
+    if owners_section is not None:
+        up.append(owners_section)
     # DESIGN §9 *Self-reported risk is routed, not read*: the implementer's
     # disclosed risks, answered positionally via `risk_dispositions`.
     if risk_challenge is not None:
@@ -60626,6 +60699,11 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
     # conformer's own BLT/residuals came back clean (a clobber is the
     # severest residual — it tried to destroy the implementer's work).
     clobbered_files: list[str] = []
+    # The plan's owners of this change's new tests (DESIGN §9 *A change's new
+    # tests have one planned owner*): with any, a round that adds a test file
+    # is rolled back, and the next round is told why.
+    test_owners = [o["id"] for o in _planned_test_owners(leerie_dir, sid, st)]
+    owned_feedback: str | None = None
 
     # Which commands this subtask's rounds measure (DESIGN §9 *Per-subtask
     # scope: a delta proxy, not the suite*). Resolved once: the changed-file
@@ -60718,7 +60796,7 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
         # An unmeasured (timed-out) axis is no work for a conformer: with
         # nothing else asking for a round, none starts (same predicate as
         # the final pass; a green control still runs its round).
-        if (not blt_feedback and not risk_challenge
+        if (not blt_feedback and not risk_challenge and not owned_feedback
                 and not _conformance_round_needed(pre, baseline)):
             warnings.append(
                 f"conformer round {c_round}: skipped — "
@@ -60734,8 +60812,11 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
                 sid, leerie_dir, worktree, caps, st, models, efforts,
                 rules_files=rules_files, blt_results=pre,
                 blt_scope=blt_scope,
-                diff_base=run_branch, extra_feedback=blt_feedback,
+                diff_base=run_branch,
+                extra_feedback="\n\n".join(
+                    f for f in (blt_feedback, owned_feedback) if f) or None,
                 risk_challenge=risk_challenge)
+            owned_feedback = None
         except PidExhaustedError as e:
             # N22: the build/lint/test the conformer ran spawned enough
             # worker threads/processes to hit the cgroup's pids.max — a
@@ -60863,6 +60944,32 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
             # record).
             last_res["conformer_repair_rolled_back"] = True
             break
+
+        # DESIGN §9 *A change's new tests have one planned owner*: a test
+        # file this round added, where the plan gives the change's tests to
+        # another subtask, is not kept. The round's other fixes are asked for
+        # again, without it.
+        added_tests = (await _round_added_test_files(
+            worktree, before_sha, test_globs) if test_owners else [])
+        if added_tests:
+            why = (f"added test file(s) {added_tests} — planned test "
+                   f"owner(s) {test_owners} own this change's tests")
+            await _roll_back_round(
+                st, worktree, before_sha, worker="conformer",
+                label=f"{sid} round {c_round}", reason=why,
+                causes=("owned_tests",),
+                where=f"{sid} conformer rollback", branch=sub_branch)
+            last_round = c_round == caps["conformance_rounds"] - 1
+            warnings.append(
+                f"conformer round {c_round}: {why}; round rolled back"
+                + ("; no round left to make its other fixes again"
+                   if last_round else ""))
+            last_res["conformer_repair_rolled_back"] = True
+            owned_feedback = (
+                f"ORCHESTRATOR: conformer round {c_round} was rolled back: "
+                f"it {why} (PLANNED_TEST_OWNERS). Make the round's other "
+                "fixes again, adding no test file.")
+            continue
 
         tests_paths = {u.get("path") for u in
                        (last_res.get("file_updates") or [])
@@ -88994,7 +89101,7 @@ ROLLBACK_CAUSES = frozenset({
     "broke_existing_test", "regressed_met_item", "regressed_unmet_item",
     "red_merge_check",
     "unchecked_met_item", "evidence_leak", "test_gate_void",
-    "heldout_unmeasurable", "unchecked_existing_test"})
+    "heldout_unmeasurable", "unchecked_existing_test", "owned_tests"})
 
 # The round the running coroutine works for — its id and its record's
 # `commands` list — what a repository command or a memo hit is attributed to

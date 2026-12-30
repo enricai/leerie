@@ -19923,3 +19923,28 @@ it by the fallback), measured on the one commit between; with no verdict it
 takes the fallback. Two pin a probe's search: the start is measured first,
 the culprit's files name its owner, and a probe failing on the start names
 no commit, so the whole change owns it.
+
+## A change's new tests have one planned owner (#1482)
+
+`tests/test_planned_test_owners.py` (11 tests) pins DESIGN §9 *A change's new
+tests have one planned owner*. It checks `_planned_test_owners` by value: a
+`depends_on` edge and an in-plan `requires` edge each make an owner, while a
+dependent that is not a test subtask, a test subtask reached only through
+another subtask, and an owner that settled failed, blocked, unconverged or
+accepted external do not. It runs the real `_run_conformer` (with `claude_p`
+stubbed) and `_implementer_base_prompt` and reads the owner's id, title and
+success-criteria seed out of the `PLANNED_TEST_OWNERS:` block; the block holds
+data only. It then drives the real `_run_conformance_phase` over the real git
+worktree of `tests/test_run_conformance_phase.py`'s `env`, stubbing only the
+conformer worker and the measurement:
+- **owner planned:** the round that adds a test file is rolled back (cause
+  `owned_tests`, the file gone from the branch, the warning naming file and
+  owner), and the next round is told why and makes the round's documentation
+  fix again;
+- **last round:** the warning says no round is left to make its other fixes
+  again;
+- **no regression:** with no planned owner, or with an owner that failed, the
+  conformer's added test is kept, and updating an existing test file is never
+  an added test.
+On origin/main, 6 of its first 9 tests failed and the 3 that pin unchanged
+behaviour passed.

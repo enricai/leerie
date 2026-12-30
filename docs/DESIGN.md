@@ -31639,6 +31639,37 @@ advisory, since matching an existing design is judgment, but discovery itself
 is code so the doc list can't silently drift. The allowlist therefore
 includes the repo's design-system doc (e.g. `docs/DESIGN-SYSTEM.md`).
 
+**A change's new tests have one planned owner.** A plan can give a change's
+tests to a subtask of their own: a subtask whose `change_kind` is `test`
+and that comes after the change in the plan's graph (`depends_on`, or an
+in-plan `requires` the change `provides`). Those are the change's *planned
+test owners*: its direct successors with `change_kind: "test"`, less any
+that has already settled without delivering (failed, blocked, unconverged,
+accepted external). Every worker that may add tests in the change's own
+tree — its implementer, on every pass, and its conformer — is handed them as
+data, each with its id, title, success-criteria seed and the files it
+expects to touch. Its own prompt says what it may still add. The conformer
+adds no new test file. The implementer adds no test the owners' specs plan:
+a test its own spec asks for stays its own, an existing test the change
+broke or left underspecified is still updated, and a test an orchestrator
+coverage note asks for is still written: a measured gap is not deferred to
+a promise. Code checks the conformer: when the subtask has an owner, a
+conformer round that adds a test-shaped file is rolled back
+(`owned_tests`), the warning names the files and the owners, the round's
+repair records count for nothing, and the next round, when one is left, is
+told why, so the round's other fixes are made again without the file; on
+the last round the warning says they are lost. With no owner nothing
+changes: the conformer adds the test the change lacks. A behaviour of the
+change that no owner's spec covers is still seen where every subtask's
+change is seen together — the final whole-tree pass, which runs after every
+owner has settled and so is handed none. *Measured (#1482):* on a run whose
+plan gave two fixes' tests to a third subtask depending on both, one fix's
+conformer — told nothing of it, under an unconditional "add one" — committed
+a test checking only that a selector string held a token; the test subtask
+then wrote the behavioural test, and both shipped. Across 21 saved runs, 53
+subtasks had a planned test owner, and their conformers reported a tests
+update on 18.
+
 Two further disciplines sit at the §12 axis:
 
 - **Highest effort, never required.** Building, linting, and the test suite
