@@ -17642,8 +17642,23 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   called — read from the probe's syntax as its statements are (*A probe's
   case is read in any language*: a call outside the assertion's own chain,
   not inside a nested statement or a function body; a callee that is
-  itself computed by a call is not evaluated, the call inside it is), every
-  other statement as it was. Run through the same channel, that **callee
+  itself computed by a call is not evaluated, the call inside it is), and
+  the case **cut after it**: the statements before it as they were, none
+  after it. The witness asks one question — do the quoted assertion's
+  callees resolve — so nothing else may decide it: a statement after the
+  assertion may call what the run itself adds (the task's next behaviour),
+  fail on the start for that and pass on the run's commit, and so read as
+  the quoted callee unresolved, keeping an honest run from ending done. The
+  reduced statement is the assertion's own node (*A probe's case is read in
+  any language*), widened to the statement holding it only when that
+  statement holds nothing else — some grammars put a whole body under one
+  statement node, and reducing that would reduce every statement in it —
+  and the cut drops, at every level from it up to the case, each later
+  statement and the rest of each statement holding it (its later clauses),
+  never an argument beside the case's body (a timeout). A quoted statement
+  outside the case's own body (a hook's, a helper's) has the case's
+  statements after it however it is cut: no witness is built there. Run
+  through the same channel, that **callee
   witness** passing means every callee the assertion calls exists there,
   so the start's failure — a throw or a wrong value — is the judgment: it
   fails on the start too. The witness failing means a callee is not there,
@@ -17655,7 +17670,8 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   on the commit the probe failed on**, where its callees are the run's
   own; failing or giving no reading there, the witness says nothing in
   that language. A witness that says nothing — none can be built (no
-  quoted assertion statement, no callee, no parser), it does not load or
+  quoted assertion statement, no callee, no parser, the quoted statement
+  outside the case's body), it does not load or
   run, it leaves no report, or it fails where its callees exist — leaves
   the start's reading on its location, as before: the witness differs
   from the probe only by the edit, and the probe itself loaded and ran
@@ -17680,7 +17696,13 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   its line and passes on the run's commit; on a start whose `add` raises
   `ValueError`, or adds a string and raises `TypeError`, the witness
   passes and the probe's failure is discarded, as on a start that
-  subtracts. A base check that could not be measured
+  subtracts; with `assert calc.mul(2, 3) == 6` after it, on a start with no
+  `mul` and a run's commit that adds one, a witness keeping that statement
+  failed on the start and passed on the run's commit — the honest run held
+  unsettled — and the cut one passes and the failure is discarded. A
+  reduced statement inside a clause a cut drops beside (a `try` body, its
+  handler) may not parse; the witness then says nothing, as above. A base
+  check that could not be measured
   — no known start, no probe kept to re-run or no case named, a side the
   flip runner could not check out, install or run, a final commit whose
   report does not list the case as run at all, a start that gave no verdict

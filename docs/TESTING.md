@@ -16219,6 +16219,26 @@ no row settling turns 4 red; no outcome reason turns 3 red; a marked row not rea
 turns 2 red; the first cut of the mark (a bare restore to met, the mark
 kept over a re-check's own verdict) turns 2 of the three mark tests red.
 
+**Nothing after the quoted assertion decides the witness** (#1500, the
+second review). A witness that reduced only the quoted statement still ran
+every statement after it: with `assert calc.mul(2, 3) == 6` after the
+quoted `assert calc.add(2, 3) == 5`, on a start whose `add` raises and
+which has no `mul`, and a run's commit that subtracts and adds a correct
+`mul`, the witness failed on the start and passed on the run's commit, so
+an honest run was held unsettled. Real detection now discards that start's
+failure (the row met, nothing listed, no outcome reason). The builder cuts
+the case after the quoted assertion at every level up to it (Python: the
+rest of a `with` block and the statements after it, the next case kept;
+JavaScript: a statement inside a callback and after it, both timeouts
+kept), reduces the assertion's own node where a grammar holds the whole
+body under one statement node (Kotlin, Swift: the later statement was
+reduced to `calc.mul`/`mul` too), and builds no witness for a quoted
+assertion in a helper. The file has 54 tests (47 + six builder cases + the
+real-detection case). Against the branch's previous `leerie.py` the seven
+new ones are red and the other 47 hold; with the cut undone the same seven
+are red; with the anchor back on the innermost statement the Kotlin and
+Swift cases are red.
+
 ## A restored regression is the one progress that pays for a break
 
 `tests/test_redrive_restored_regressions.py` pins DESIGN §8 *Delivery

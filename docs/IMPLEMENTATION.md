@@ -16158,17 +16158,26 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   assertion whose callee did not resolve from a start that lacked the
   behaviour (a wrong value, a throw), so `_redrive_probe_flips` checks a
   start `fail` with the callee witness: `_callee_witness_probe(path, text,
-  case, quote) -> str | None` is the probe with each innermost statement of
-  `case` holding a quoted assertion line replaced by the callees of the
-  calls it judges (each call not on an assertion's own chain,
+  case, quote) -> str | None` is the probe with each quoted assertion of
+  `case` — the innermost assertion node (`_cs_assertion_at`) holding a
+  quoted line, widened to its parent while that parent is a statement
+  (`_cs_step`) whose only named child it is — replaced by the callees of
+  the calls it judges (each call not on an assertion's own chain,
   `_cs_chain_calls(call) -> set[(start_byte, end_byte)]`, nor inside a
   nested statement or a function body; its callee `_cs_callee(call) ->
   (start_byte, end_byte) | None`, the call's text up to its argument list — the `arguments` field,
   else the first child whose kind names `argument` or `suffix` —, None when
   there is none or it holds a call, whose own calls are then taken), each
   distinct callee once, one per line at the statement's indentation, its
-  `;` terminator kept; None when no parser reads it, the case is not found,
-  no quoted assertion statement is there or it calls no callee (#1500). `confirmed` is the conjunction of every gate.
+  `;` terminator kept, and the case cut after the last of them: at every
+  level from it up to the case node (compared by byte span), each later
+  named sibling that is not a comment and is a statement, or follows it
+  under a parent that is itself a statement, removed from its previous
+  sibling's end to its own end (a later argument of a call, such as a
+  timeout beside the case's body, stays); None when no parser reads it,
+  the case is not found, no quoted assertion statement is there, it calls
+  no callee, or the last quoted assertion is outside the case node (a
+  hook's, a helper's) (#1500). `confirmed` is the conjunction of every gate.
 - **Final** — `_run_ci_parity_final(leerie_dir, st, caps) -> list[dict]`,
   called by `_run_final_conformance` on each tree a round starts from and
   leaves (DESIGN §9 *A merge check's verdict reaches the final

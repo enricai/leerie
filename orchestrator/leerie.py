@@ -96830,21 +96830,30 @@ def _cs_callee(call: object) -> tuple[int, int] | None:
 
 def _callee_witness_probe(path: str, text: str, case: str,
                           quote: str) -> str | None:
-    """The probe `text` (at `path`) with each statement of `case` holding a
-    line of its quoted assertion (`_falsifier_quoted_assertion_lines`, the
-    innermost statement, as `_falsifier_assertion_slice` anchors it)
-    replaced by the callees of the calls that assertion judges
+    """The probe `text` (at `path`) with each quoted assertion of `case` —
+    the innermost assertion node (`_cs_assertion_at`) holding a line of it
+    (`_falsifier_quoted_assertion_lines`), widened to the statement holding
+    it only while that statement holds nothing else (a grammar may put a
+    whole body under one statement node) — replaced by the callees of the
+    calls that assertion judges
     (`_cs_callee`), each distinct one its own statement, evaluated and never
     called: a call in the statement that is not on an assertion's own chain
     (`_cs_chain_calls`), not inside a nested statement or a function body (a
     callback the assertion may call, or not), the calls inside its
     arguments and its callee taken too; the statement's terminator and
-    indentation kept. The callee witness of a start's reading (DESIGN §8 *A
-    test outcome is the failing-test-ID diff's to settle*, #1500): whether
-    what the assertion calls resolves there, never whether it runs — read
-    from the probe's syntax in any language, as its facts are. None when no
-    parser reads it, the case is not found, no quoted assertion statement
-    is there, or the statements call no callee."""
+    indentation kept; and the case cut after the last of them: at every
+    level up to the case, each later statement, and the rest of a statement
+    holding it, removed — so nothing after the quoted assertion runs (a
+    later statement may call what the run adds and fail on the start for
+    that), while a call's later argument (a timeout beside the case's body)
+    stays. The callee witness of a start's reading (DESIGN §8 *A test
+    outcome is the failing-test-ID diff's to settle*, #1500): whether what
+    the assertion calls resolves there, never whether it runs or whether
+    anything else does — read from the probe's syntax in any language, as
+    its facts are. None when no parser reads it, the case is not found, no
+    quoted assertion statement is there, the statements call no callee, or
+    the last quoted assertion is outside the case (a hook's, a helper's:
+    the case's statements after it run however it is cut)."""
     try:
         root = _cs_parse(path, text)
     except Exception:  # no parser: no witness
@@ -96856,22 +96865,21 @@ def _callee_witness_probe(path: str, text: str, case: str,
     if case_node is None:
         return None
     imports = _cs_imports(root)
-    asserts, steps = [], []
-    for r in _cs_reach(nodes, case_node):
-        for x in _cs_walk(r):
-            if _cs_assertion_at(x, imports):
-                asserts.append(x)
-            if _cs_step(x):
-                steps.append(x)
+    asserts = [x for r in _cs_reach(nodes, case_node) for x in _cs_walk(r)
+               if _cs_assertion_at(x, imports)]
     at = _falsifier_quoted_assertion_lines(text, quote, [
         {"start": a.start_point[0] + 1, "end": a.end_point[0] + 1}
         for a in asserts])
 
     def innermost(n: int) -> object | None:
-        holding = [x for x in steps
+        holding = [x for x in asserts
                    if x.start_point[0] + 1 <= n <= x.end_point[0] + 1]
-        return min(holding, key=lambda x: (x.end_point[0] - x.start_point[0],
-                                           -x.start_point[0]), default=None)
+        a = min(holding, key=lambda x: x.end_byte - x.start_byte,
+                default=None)
+        while (a is not None and a.parent is not None
+               and _cs_step(a.parent) and a.parent.named_child_count == 1):
+            a = a.parent
+        return a
     anchors: list = []
     for n in sorted(at):
         a = innermost(n)
@@ -96908,6 +96916,20 @@ def _callee_witness_probe(path: str, text: str, case: str,
                       sep.join(c + end for c in callees)))
     if not any(rep for _s, _e, rep in edits):
         return None
+    # Nothing after the quoted assertion runs: tree nodes are compared by
+    # span, a parent being a new object each time it is read.
+    n = max(anchors, key=lambda x: x.end_byte)
+    if not _cs_contains(case_node, n):
+        return None
+    while (n.start_byte, n.end_byte) != (case_node.start_byte,
+                                         case_node.end_byte):
+        p = n.parent
+        for c in p.children:
+            if (c.start_byte >= n.end_byte and c.is_named
+                    and "comment" not in c.type
+                    and (_cs_step(c) or _cs_step(p))):
+                edits.append((c.prev_sibling.end_byte, c.end_byte, b""))
+        n = p
     for s_, e_, rep in sorted(edits, reverse=True):
         raw = raw[:s_] + rep + raw[e_:]
     return raw.decode("utf-8", "replace")

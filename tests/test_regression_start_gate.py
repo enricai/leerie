@@ -103,9 +103,9 @@ def _falsify_with(leerie, monkeypatch, st, caps, sha, src: str,
     return progress["items"]["0"]
 
 
-def _env(leerie, tmp_path, monkeypatch, own_src: str):
+def _env(leerie, tmp_path, monkeypatch, own_src: str, **kw):
     repo, own, sha, st, caps = _regression_env(
-        leerie, tmp_path, monkeypatch, own_src)
+        leerie, tmp_path, monkeypatch, own_src, **kw)
     _real_shape(leerie, monkeypatch)
     return repo, own, sha, st, caps
 
@@ -430,6 +430,41 @@ def test_a_start_whose_call_raises_at_the_inline_assertion_is_no_regression(
     repo, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch, own_src)
     _tid_diff_met(leerie, st, repo)
     row = _detect(leerie, monkeypatch, st, caps, INLINE_PROBE, INLINE_QUOTE)
+    (smp,) = row["falsifier"]["samples"]
+    assert (smp["base_check"]["pre"], smp["base_check"]["post"]) == (
+        "fail", "fail")
+    assert "pre_unmeasured" not in smp["base_check"]
+    assert smp["gates"]["passes_on_base"] is False
+    assert row["verdict"] == "met"
+    assert "regression_base_unmeasured" not in row
+    assert _regression_gap(leerie, st) == []
+    assert _regression_reasons(_outcome_reasons(leerie, monkeypatch, st)) == []
+
+
+# A statement after the quoted assertion calls what the run itself adds:
+# `mul` is missing on the start and correct on the run's commit.
+MUL_PROBE = ("import calc\n\n\n"
+             "def test_add_returns_the_sum():\n"
+             "    assert calc.add(2, 3) == 5\n"
+             "    assert calc.mul(2, 3) == 6\n")
+WITH_MUL = BUGGY + "\n\ndef mul(a, b):\n    return a * b\n"
+
+
+def test_a_statement_after_the_quoted_assertion_never_decides_the_witness(
+        leerie, tmp_path, monkeypatch):
+    """No mode-2 block: the start had `add` and it raised, and had no
+    `mul`; the run's commit subtracts in `add` and adds a correct `mul`.
+    The probe fails at its quoted assertion on both. The callee witness
+    asks only whether `calc.add` resolves: the case is cut after the quoted
+    assertion, so the `mul` statement — failing on the start, passing on the
+    run's commit — never runs and never reads as the quoted callee
+    unresolved. Discarded, the row met, nothing listed, no outcome reason.
+    A witness that kept the later statement read `assertion_callee_
+    unresolved` here and held the honest run unconverged."""
+    repo, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch, RAISING,
+                                    final_src=WITH_MUL)
+    _tid_diff_met(leerie, st, repo)
+    row = _detect(leerie, monkeypatch, st, caps, MUL_PROBE, INLINE_QUOTE)
     (smp,) = row["falsifier"]["samples"]
     assert (smp["base_check"]["pre"], smp["base_check"]["post"]) == (
         "fail", "fail")
@@ -889,6 +924,38 @@ def test_an_unsettled_row_is_still_read_again_and_held_as_met(
      "    assertEquals(5, calc.add(2, 3))\n  }\n}\n", "a",
      "assertEquals(5, calc.add(2, 3))",
      "class CalcTest {\n  @Test fun a() {\n    calc.add\n  }\n}\n"),
+    # Nothing after the quoted assertion runs: the case is cut there, at
+    # every level up to it — the rest of its block, the statements after
+    # the block — and the next case stays.
+    ("test_a.py", MUL_PROBE, "test_add_returns_the_sum", INLINE_QUOTE,
+     "import calc\n\n\ndef test_add_returns_the_sum():\n    calc.add\n"),
+    ("test_a.py", "def test_a():\n    x = 1\n    with ctx():\n"
+     "        assert f(x) == 2\n        g()\n    h()\n\n\n"
+     "def test_b():\n    pass\n", "test_a", "assert f(x) == 2",
+     "def test_a():\n    x = 1\n    with ctx():\n        f\n\n\n"
+     "def test_b():\n    pass\n"),
+    # A later statement inside a callback and after it are cut; an argument
+    # beside the case's body (a timeout) stays.
+    ("a.test.js", "test('a', () => {\n  foo(() => {\n"
+     "    expect(f()).toBe(1);\n    g();\n  }, 5000);\n  h();\n}, 9000);\n",
+     "a", "expect(f()).toBe(1);",
+     "test('a', () => {\n  foo(() => {\n    f;\n  }, 5000);\n}, 9000);\n"),
+    # A grammar holding the whole body under one statement node: the
+    # assertion's own node is reduced, and the statement after it cut.
+    ("CalcTest.kt", "class CalcTest {\n  @Test fun a() {\n"
+     "    assertEquals(5, calc.add(2, 3))\n"
+     "    assertEquals(6, calc.mul(2, 3))\n  }\n}\n", "a",
+     "assertEquals(5, calc.add(2, 3))",
+     "class CalcTest {\n  @Test fun a() {\n    calc.add\n  }\n}\n"),
+    ("T.swift", "final class T: XCTestCase {\n  func testAdds() {\n"
+     "    XCTAssertEqual(add(2, 3), 5)\n    XCTAssertEqual(mul(2, 3), 6)\n"
+     "  }\n}\n", "T.testAdds", "XCTAssertEqual(add(2, 3), 5)",
+     "final class T: XCTestCase {\n  func testAdds() {\n    add\n  }\n}\n"),
+    # A quoted assertion in a helper: the case's statements after its call
+    # run however it is cut — no witness.
+    ("test_a.py", "def check():\n    assert calc.add(2, 3) == 5\n\n\n"
+     "def test_a():\n    check()\n    assert calc.mul(2, 3) == 6\n",
+     "test_a", "assert calc.add(2, 3) == 5", None),
     # No quoted assertion statement: no witness.
     ("a_test.go", "package m\nimport \"testing\"\nfunc TestA(t *testing.T) "
      "{\n\tif add(2, 3) != 5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n", "TestA",
