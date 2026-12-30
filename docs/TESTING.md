@@ -3912,14 +3912,14 @@ its one record) and *A repeat is a conflict, not another round — and only an
 attempt repeats*. Real git (the run's own repository: a run-added test, the
 round's commit git blame attributes the defect to), the real
 `_redrive_answering_reasker`, `_own_defect_settle` and
-`_redrive_run_test_defect_decisions`; stubbed the re-ask,
+`_redrive_run_test_decisions`; stubbed the re-ask,
 `_final_defects_record` and the intent resolver, the settle handed the own
 defects the commit's judgment reports (since #1314 the settle is pure, and a
 commit the hand-back did not move is read from the verdict's recorded step —
 `tests/test_redrive_verdict_hands_back.py` pins that). A hand-back answering
 `in_run_test` with the test's lines leaves no conflict, and the run-test
 question is asked of exactly those lines
-(`intent-run-test-defect-<key>-…`, `run_test_defects` written);
+(`intent-run-test-defect-<key>-…`, `run_test_notes` written);
 `not_attempted` and `already_fixed` record nothing; `fixed` on the judged
 commit is a conflict paired with the round's note; when the judgment also
 reports a defect the repair wrote anew, the handed defect is a conflict only
@@ -18385,7 +18385,7 @@ one naming only another file's frame are the plain cut. Mutations:
 `_case_message` reverted to the plain cut — 7 of the 8 fail; the JUnit
 frame file not passed to it — 1 fails.
 
-## A defect located in a test the run wrote is a question about that test (#1108)
+## A note located in a test the run wrote is a question about that test (#1108)
 
 A run on leerie's own repository whose task forbade the test runner: a kept
 re-drive round removed a literal the run's own test pinned, and the
@@ -18421,6 +18421,103 @@ test's group shows `added_test_breach == ["src/parse.test.ts (a test this run
 added)"]`). Mutations: the licence's solution-defect branch removed — 3 fail;
 an undecided defect handed anyway — 1 fails; the decision step reading no
 rows — 5 fail; the `in_run_test` answer ignored — 1 fails.
+
+### An unmet item a run-written test blocks is the same question (#1471)
+
+A TypeScript run (leerie 0.113.431): a constraint item the intent resolver had
+ruled required (remove a defensive fallback) was pinned by two cases of a test
+the run wrote; the item's only answers were `fixed`, `not_attempted` and
+`contested_reading`, so each fixer across six rounds reverted its fix and
+answered `contested_reading`, and the item was handed back every round.
+`tests/test_redrive_item_in_run_test.py` (11 tests). Run path: the real
+`_run_delivery_redrive` over the `World` of `tests/test_delivery_redrive.py`
+(real git, State, run repository, group loop, added-test rule; stubbed
+`claude_p`, the held-out evaluation and the delivery judge's model call): round
+1's fixer answers the judge-read item `in_run_test` naming line 1 of a test the
+run added; the line is asked about once (`intent-run-test-item-0-…`, the item's
+words and the line's text), ruled `yes`; round 2's prompt carries `run_test`
+`change_to_agree` and RUN-WRITTEN TEST LINES (round 1's did not), its change to
+that line and the code is kept (no `added_test_breach`, the test changed at its
+`post_sha`) and the item reads met. Real git with only the resolver stubbed
+(the `world` fixture of `tests/test_redrive_hand_back_answers.py`): the
+answer is kept with its lines and dropped without; `yes` gives the note
+`run_test` `change_to_agree`, and `_redrive_located_test_licence` licenses a
+commit changing that line alone (not without the decision, not one changing a
+line past it), the note showing it on the item's entry; an open question hands
+the item to no group; `no` hands it `keep_what_it_asserts`, a `fixed` answer
+settles nothing, an `in_run_test` one records `run_test_settled` once and
+hands it no more, and a change to those lines is a new question handed again.
+Pure: an `in_run_test` turn records neither `answered` nor `unmoved`, its asks
+closed for its own round alone (`run_test_asked`), and is no untried key. All
+7 fail on `origin/main`. Mutations: the decision step skipping items — 4 fail;
+the licence back to defects only — 2; the turn record closing the item — 2;
+settling without the answer — 1; `in_run_test` dropped from the answers — 5;
+`open_items()` without the decision (and the decision applied only to the
+round's own list, so a group's current note lost it) — the run-path test
+fails, the item re-handed past two groups; the round closure removed — 1.
+
+*A ruling covers only what its question showed* (the four tests after the
+first seven). A review of this change found the run-test question showed
+`text[:2000]` of the named lines while a `yes` recorded and licensed the whole
+named range — on the saved state of the measured run, a 125-line test the run
+added named 1-100000: the question showed 68 lines, the licence was
+(1, 100000) — on the item path and on a defect's typed location (#1108) alike.
+Real git (`world`, a 200-line run-written test whose line 150 guards another
+item): an item's answer naming 1-100000 is asked and licensed over the whole
+lines that fit `RUN_TEST_QUESTION_CHARS`, exactly the question's lines (its
+qid's digest over them), the guarding line in neither, a commit changing it
+outside `_redrive_located_test_licence` and one changing a shown line inside;
+a defect located at 1-100000 likewise; a range past the file's end is cut to
+it and one starting past it asks nothing; an `in_run_test` answer naming the
+run's code file or lines past the test's end is no question
+(`_redrive_run_test_answer_keys` empty), so its unmoved turn closes the note
+past its own round instead of leaving it to be handed until `max_rounds`. The
+four fail on the branch's prior head (two by `RUN_TEST_QUESTION_CHARS`
+missing, one by the absent key helper, one `(3, 100000) == (3, 4)`).
+Mutations: the site's `end_line` back to the named end — 3 fail on values
+(`(1, 100000) == (1, 37)`); every `in_run_test` answer counted a question — 1.
+
+The lines shown are git's lines (DESIGN §12 *A line number is git's*):
+`_redrive_run_test_site` numbered the test with `str.splitlines()`, which also
+cuts at `\f`, `\v`, `\x1c`-`\x1e`, `\x85`, `\u2028`, `\u2029` and a lone
+`\r`, while the licence is read from `git diff -U0` hunks, which count `\n`
+alone — a form feed on line 2 and a fixer naming line 9 showed line 8,
+licensed line 9. `test_the_line_shown_is_the_line_licensed` (5 cases: form
+feed, vertical tab, lone `\r`, NEL, `\u2028`), real git: the question shows
+git's line 9, the ruling is (9, 9), a commit changing line 9 is inside
+`_redrive_located_test_licence` and one changing line 8 outside; all 5 fail on
+the branch's prior head. `tests/test_git_lines.py` (32) holds `_git_lines` to
+every separator and to `keepends` round-trips, and each other site that
+numbers lines against git or a tree-sitter row on real git or real input: a
+located unit's digest, a carried line past a lone `\r` before a hunk header's
+text, an added line, a patch hunk, an assertion's rows, the schema gate's
+untranslated blob (a runner's line is not git's: see the next paragraph). 30
+of the 32 fail on origin/main. Mutations: `_git_lines` back to `splitlines` —
+23 of the 32 and all 5 fail; the three newline-translating reads restored — 3.
+
+Reading is part of counting, and a runner counts as its language does (DESIGN
+§12 *A line number is git's*): `tests/test_git_lines.py` (now 49) adds 19
+tests and rewrites the unmet-evidence one. A probe with a lone `\r` or
+`\u2028` on line 1 through the real facts read (`_probe_case_facts_placed`,
+its sandboxed effects script, which numbers lines at `\n`): the case is git's
+lines 2-5, its assertion git's line 4, the line
+`_falsifier_quoted_assertion_lines` numbers; `_rerun_probe_verdict` on such a
+probe reads V8's line 5 as `fail` and its line 2 as `broken`;
+`_contradiction_check` over the real facts of two such cases verifies both
+quotes; `_review_lines_carried` carries a quote past a lone `\r` to old line 7
+on real git (`_blob_at`, `_tree_blob` keep the `\r`). `_runner_lines` on seven
+texts; node and python3 report line 3 for an error on git's line 2 after a
+lone `\r`, and 2 is a candidate; the at-assertion gate takes the runner's
+line 4 after a lone `\r` as the assertion on git's line 3 and not a line no
+count makes it; `_task_contradiction_verdict` asks nothing of a line a lone
+`\r` or `\u2028` makes ambiguous and asks about line 3 otherwise; `_unmet_case`
+names no line from an ambiguous number and finds the assertion by its quote.
+19 of the 20 new or rewritten fail on the branch's prior head (the re-run test
+passes there: it read the probe and its facts translated alike), 18 on
+origin/main (the re-run and contradiction tests pass there). Mutations: the
+probe facts read back to `read_text` — 3 fail; the re-run read — 1; the
+effects script back to TypeScript's line count — 4; `_runner_lines` to `[n]`
+— 12; `_blob_at` back to `text=True` — 1.
 
 ## A turn is taken once (#1285)
 
@@ -18978,7 +19075,7 @@ break reverted (the mutations and their counts are in the commit message).
   carries `criteria`, `decided_by_execution` and `implementer_claim` exactly
   when its inputs call for them, with the matching instruction.
 - `tests/test_redrive_run_test_defect_arms.py` (2): every row arm of
-  `_redrive_run_test_defect_decisions` — the typed site and its exact
+  `_redrive_run_test_decisions` — the typed site and its exact
   question id, closed and repeated rows skipped, a row with no site left
   out, an open question re-read after the stop, no rows at all.
 - `tests/test_coverage_draws_its_own_counter.py` (1): a coverage round
@@ -19553,6 +19650,7 @@ on a stale `CHECK_EXEMPTIONS` key.
 | `check:an-independent-semantic-judge-is-the-secondary-layer-for-the` | `tests/test_enforcement_checks_isolation.py::test_judge_alone_rejects_a_plan_the_floor_passes`<br>`tests/test_phase_adherence_gate.py::test_clean_plan_passes_without_replanning`<br>`tests/test_phase_adherence_gate.py::test_short_circuits_when_not_prescribed_returns_plans_unchanged` |
 | `check:on-violation-the-plan-is-not-silently-accepted-or-silently` | `tests/test_phase_adherence_gate.py::test_clean_plan_passes_without_replanning`<br>`tests/test_phase_adherence_gate.py::test_exhaustion_dies`<br>`tests/test_phase_adherence_gate.py::test_low_adherence_triggers_replan_then_converges` |
 | `check:language-to-json-natural-language-interpretation-is-never-regex` | `tests/test_protocol_markup_guard.py::test_claude_p_reprompts_a_leaked_answer_and_returns_the_clean_retry`<br>`tests/test_protocol_markup_guard.py::test_claude_p_returns_a_clean_answer_on_the_first_attempt` |
+| `check:a-line-number-is-git-s` | `tests/test_git_lines.py::test_a_located_unit_digests_gits_lines`<br>`tests/test_git_lines.py::test_a_probes_facts_are_gits_lines`<br>`tests/test_git_lines.py::test_a_review_quote_is_carried_past_a_lone_cr`<br>`tests/test_git_lines.py::test_a_runners_line_past_a_lone_cr_is_at_the_assertion` |
 
 ## Failure-mode scenarios (`tests/scenarios/`)
 

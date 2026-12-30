@@ -779,8 +779,10 @@ check out is driven again as `other`, with the reason.
   the code you read), `withheld` (you made a change that fixes it and left
   it uncommitted because it breaks a case), `in_run_test` (its fault is in
   lines of a test this run wrote, which you may not change: name them in
-  `test_file`, `start_line` and `end_line`, and leerie decides whether
-  they change) or `not_attempted` (you did not work on it). A defect with
+  `test_file`, `start_line` and `end_line` — only the lines that conflict:
+  leerie decides on, and can license, only as many as it shows, and a
+  later line is a later answer — and leerie decides whether they change)
+  or `not_attempted` (you did not work on it). A defect with
   `run_test` is located in a test this run wrote and already decided:
   `change_to_agree` lets you change those lines and nothing else in that
   file; `keep_what_it_asserts` means fix the code so they hold. Say it
@@ -803,8 +805,15 @@ check out is driven again as `other`, with the reason.
   `fixed` (your commit implements what its evidence says is missing,
   everywhere it says so), `not_attempted` (you did not work on it) or
   `contested_reading` (you hold that the evidence misreads the task; `reason`
-  says why — recorded for a person, it exempts nothing). An item key you
-  leave `not_attempted` or unanswered is asked of you again before your
-  commit is measured, as a defect is.
+  says why — recorded for a person, it exempts nothing) or `in_run_test`
+  (the change its evidence asks for breaks lines of a test this run wrote,
+  which you may not change: name only those lines, as for a defect, in
+  `test_file`, `start_line` and `end_line`, and leerie decides whether they
+  change). An item with
+  `run_test` is already decided, as a defect's is: `change_to_agree` lets
+  you change those lines and nothing else in that file;
+  `keep_what_it_asserts` means make the item hold with them unchanged. An
+  item key you leave `not_attempted` or unanswered is asked of you again
+  before your commit is measured, as a defect is.
 
 {{include: _confidence.md}}

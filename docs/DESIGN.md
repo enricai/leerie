@@ -20344,7 +20344,7 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    a test this run wrote, a case an existing test pins — and left it
    uncommitted), `in_run_test` (its fault is in lines of a test this run
    wrote, named by `test_file`, `start_line` and `end_line`, which no round
-   may change unlicensed: the question of *A defect located in a test the
+   may change unlicensed: the question of *A note located in a test the
    run wrote is a question about that test*, never an attempt; #1108), or
    `not_attempted`. Only an answer to a key the group was
    handed, of one of those six, is kept; its words are never read.
@@ -20418,10 +20418,18 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    attempting it either. Each such evidence key (`<item>:<key>`, e.g.
    `5:judge`) is shown on its entry and answered by that key
    (`item_answers`): `fixed` (the commit implements what the reading says
-   is missing), `not_attempted`, or `contested_reading` (the fixer holds
+   is missing), `not_attempted`, `contested_reading` (the fixer holds
    the reading wrong; it says why, and the answer is recorded for a
-   person, never an exemption). Only an answer to a key the group was
-   handed, of one of those three, is kept; its words are never read. Such
+   person, never an exemption), or `in_run_test` (what the reading asks
+   is kept from it by lines of a test the run wrote, which it may not
+   change: it names the test file and the lines, and they become the
+   orchestrator's question, *A note located in a test the run wrote is a
+   question about that test*, below; #1471). Only an answer to a key the
+   group was handed, of one of those four, is kept; its words are never
+   read. `in_run_test` is no attempt and no untried key: it is not asked
+   again in the round, no later group of the round is handed the note
+   before its question is asked, and it closes nothing of the item's
+   reading — the next round's note carries the decision. Such
    an item is measured by the check that found it: the judge reads it
    again on the group's own commit (rule 4), and a probe of the same item
    passing is its probe's progress, never the reading's. A key answered
@@ -21593,7 +21601,7 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    or a question left open is handed on undecided, and its note promises
    no judgment.
 
-   *A defect located in a test the run wrote is a question about that
+   *A note located in a test the run wrote is a question about that
    test.* The rules above reach a run-written case only through a measured
    failure: a group's commit breaks it, a ratchet sees it. A solution
    defect the latest judgment located in the run's own test reaches no
@@ -21620,7 +21628,7 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    defect), the cited lines' text and every required item's words: does
    handling the defect require these lines of the run's test to change —
    no if they assert what any required item requires
-   (`_redrive_run_test_defect_decisions`, at the re-drive's start, after
+   (`_redrive_run_test_decisions`, at the re-drive's start, after
    each re-decision and at each round's start; the question's id is over
    the defect's key, the path, the lines and their text, so it is asked once
    while they stand). It is answered by reading, so a forbidden runner does
@@ -21641,9 +21649,70 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    in any hand-back of the round (the answers are one record): it is no
    attempt, and when those lines are in a test the run added the same
    question is asked of them before the defect is handed again, and before
-   any rule may record it as a conflict (#1144). No cap is added; the
-   rule reads paths, line numbers, the repository's test globs and a
-   judged verdict, the same for every language.
+   any rule may record it as a conflict (#1144).
+
+   The rule is the note's, not the defect's: every note handed to a round,
+   defect or item, is closable by a change the round may keep. An unmet
+   item handed on a reading is answered the same way (rule 1, *A fixer
+   answers every item it is handed on a reading*): a fixer whose fix the
+   reading asks for breaks lines of a test the run wrote answers
+   `in_run_test` with them, and when they are in a test the run added the
+   same question is asked of them before the item is handed again — the
+   item's words and its evidence in place of the defect's, does carrying
+   out the item require these lines to change, no if they assert what any
+   required item requires (`_redrive_run_test_decisions`; the question's
+   id over the note's key, the path, the lines and their text). Its ruling
+   is the item's as a defect's is the defect's: `yes` hands the item with
+   the lines licensed (`run_test`, `change_to_agree`), `no` with the test as
+   its contract, an open question to no group. Measured (#1471, leerie
+   0.113.431, a TypeScript repository): the intent resolver had already
+   ruled that the task requires removing a defensive fallback and a
+   redundant re-check that a constraint item read unmet; two cases of a
+   test the run wrote asserted exactly those lines; the item's answers
+   were `fixed`, `not_attempted` and `contested_reading` alone, so each
+   fixer across six rounds reverted its fix and answered
+   `contested_reading` ("a run-added test pins it, and I may not edit that
+   test"), which exempts nothing, and the lines were byte-identical on
+   every round's tree and the one that shipped.
+
+   A ruling covers only what its question showed. The resolver reads the
+   lines' text, and a question's text is bounded; so the lines asked about
+   are the whole lines from the first one named, up to the last one named
+   or the file's end, that fit the question's text bound
+   (`RUN_TEST_QUESTION_CHARS`), and they are the lines recorded, licensed
+   and handed (`_redrive_run_test_site`), numbered as git numbers them
+   (§12 *A line number is git's*), since the licence is read from git's
+   hunks. A line the question did not show
+   is never in its ruling: a `yes` on the lines a fixer can see conflict
+   licenses those, never the assertions past them that may guard other
+   required items. A fixer that needs a later line names it in its next
+   `in_run_test` answer, and that is a new question over those lines.
+   Lines no question can show — a first line past the file's end, or one
+   longer than the bound — are no question, as lines of a file the run did
+   not add are none, and such an answer is what any other answer is: its
+   turn closes what it was handed as an unmoved or answered turn does
+   (rule 3 *A turn is taken once*), so a note it was given to is not handed
+   back round after round with nothing ever decided. Measured on the saved
+   state of #1471's run (a 125-line test the run added): the question
+   showed 68 lines, the licence was for lines 1-100000.
+
+   And a ruling the note was handed under is the last word on those lines.
+   A note handed with `keep_what_it_asserts` whose fixer answers
+   `in_run_test` again, naming lines of a test the run wrote, says that no
+   change to the code keeps them holding and closes the note — the one
+   change it names is the one the ruling withholds. So it is settled: it
+   is recorded once in the re-drive record (`run_test_settled`, with its
+   question, lines and where it was settled), handed to no later group,
+   and the run stays `unconverged` on it, the outcome naming it with its
+   reason (`run_test_keeps_what_it_asserts`). Its question's id is over the
+   lines' text, so a later change to them is a new question, read as it
+   is. **Invariant:** *a note — defect or item — whose fix a run-written
+   case blocks is decided before it is handed again; ruled to change, it
+   is handed with those lines licensed, so one round may close it; ruled
+   to stand, it is handed once with the test as its contract, and never
+   again once its fixer answers that the lines block it still.* No cap is
+   added; the rule reads paths, line numbers, the repository's test globs
+   and a judged verdict, the same for every language.
 
    Fitting a fix to the probe's wording (lane XC's G1: a generic passive
    "is …ed" pattern that made the probe sentence a no-op) is not caught
@@ -27337,10 +27406,11 @@ groups' line-grain licence, defeated by a formatter's re-wrap of an
 annotated cited line (its hunks lay on the twelve lines below it), by a
 whole-file restore asked for a single line outside the licence, and by
 evidence naming the other group's file, voided all four rounds. The same
-licence holds for the lines a handed solution defect is located at in a
-run-added test file once the intent resolver answered that handling the
-defect requires them to change (*A defect located in a test the run wrote
-is a question about that test*, #1108): there too a judgment found the
+licence holds for the lines a handed solution defect, or an item a fixer
+answered `in_run_test`, is located at in a run-added test file once the
+intent resolver answered that handling it requires them to change (*A note
+located in a test the run wrote is a question about that test*, #1108,
+#1471): there too a judgment found the
 test's own lines at fault. A third
 change is not counted: the layout of a run-added test file that a red
 merge check's diagnostics, handed to the group in its note, name. The
@@ -27633,7 +27703,7 @@ conflict (rule 5) pairing the defect with each note the round was handed,
 for a person, and is never handed again; it stays in the outcome as a
 residual defect, and the conflict's reason is one of the outcome's reasons.
 Any other answer is no attempt, so no repeat: `in_run_test` is the question
-of *A defect located in a test the run wrote is a question about that test*,
+of *A note located in a test the run wrote is a question about that test*,
 asked of those lines before the defect is handed again; a claim that the
 code no longer has it goes to the re-decision's adjudication (§9 *One
 claim, one decision*); `not_attempted`, or no answer, leaves it open as any
@@ -38865,6 +38935,53 @@ the shape that froze a run for 33 identical rounds. The one string
 comparison the coverage gate makes, a `table_row` found verbatim in
 its anchor span, is a quote check on text the classifier copied, the
 same kind of check as verifying a judge's quoted line against the file.
+
+### A line number is git's
+
+A line number is a mechanical string, and leerie's are compared with
+numbers it did not count: a `git diff -U0` hunk, a `git blame -L` range,
+a located note's lines, a parser's rows, a runner's failing line. Git
+counts a file's lines at `\n` alone, and so does tree-sitter, whose rows
+give a case's and an assertion's lines; so every place leerie numbers
+a file's lines, or the lines of git's output about a file, counts them
+the same way
+(`_git_lines`): cut at `\n` alone, no line after a final `\n`, one
+trailing `\r` dropped from a line's text, from text decoded without
+newline translation. A general line splitter cuts at more — a form feed,
+a vertical tab, a lone carriage return, the Unicode line and paragraph
+separators — and a text read that translates newlines turns a lone `\r`
+into a line, and each such character shifts every later line one number
+from the line git names. Then the line shown is not the line licensed:
+measured on #1471's run-test question, a test the run added with a form
+feed on line 2 and a fixer naming line 9 showed the resolver line 8 while
+the licence, read from git's hunks, was line 9 — a ruling over a line the
+resolver was never shown (§8 *A note located in a test the run wrote is
+a question about that test*). The same count holds wherever a number
+crosses between leerie and git or a parser: a located range's digest, a
+carried line, a diff's hunk counters, an assertion's rows, the lines a
+worker cites (a worker's file reader numbers at `\n` too). It is the same
+for every language: bytes and one byte value. Reading the text is part of
+counting it: a file, a blob or git's output is read as bytes and decoded,
+never through a read that translates newlines, wherever its lines are
+numbered — a probe's facts (`_probe_case_facts_placed`, and the effects
+script, which numbers its parse at `\n` and not as TypeScript does), a
+re-run probe's source, a review's file at a commit.
+
+A runner's line is the one number leerie cannot count git's way. A
+runner numbers a file as its language does, and languages differ: V8
+also breaks at a lone `\r`, `\u2028` and `\u2029`, CPython at a lone
+`\r`, neither at a form feed. Every one breaks at `\n` and at some of
+the Unicode line boundaries `str.splitlines` cuts at, so a runner's line
+`n` of a text is one of git's lines from the one on which `splitlines`'
+`n`-th line starts to `n` (`_runner_lines`), and exactly `n` when no
+other boundary comes before it — the common case, unchanged. No table of
+runners: the boundaries are Unicode's. A check that asks whether the
+runner failed at a line takes every line it can be (the at-assertion
+gate, §8 *The quoted assertion is one the test framework makes*); a
+check that names one line names it only when there is one (a broken
+pinned case's failing line, an unmet entry's failing assertion), and
+otherwise the runner named no line it can place, as when it names
+none.
 
 ### Opus-judgment, sonnet-workhorse (historical) — now sonnet for both
 

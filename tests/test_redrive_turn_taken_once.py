@@ -405,7 +405,7 @@ PROBE_ASK = "item-0:falsifier:x:judge"
 ])
 def test_what_a_turn_closes(leerie, ge, live, unmoved, answered):
     ge = dict(ge)
-    leerie._redrive_record_turn(ge, live)
+    leerie._redrive_record_turn(ge, live, ())
     assert (ge.get("unmoved"), ge.get("answered")) == (unmoved, answered)
 
 
@@ -449,13 +449,13 @@ def test_a_group_answers_only_the_lines_it_was_shown(leerie):
     assert own2["location_owners"] == [["s2", "s3"]]
     assert "locations" not in leerie._redrive_own_note(note, ["s9"])
     ge1: dict = {"no_change": True, "pre_sha": "A"}
-    leerie._redrive_record_turn(ge1, [own1])
+    leerie._redrive_record_turn(ge1, [own1], ())
     done = leerie._redrive_answered({"rounds": [_round(1, ge1)]}, "A", 2, 1)
     assert leerie._redrive_is_answered(own1, done)
     assert not leerie._redrive_is_answered(own2, done)
     assert not leerie._redrive_is_answered(note, done)
     ge2: dict = {"no_change": True, "pre_sha": "A"}
-    leerie._redrive_record_turn(ge2, [own2])
+    leerie._redrive_record_turn(ge2, [own2], ())
     done = leerie._redrive_answered(
         {"rounds": [_round(1, ge1, ge2)]}, "B", 2, 1)
     assert leerie._redrive_is_answered(note, done)
