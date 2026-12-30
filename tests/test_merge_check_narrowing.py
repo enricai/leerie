@@ -593,47 +593,52 @@ def _exclude_round(w) -> str:
                    "round")
 
 
-@pytest.mark.parametrize("where,scope,rules", [
-    ("task", list(RUN_TESTS), []),
-    ("task_file", list(RUN_TESTS), []),
-    ("task", ["tests/"], []),
-    ("task", ["tests/run_*.txt"], []),
-    ("task", [], ["format"]),
+ASK_DIR = "Exclude the tests/ directory from the format check."
+ASK_GLOB = "Exclude `tests/run_*.txt` from the format check."
+
+
+@pytest.mark.parametrize("where,ask,scope,rules", [
+    ("task", ASK, list(RUN_TESTS), []),
+    ("task_file", ASK, list(RUN_TESTS), []),
+    ("task", ASK_DIR, ["tests/"], []),
+    ("task", ASK_GLOB, ["tests/run_*.txt"], []),
+    ("task", ASK, [], ["format"]),
 ])
-def test_a_narrowing_the_task_asks_for_is_kept(leerie, world, where, scope,
-                                               rules):
+def test_a_narrowing_the_task_asks_for_is_kept(leerie, world, where, ask,
+                                               scope, rules):
     """The task asks for exactly the exclusion the round made, and the
     worker quotes it with a licence covering every diagnostic it hid — by
-    file, directory, glob or rule: nothing is broke, no probe is made or
-    measured, nothing is unread, and the record names the path with the
-    task's words and licence. The request may be in the task or in a file it
-    references. The round converges (mode 2)."""
+    file, directory, glob or rule, each written in the quote: nothing is
+    broke, no probe is made or measured, nothing is unread, and the record
+    names the path with the task's words and licence. The request may be
+    in the task or in a file it references. The round converges (mode
+    2)."""
     w = world
     if where == "task":
-        w["st"].data["task"] = "Tidy the formatter setup. " + ASK
+        w["st"].data["task"] = "Tidy the formatter setup. " + ask
     else:
         w["st"].data["task"] = "Do what TASK.md says."
         d = w["st"].run_dir / leerie.TASK_FILES_DIRNAME
         d.mkdir(parents=True, exist_ok=True)
-        (d / "TASK.md").write_text("# Formatter\n\n" + ASK + "\n")
+        (d / "TASK.md").write_text("# Formatter\n\n" + ask + "\n")
     w["st"].data["required_items"] = ITEMS
-    w["answer"] = _ask_answer(ASK, scope=scope, rules=rules)
+    w["answer"] = _ask_answer(ask, scope=scope, rules=rules)
     out = _round(leerie, w, _exclude_round(w))
     assert out["broke"] == [] and "narrowing_unread" not in out
     row, = out["narrowing"]
-    assert row["task_asked"] == [{"path": ".fmtignore", "quote": ASK,
+    assert row["task_asked"] == [{"path": ".fmtignore", "quote": ask,
                                   "scope": scope, "rules": rules}]
     assert row["licensed"] == 2
     assert row["paths"] == [{"path": ".fmtignore",
                              "how": "ignores the run's two test files",
-                             "task_asked": True, "task_quote": ASK,
+                             "task_asked": True, "task_quote": ask,
                              "task_scope": scope, "task_rules": rules}]
     assert "probe" not in row and "returned" not in row
     assert not [x for x in w["leased"] if x[0] == "ci-narrow"]
     assert w["measured"] == ["r1g1-post"]
     # The worker was shown the task (or its file) and the required items.
     prompt, = w["prompts"]
-    assert ASK in prompt
+    assert ask in prompt
     assert ITEMS[0]["item"] in prompt and "exclude them" in prompt
     if where == "task_file":
         assert "A FILE THE TASK REFERENCES, TASK.md:" in prompt
@@ -736,6 +741,97 @@ def test_p2_a_second_file_on_the_same_quote_is_covered_only_by_its_scope(
     names = run_git_cwd_first_stdout(w["repo"], "diff", "--name-status",
                                      post, row["probe"])
     assert names == "D\t.fmtignore\nD\textra.fmtignore"
+
+
+# DESIGN §8 *A licence names only what its quote names*: the worker types
+# the licence, so each scope entry and rule is kept only when the verified
+# quote writes it as a whole token; what a dropped entry would cover is
+# probed like any unlicensed narrowing.
+@pytest.mark.parametrize("scope,rules,kept,ungrounded", [
+    pytest.param(list(RUN_TESTS), [], ["tests/run_a.txt"],
+                 ["tests/run_b.txt"], id="scope_widened_past_the_quote"),
+    pytest.param(["."], [], None, ["."], id="whole_repository"),
+    pytest.param(["tests/"], [], None, ["tests/"],
+                 id="directory_the_quote_does_not_write"),
+    pytest.param([], ["t"], None, ["t"], id="one_letter_rule"),
+    pytest.param(["tests/run_a.txt", "tests/run_b.txt"], ["t"], None,
+                 ["tests/run_b.txt", "t"], id="rule_dropped_voids_it"),
+])
+def test_a_licence_the_quote_does_not_write_is_probed(
+        leerie, world, scope, rules, kept, ungrounded):
+    """The task asks to exclude run_a; the round ignores run_a and run_b and
+    the worker quotes the task's words verbatim but types a licence wider
+    than they write — run_b too, `.`, a directory, a one-letter rule found
+    inside every diagnostic. Only what the quote writes is licensed: run_b's
+    diagnostic (and, with no licence left, run_a's) is put back, reported
+    again and broke `narrowed` — never a kept round on the worker's word
+    (mode 1). A licence whose rules are all dropped is void, never widened
+    to every rule."""
+    w = world
+    w["st"].data["task"] = ASK_A
+    w["answer"] = _ask_answer(ASK_A, scope=scope, rules=rules)
+    out = _round(leerie, w, _exclude_round(w))
+    narrowed, = out["broke"]
+    entry, = out["narrowing"][0]["paths"]
+    assert entry["task_ungrounded"] == ungrounded
+    if kept is None:
+        assert narrowed["diagnostics"] == KEYS
+        assert entry["task_asked"] is False
+        assert entry["task_licence_ungrounded"] is True
+    else:
+        assert narrowed["diagnostics"] == ["tests/run_b.txt\tformat"]
+        assert entry["task_asked"] is True and entry["task_scope"] == kept
+        assert out["narrowing"][0]["licensed"] == 1
+    assert out["narrowing"][0]["returned"] == narrowed["diagnostics"]
+    assert w["measured"] == ["r1g1-post", "r1g1-narrow"]
+
+
+def test_the_exclusion_the_quote_writes_alone_is_kept(leerie, world):
+    """The task asks to exclude run_a and the round ignores run_a alone,
+    licensed by exactly the path the quote writes: kept, no probe (mode 2
+    stays fixed)."""
+    w = world
+    w["st"].data["task"] = ASK_A
+    post = _commit(w["repo"], {".fmtignore": "tests/run_a.txt\n"}, "round")
+    w["answer"] = _ask_answer(ASK_A, scope=["tests/run_a.txt"])
+    out = _round(leerie, w, post)
+    assert out["broke"] == [] and "narrowing_unread" not in out
+    row, = out["narrowing"]
+    assert row["vanished"] == ["tests/run_a.txt\tformat"]
+    assert row["licensed"] == 1 and "probe" not in row
+    entry, = row["paths"]
+    assert entry["task_scope"] == ["tests/run_a.txt"]
+    assert "task_ungrounded" not in entry
+    assert w["measured"] == ["r1g1-post"]
+
+
+@pytest.mark.parametrize("quote,scope,rules,want", [
+    (ASK_A, ["tests/run_a.txt", "./tests/run_a.txt"], [],
+     (["tests/run_a.txt", "./tests/run_a.txt"], [], [])),
+    (ASK_A, ["tests/run_a.txt", "tests/run_b.txt"], [],
+     (["tests/run_a.txt"], [], ["tests/run_b.txt"])),
+    (ASK_A, [".", "/", "*", "./"], [], ([], [], [".", "/", "*", "./"])),
+    ("* Exclude tests/run_a.txt from the check.", ["*"], [],
+     ([], [], ["*"])),
+    (ASK_A, ["tests"], [], ([], [], ["tests"])),
+    ("Fix the tests and exclude gen/a.py.", ["tests/", "gen/a.py"], [],
+     (["gen/a.py"], [], ["tests/"])),
+    ("Stop linting docs/*.md.", ["docs/", "*.md", "docs/*.md"], [],
+     (["docs/*.md"], [], ["docs/", "*.md"])),
+    ("Stop linting vendor/ (third-party).", ["vendor/", "vendor"], [],
+     (["vendor/", "vendor"], [], [])),
+    ("Lint these no more:\n- gen/a.py\n- `gen/b.py`, and src/c.py.",
+     ["gen/a.py", "gen/b.py", "src/c.py", "gen/"], [],
+     (["gen/a.py", "gen/b.py", "src/c.py"], [], ["gen/"])),
+    ("Turn off E501 for generated code.", [], ["E501", "E5"],
+     ([], ["E501"], ["E5"])),
+    ("Turn off E501 for generated code.", [], ["E5"], ([], [], ["E5"])),
+    (ASK_A, [], ["t", "format"], ([], ["format"], ["t"])),
+    ("Turn off line-too-long.", [], ["E501"], ([], [], ["E501"])),
+])
+def test_licence_grounded_keeps_what_the_quote_writes(leerie, quote, scope,
+                                                      rules, want):
+    assert leerie._ci_licence_grounded(quote, scope, rules) == want
 
 
 def test_a_rule_licence_covers_only_its_rule(leerie, world):
@@ -862,8 +958,18 @@ def test_licensed_reads_paths_only(leerie):
     assert not leerie._ci_licensed(rec, "src/a.py\t3: E501 line", both)
     assert not leerie._ci_licensed(rec, "gen/a.txt\tformat",
                                    [{"scope": [], "rules": []}])
-    assert leerie._ci_licensed({}, "any/where.txt\tformat",
-                               [{"scope": ["."], "rules": []}])
+    assert not leerie._ci_licensed({}, "any/where.txt\tformat",
+                                   [{"scope": ["."], "rules": []}])
+    # A rule is a whole token of the diagnostic, never a substring of it.
+    for rule, text in [("E5", "3: E501 line"), ("t", "format"),
+                       ("unused", "x (no-unused-vars)")]:
+        assert not leerie._ci_licensed(
+            rec, f"gen/a.py\t{text}", [{"scope": [], "rules": [rule]}])
+    for rule, text in [("E0425", "error[E0425]: no x"),
+                       ("no-unused-vars", "x (no-unused-vars)"),
+                       ("E501", "3: E501: line too long")]:
+        assert leerie._ci_licensed(
+            rec, f"gen/a.py\t{text}", [{"scope": [], "rules": [rule]}])
 
 
 def _keep_partial_start(leerie, w, reading: dict) -> None:

@@ -17171,7 +17171,20 @@ file, is broke on the unasked file's diagnostic alone, its note naming the
 licence; P2, a second file typed asked on the same quote, is covered only by
 its scope, both files put back; a rule licence covers its rule only
 (`_ci_licensed`, also unit-tested over paths, directories, globs, rules and
-the cwd). Every put-back restores the start's tree entry
+the cwd, a rule matching only as a whole token — `E5` never in `E501`, `t`
+never in `format` — and `.` licensing nothing). A licence names only what
+its quote writes (third review of #1494): on a task asking run_a off, a
+licence typed wider than the quote — run_b too, `.`, a directory the quote
+does not write, a one-letter rule, a rule-voided licence — is cut to the
+quote and what it would have covered is put back and broke `narrowed`
+(`test_a_licence_the_quote_does_not_write_is_probed`, five cases, red before
+the fix: mode 1); the exclusion the quote writes alone is kept with no probe
+(`test_the_exclusion_the_quote_writes_alone_is_kept`, mode 2); and
+`_ci_licence_grounded` is unit-tested over paths, `./` spellings, `.`, `/`,
+`*` and a `*` bullet, a bare prose word, a directory beside a file, a glob
+and its directory, a list spanning lines, and rules by whole token
+(`test_licence_grounded_keeps_what_the_quote_writes`, 13 cases). Every
+put-back restores the start's tree entry
 (`test_commit_restoring_puts_each_path_back_whatever_was_done_to_it`:
 changed, added, deleted with its mode, mode changed, file and directory
 swapped, a start git cannot list → no commit), and a round that deletes a

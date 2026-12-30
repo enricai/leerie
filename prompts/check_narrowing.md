@@ -37,7 +37,8 @@ Return, in `narrowing`, one entry per changed path whose change makes
   check to pass or for code to be fixed.
 - `task_quote`: when `task_requires` is `true`, the words of the task (or
   of a file it references) that ask for this narrowing, copied exactly as
-  shown, a whole sentence or line. Never quote the required items: they
+  shown, a whole sentence or line — or as many lines as it takes to hold
+  every file and rule you list below. Never quote the required items: they
   are a reading of the task, not the task. `""` when `task_requires` is
   `false`.
 - `task_scope`: when `task_requires` is `true`, the files the task asks
@@ -46,10 +47,15 @@ Return, in `narrowing`, one entry per changed path whose change makes
   `[]` when the task asks a rule off for every file. Leerie licenses only
   the vanished diagnostics in what you list here: everything else this
   path's change hides is still a suppression, so never list a file the
-  task does not ask for, even one this path's change also excludes.
+  task does not ask for, even one this path's change also excludes. Write
+  each entry exactly as `task_quote` writes it: leerie keeps only an entry
+  your quote holds as a whole path, so a file, directory or glob the quote
+  does not write, `.`, or a bare word of prose licenses nothing.
 - `task_rules`: when `task_requires` is `true` and the task asks a rule off
   or relaxed, that rule's name or code as the check prints it in the
-  diagnostics shown; `[]` when the task excludes files from the check
+  diagnostics shown, and as `task_quote` writes it — leerie keeps only a
+  rule your quote holds as a whole word, and matches it to a diagnostic
+  as a whole word too; `[]` when the task excludes files from the check
   entirely. An entry with both `[]` licenses nothing. Both `[]` when
   `task_requires` is `false`.
 

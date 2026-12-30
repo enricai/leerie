@@ -29981,10 +29981,36 @@ for every gating check and ratchet (`_ci_narrowed`):
    the task text and file text the worker was shown — never in the
    required items, which are a reading of the task, not the task — and it
    names a scope or a rule; a quote that is not found, or a request that
-   names neither, licenses nothing. *A licence covers what it names, never
+   names neither, licenses nothing. *A licence names only what its quote
+   names.* The worker types the scope and rules, and a worker's typing can
+   reach past the words it quotes — the quote asks for one file and the
+   scope lists two, or a scope of `.` covers the repository, or a rule of
+   one letter is found inside every diagnostic. So each scope entry and
+   each rule is kept only when the quote itself writes it, as a whole
+   token (`_ci_token_in`: delimited on both sides by a character that
+   cannot continue it, letter case kept, plain string comparison, never a
+   reading of the words): a scope entry as a path — written with a `/`, a
+   `.` or a glob, as the quote writes it, so a bare word of prose names no
+   directory and a glob is no wider than the one the quote states — and
+   holding a letter or digit, so `.`, `/` and `*` name nothing; a rule as
+   the quote writes it, holding a letter or digit too. The quote, not
+   the task around it: a task file can name another file elsewhere, even
+   to keep it checked. Dropping an entry never widens a licence: when
+   every scope entry the worker named, or every rule, is dropped, the
+   licence is void, since an empty scope is any file and empty rules any
+   rule (`_ci_licence_grounded`). What a
+   dropped entry would have covered is probed like any unlicensed
+   narrowing. The cost is convergence only, never a false done: a task
+   that names its files in prose alone, or a rule by a name the tool does
+   not print (`line-too-long` for a tool printing `E501`), gets no
+   licence, and its round is re-asked or rolled back. A rule that is an
+   ordinary word of the quote (`format`) is still written there, and
+   licenses diagnostics whose text holds it as a whole token.
+   *A licence covers what it names, never
    the path:* a vanished diagnostic is licensed only when its file lies in
    a licence's scope (any file, when it names only rules) and its text
-   carries one of that licence's rules (any rule, when it names only
+   carries one of that licence's rules as a whole token, never inside a
+   longer one (any rule, when it names only
    files). A path is not a unit of permission: one ignore file can hold
    the exclusion the task asks for and one it does not, and a second
    file's change can cite the same quote for files the quote never named.
