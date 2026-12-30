@@ -96628,7 +96628,9 @@ async def _regression_base_check(st: "State", caps: dict, rec: dict,
     start and fails under B* on the final tree (`_redrive_probe_flips`, one
     at a time under `lock`): `{passes_on_base: True | False | None, pre,
     post, reason?}`. None is unmeasured — no start, no kept probe or case,
-    a side the flip runner could not measure, a measurement that timed out
+    a side the flip runner could not measure (a start the probe did not
+    load on, or failed elsewhere than at its assertion's own statement,
+    #1496), a measurement that timed out
     or whose worker failed, or a B* with no verdict — and is no verdict
     either way (DESIGN §9 *A timeout is no verdict*):
     the item is listed for a human, never settled by it."""
@@ -96666,21 +96668,23 @@ async def _regression_base_check(st: "State", caps: dict, rec: dict,
         return {**out, "passes_on_base": True}
     cid = str(rec["case_id"])
     bs = got.get("b_star") or {}
-    if got["pre"] == "fail" or got["post"] == "pass" or cid in (
-            bs.get("pre_existing") or []):
-        # Measured: the case fails on the start too (or did not run and
-        # pass there), or does not fail here — no regression shown.
+    if got["pre"] == "fail" or got["post"] == "pass" or (
+            cid in (bs.get("pre_existing") or [])
+            and "pre_unmeasured" not in got):
+        # Measured: the case fails on the start too — at its assertion's
+        # own statement, the only start failure the flip runner reads as
+        # one (#1496) — or does not fail here: no regression shown.
         return {**out, "passes_on_base": False}
-    if bs:
-        return {**out, "reason": "B* gave the case no verdict between the "
-                                 "run's start and the final tree"}
     # Each side the flip runner could not measure, with its typed reason.
     where = " and ".join(
         name + (f" ({why})" if why else "")
         for side, name in (("pre", "the run's start"),
                            ("post", "the final tree"))
-        if got[side] == "unmeasured"
+        if got[side] == "unmeasured" or f"{side}_unmeasured" in got
         for why in [(got.get(f"{side}_unmeasured") or {}).get("reason")])
+    if bs and not where:
+        return {**out, "reason": "B* gave the case no verdict between the "
+                                 "run's start and the final tree"}
     return {**out, "reason": f"the probe's case could not be measured on "
                              f"{where}"}
 
@@ -96900,7 +96904,8 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
         return out
 
 
-def _falsifier_assertion_slice(steps: list, quoted: Callable[[int], bool]
+def _falsifier_assertion_slice(steps: list, quoted: Callable[[int], bool],
+                               *, reads: bool = True
                                ) -> list[tuple[int, int]]:
     """The line spans of the quoted assertion's statements and of every
     statement whose value it reads (DESIGN §8 *A repository's browser suite
@@ -96908,7 +96913,10 @@ def _falsifier_assertion_slice(steps: list, quoted: Callable[[int], bool]
     innermost statements (`steps`, the facts script's) holding a line
     `quoted` accepts; a statement joins an anchor's slice when it starts
     before that anchor, in its function, and binds a name the slice reads,
-    to a fixpoint."""
+    to a fixpoint. `reads=False`: the anchors alone — a start's reading,
+    where a binding statement's throw is the call not reaching a surface
+    the start lacks (DESIGN §8 *A test outcome is the failing-test-ID
+    diff's to settle*)."""
     st = [x for x in steps or [] if isinstance(x, dict)
           and isinstance(x.get("start"), int) and isinstance(x.get("end"), int)]
 
@@ -96923,18 +96931,18 @@ def _falsifier_assertion_slice(steps: list, quoted: Callable[[int], bool]
             if a is not None and a not in anchors:
                 anchors.append(a)
     chosen = list(anchors)
-    for a in anchors:
-        reads = {str(r) for r in a.get("reads") or []}
+    for a in anchors if reads else ():
+        names = {str(r) for r in a.get("reads") or []}
         grew = True
         while grew:
             grew = False
             for x in st:
                 if (x in chosen or x.get("fn") != a.get("fn")
                         or x["start"] >= a["start"]
-                        or not reads & {str(b) for b in x.get("binds") or []}):
+                        or not names & {str(b) for b in x.get("binds") or []}):
                     continue
                 chosen.append(x)
-                reads |= {str(r) for r in x.get("reads") or []}
+                names |= {str(r) for r in x.get("reads") or []}
                 grew = True
     return [(x["start"], x["end"]) for x in chosen]
 
@@ -96965,24 +96973,29 @@ def _falsifier_quoted_assertion_lines(source: str, quote: str,
 
 def _probe_verdict(messages: list[str], rel: str, source: str,
                    quote: str, steps: list | None = None,
-                   asserts: list | None = None) -> str:
+                   asserts: list | None = None, *,
+                   start: bool = False) -> str:
     """The one verdict on a falsifier probe, from the messages of its
     failing runs (one per failing run) and the AST facts of its source:
     "pass" when no run failed, "fail" when some failing run failed at the
     quoted assertion (`_falsifier_failed_at_assertion`, the one predicate),
     "broken" when it failed only elsewhere (setup, environment). The
-    confirmation and every re-check use this definition."""
+    confirmation and every re-check use this definition. `start`: the
+    reading of a commit the probe is run on to show what it already had
+    (`_falsifier_failed_at_assertion(start=True)`)."""
     if not messages:
         return "pass"
     return ("fail" if _falsifier_failed_at_assertion(
-        messages, rel, source, quote, steps=steps, asserts=asserts)
+        messages, rel, source, quote, steps=steps, asserts=asserts,
+        start=start)
         else "broken")
 
 
 def _falsifier_failed_at_assertion(messages: list[str], rel: str,
                                    source: str, quote: str,
                                    steps: list | None = None,
-                                   asserts: list | None = None) -> bool:
+                                   asserts: list | None = None, *,
+                                   start: bool = False) -> bool:
     """True when some failing run's message names no line of the probe
     `rel` (`_evidence_line`, its innermost probe frame; the runner gave no
     location, as before), or names a quoted assertion line
@@ -96994,12 +97007,18 @@ def _falsifier_failed_at_assertion(messages: list[str], rel: str,
     navigation or a login that timed out, a setup step that threw, a setup
     call the quote names — shows the environment, not the item, and B*
     reruns it under the same conditions. Stack frames are fixed runner
-    output (DESIGN §12)."""
+    output (DESIGN §12). `start`: the run's start or a group's start, a
+    commit the probe was not written against — only the quoted assertion's
+    own statement counts there, never a statement binding a value it reads:
+    a throw there is equally the probe's call not reaching a surface the run
+    created, exported or renamed (DESIGN §8 *A test outcome is the
+    failing-test-ID diff's to settle*, #1496)."""
     at = _falsifier_quoted_assertion_lines(source, quote, asserts)
 
     def quoted(n: int) -> bool:
         return n in at
-    spans = _falsifier_assertion_slice(steps or [], quoted)
+    spans = _falsifier_assertion_slice(steps or [], quoted,
+                                       reads=not start)
     for m in messages or [""]:
         n = _evidence_line(m, rel)
         if n is None:
@@ -100851,28 +100870,35 @@ def _falsifier_probe_set(item_index: int, dir_: str, rel: str, *,
 
 async def _rerun_probe_verdict(st: "State", tree: str | Path, src: str,
                                rel: str, quote: str,
-                               failing: dict[str, list[str]]) -> str:
+                               failing: dict[str, list[str]], *,
+                               start: bool = False) -> str:
     """The shared verdict (`_probe_verdict`) on a saved probe's re-run that
     failed: `failing` is case id -> the messages of its failing runs. `fail`
     when some case failed at the quoted assertion, else `broken` (it failed
     only in its own setup or teardown). Read from the probe's AST facts
     (`_probe_case_facts_placed`) and the saved `quote`; a probe whose source
     or facts cannot be read, or a re-run that carried no message, reads
-    `fail`, as before this verdict was shared."""
+    `fail`, as before this verdict was shared. `start`: the run on a start
+    (`_probe_verdict(start=True)`), where a fail says the commit already
+    lacked the behaviour — so one that cannot be read is `"unread"`, never
+    `fail` (DESIGN §8 *A test outcome is the failing-test-ID diff's to
+    settle*)."""
+    unread = "unread" if start else "fail"
     try:
         source = Path(src).read_bytes().decode("utf-8", "replace")
     except OSError:
-        return "fail"
+        return unread
     if not failing:
-        return "fail"
+        return unread
     for cid, msgs in failing.items():
         title = cid.split(" :: ", 1)[1] if " :: " in cid else cid
         facts = await _probe_case_facts_placed(st, tree, src, rel, title)
         if str(facts.get("error") or "").startswith("facts_failed"):
-            return "fail"
+            return unread
         if _probe_verdict(list(msgs) or [""], rel, source, quote,
                           steps=facts.get("steps"),
-                          asserts=facts.get("asserts")) == "fail":
+                          asserts=facts.get("asserts"),
+                          start=start) == "fail":
             return "fail"
     return "broken"
 
@@ -106030,8 +106056,11 @@ async def _ratchet_run_watch(st: "State", caps: dict, pre_sha: str,
             if unsettled and not row["flip"]:
                 row["post_unmeasured"] = {"reason": "b_star_unsettled",
                                           "budget_sec": int(budget)}
+            # A start B* read failing only outside the assertion keeps its
+            # first `pass` but gave no verdict under B* (#1496).
             unmeasured = not row["flip"] and (
-                "unmeasured" in (row["pre"], row["post"]) or unsettled)
+                "unmeasured" in (row["pre"], row["post"]) or unsettled
+                or "pre_unmeasured" in row)
         except Exception as ex:
             row["error"] = f"{type(ex).__name__}: {ex}"[:300]
             unchecked, unmeasured = True, False
@@ -113868,7 +113897,10 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
     its start goes to B* (`_confirm_new_failures`, the start as the base
     side). A start where the case did not run and pass (a probe that does
     not load there, a skip) is not a pass; a commit whose report lists the
-    case neither failing nor passing is "unmeasured" there (`case_not_run`).
+    case neither failing nor passing is "unmeasured" there (`case_not_run`),
+    and a start fails the case only at its quoted assertion's own statement
+    (`_rerun_probe_verdict(start=True)`; else `outside_assertion`), B*'s
+    base reruns included (#1496).
     `flip` only when B* calls the case new. A side that gives no verdict
     says why, typed, in
     `<side>_unmeasured` `{reason, budget_sec?}` (DESIGN §8 *A probe that
@@ -113941,6 +113973,12 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
     trees: dict[str, Path] = {}
     leases: list[dict] = []
     post_msgs: dict[str, str] = {}
+    # The case's message from each start run that failed it by name: the
+    # first reading's, then B*'s base reruns', each gated at the assertion's
+    # own statement before a start counts as failing it (DESIGN §8 *A test
+    # outcome is the failing-test-ID diff's to settle*).
+    pre_msgs: list[str] = []
+    b_from = {"pre": 0}
 
     async def prepare(side: str) -> bool:
         if side in trees:
@@ -114001,6 +114039,9 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                 if side == "post":
                     post_msgs.update({str(k): str(v) for k, v in
                                       (got.get("messages") or {}).items()})
+                elif cid in {str(x) for x in got.get("ids") or []}:
+                    pre_msgs.append(str((got.get("messages") or {})
+                                        .get(cid) or ""))
                 return _SideResult(
                     frozenset(str(x) for x in got.get("ids") or []),
                     frozenset(str(x) for x in got.get("passed") or ()))
@@ -114019,6 +114060,7 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
 
         async def bstar() -> dict:
             # The case was seen failing on the commit just above.
+            b_from["pre"] = len(pre_msgs)
             return await _confirm_new_failures(
                 [cid], await _off_loop(runner,
                                        "pre"), await _off_loop(runner,
@@ -114030,13 +114072,12 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
             async with _held_out_section(st):
                 for side in ready:
                     why: dict = {}
-                    # A start where the case did not run and pass is not a
-                    # pass (DESIGN §9 *Which failures are new*: absent on
-                    # side A); a commit whose report lists the case neither
-                    # failing nor passing measured nothing there.
+                    # A commit whose report lists the case neither failing
+                    # nor passing measured nothing there: on the start too,
+                    # where it is no pass and no fail either (DESIGN §8 *A
+                    # test outcome is the failing-test-ID diff's to settle*).
                     res = await (await _off_loop(runner, side, why))(timeout)
-                    got = _side_failing(res, [cid],
-                                        "fail" if side == "pre" else "pass")
+                    got = _side_failing(res, [cid], "pass")
                     out[side] = (
                         "unmeasured" if got is None
                         else "fail" if cid in got
@@ -114065,6 +114106,19 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                         if v != "fail":
                             out[side] = "unmeasured"
                             unmeasured((side,), "outside_assertion")
+                    if side == "pre" and out[side] == "fail":
+                        # The start fails the case only at the assertion's
+                        # own statement: a probe written against the run's
+                        # surface fails elsewhere where the start lacks it
+                        # (#1496).
+                        v = await _rerun_probe_verdict(
+                            st, trees["pre"], src, rel,
+                            str(smp.get("assertion_quote") or ""),
+                            {cid: pre_msgs[:1]}, start=True)
+                        if v != "fail":
+                            out[side] = "unmeasured"
+                            unmeasured((side,), "outside_assertion"
+                                       if v == "broken" else "facts_failed")
                     if out[side] in ("pass", "fail"):
                         _probe_result_put(st, res_keys[side], out[side],
                                           sha=shas[side], case_id=cid,
@@ -114094,8 +114148,24 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                     return out
             async with _held_out_section(st):
                 verdict = await bstar()
+        if cid in (verdict.get("pre_existing") or []):
+            # B*'s base side fails the case only where a start may: some
+            # base rerun failed it at the assertion's own statement.
+            base_msgs = pre_msgs[b_from["pre"]:]
+            v = ("unrun" if not base_msgs else await _rerun_probe_verdict(
+                st, trees["pre"], src, rel,
+                str(smp.get("assertion_quote") or ""), {cid: base_msgs},
+                start=True))
+            if v != "fail":
+                # Its first reading passed: `pre` stays that, and the
+                # start's failing under B* is no verdict, with why.
+                out["pre_unmeasured"] = {"reason": {
+                    "unrun": "case_not_run",
+                    "broken": "outside_assertion"}.get(v, "facts_failed")}
         for side, ids in (("post", verdict.get("new")),
                           ("pre", verdict.get("pre_existing"))):
+            if side == "pre" and "pre_unmeasured" in out:
+                continue
             if cid in (ids or []):
                 _probe_result_put(st, res_keys[side], "fail",
                                   sha=shas[side], case_id=cid, by="flip",

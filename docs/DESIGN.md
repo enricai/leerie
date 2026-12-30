@@ -17593,10 +17593,33 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   fails on the final commit (the saved probe through the pre/post flip
   runner, B\* with the start as the base side). A probe failing on both
   asserts something the base never had, which the task may require
-  changing; it is no regression. A base check that could not be measured
+  changing; it is no regression. **The start side meets a failure-location
+  gate as the final side does** (*A probe has one verdict*): the probe
+  "fails on the start too" only when the start fails it at its quoted
+  assertion's own statement. A start where the case did not run (the probe
+  does not load there) or failed anywhere else — the statement that calls
+  into the code and binds the value the assertion reads included — is no
+  verdict on the start, never a pass and never a fail. A probe is written
+  against the run's surface, and wherever the run created, exported or
+  renamed that surface the probe cannot reach the start's: it fails there
+  on the call, not on the assertion, and that failure says nothing about
+  the behaviour the start had. Only the assertion judging a value the start
+  computed does. The same holds for B\*'s base side: a case B\* calls
+  failing on the start on every rerun counts only when some such rerun
+  failed at the assertion's own statement. Measured before it (a TypeScript
+  run, leerie 0.113.445): all three samples of a "no regressions" item
+  asserted that a capture function still keeps an empty-array query
+  parameter as a field — which the start did and the final tree does not —
+  and on the start each failed with "`<fn>` is not a function" on the line
+  binding the function's result, the function exported by the run itself;
+  read as "fails on the start too", all three were discarded and the item
+  shipped met. What location alone cannot tell apart stays: a probe that
+  makes the call inside its assertion statement itself fails on the start
+  at that statement. A base check that could not be measured
   — no known start, no probe kept to re-run or no case named, a side the
   flip runner could not check out, install or run, a final commit whose
-  report does not list the case as run at all, a measurement that timed
+  report does not list the case as run at all, a start that gave no verdict
+  under the gate above, a measurement that timed
   out or whose worker failed, a check that raised (leerie failing to run
   its own check), or a B\* that gave the case no verdict — is
   no verdict either way (§9 *A timeout is no
@@ -19523,7 +19546,14 @@ The mechanism:
    read and was rejected as setup; item 8's probe threw inside a helper's
    step that binds nothing, and stays rejected). The probe frame read is
    the innermost one, so a failure inside a helper the case calls is that
-   helper's statement's. The statements come from the facts script. Measured:
+   helper's statement's. The statements come from the facts script. The
+   binding slice is the tree the probe was confirmed on: there the call
+   reaches the code under test. On a commit the probe is run on to show
+   what that commit already had — the run's start, a group's start — the
+   same predicate reads the assertion's own statement alone, the slice
+   left out: a throw while binding the value there is equally the call
+   failing to reach a surface the commit lacks, and is no verdict (*A test
+   outcome is the failing-test-ID diff's to settle*). Measured:
    on the loaded bench host the hand probe's first two attempts failed
    before its assertion — the login's wait and the chat page's navigation,
    each `TimeoutError: … Timeout 90000ms exceeded` — and only the third
@@ -23148,7 +23178,10 @@ checkout of the group's commit and of its start, through the channel that
 confirmed it, once each; a start whose report does not record the case as
 passed (the probe does not load there, the case is skipped) is not a pass,
 and a commit whose report does not list the case as run at all measured
-nothing there (neither a pass nor a fail).
+nothing there (neither a pass nor a fail). Nor is a start a fail unless the
+case failed there at its quoted assertion's own statement (*A probe has one
+verdict*): a start the probe did not load on, or failed elsewhere on, gave
+no verdict, so it keeps a watched probe in the watch rather than dropping it.
 Only a case failing on the commit and passing on the start goes to B\*,
 with the start as the base side. The first group B\* calls it new for is
 the culprit. Staging goes back to the earliest culprit's start through the
@@ -29666,7 +29699,9 @@ fails). A flip of any one adds the item to the ratchet's `regressed`,
 whatever its judge says and whatever the item's other probes read; the
 repair is rolled back and, in a re-drive, the item goes to the next
 groups as the flip's `met-item-<i>`
-note naming the probe's case. A probe the start measures failing no longer
+note naming the probe's case. A probe the start measures failing — at its
+quoted assertion's own statement (*A probe has one verdict*); a start the
+probe does not load on, or fails elsewhere on, gives no verdict — no longer
 describes a passing item there: it leaves the watched set until a later
 repair measures it passing again, whatever its commit read — a commit that
 gives no verdict does not keep it in. The item's other watched probes stay.
@@ -29675,8 +29710,9 @@ gives no verdict does not keep it in. The item's other watched probes stay.
 or commit gives no verdict — its run timed out, the install before it
 failed, the checkout or the browser suite could not be had, the probe could
 not be placed, the runner gave no report, the commit's report did not list
-the case as run at all, it failed only outside its quoted assertion, or B\*
-left the case unsettled — has measured nothing about the
+the case as run at all, it failed only outside its quoted assertion (on
+the start, outside the assertion's own statement, B\*'s base reruns
+included), or B\* left the case unsettled — has measured nothing about the
 repair, and an outage is no fact about the tree (§9 *A timeout is no
 verdict*, *A failed install is no measurement*). The row records that side
 unmeasured with its typed reason and, for a timeout or an unsettled B\*,

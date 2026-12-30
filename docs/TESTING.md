@@ -16100,6 +16100,29 @@ given flip result or a raise (named in its docstring).
   Mutation-checked: deciding the base check by `_test_id_diff_item` again
   turns 3 red; the old `_set_regression_base_gap` filter turns 1 red.
 
+`tests/test_regression_start_gate.py` (#1496; DESIGN §8 *A test outcome is
+the failing-test-ID diff's to settle*) holds the start side to its
+failure-location gate on the same synthetic repository, with the real
+statement shape (`_case_shape_facts`, tree-sitter; skipped without a
+parser). The start defines the behaviour under a private name and the run
+exports it as `add`, broken: a probe calling `calc.add` on the line binding
+the value its assertion reads, and one importing `add`, are each no verdict
+on the start (`outside_assertion`, `case_not_run`), unconfirmed, and listed
+for a human by real detection, `unmet_final` empty. Neither the start's
+reading nor B\*'s base reruns that failed only outside the assertion (or
+never ran the case) are recorded or read as a start failure. No-regression
+cases: a start that fails at the assertion stays "no regression" (its
+`fail` recorded), a start that passes still confirms, and B\* base reruns
+failing at the assertion stay `pre_existing`. The ratchet's watch row over
+such a B\* start is unmeasured, not accepted, and the probe stays watched.
+Against origin/main's `leerie.py` 10 of its 13 are red (both guard cases,
+both B\* cases and the watch case read the start failing, the five
+`_probe_verdict(start=)` cases have no such keyword); the three
+no-regression tests hold there. Mutation-checked: keeping the binding slice
+on the start turns 3 red; reading a case missing from the start's report as
+a fail turns 2 red; dropping B\*'s base-side gate turns 2 red; the watch
+ignoring `pre_unmeasured` turns 1 red.
+
 ## A restored regression is the one progress that pays for a break
 
 `tests/test_redrive_restored_regressions.py` pins DESIGN §8 *Delivery
