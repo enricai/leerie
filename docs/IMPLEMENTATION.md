@@ -14881,13 +14881,17 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   recorded as `rec["base_check"] = {passes_on_base, pre, post,
   pre_unmeasured?, post_unmeasured?, reason?}`
   and `gates.passes_on_base`: True when `_redrive_probe_flips(st, caps,
-  rec, own, sha)` flips; False when measured otherwise (`pre == "fail"`,
-  `post == "pass"`, or B\* calls the case `pre_existing`), read before any
+  rec, own, sha)` flips; False when measured otherwise (`pre == "fail"` —
+  which the flip runner reads only at the quoted assertion's own statement,
+  `_rerun_probe_verdict(..., start=True)` —, `post == "pass"`, or B\* calls
+  the case `pre_existing` with no `pre_unmeasured`), read before any
   unmeasured side; None — unmeasured, with its `reason` — without a start,
   a saved probe or a `case_id`, when the flip runner raises `WorkerError`
   or `subprocess.TimeoutExpired` (reason `"the base check could not run:
   <_brief_worker_exc>"`) or raises anything else (reason `"the base check
-  raised <type name>"`), when either side is `"unmeasured"` (the reason
+  raised <type name>"`), when either side is `"unmeasured"` or carries
+  `<side>_unmeasured` (a `pre` of `pass` whose B\* `pre_existing` was not
+  at the assertion) (the reason
   names each such side, the run's start before the final tree, with the
   runner's typed `<side>_unmeasured.reason`, which `base_check` keeps as
   `pre_unmeasured?` / `post_unmeasured?`), or when B\* gave no verdict. Only True confirms. The sample's probe is saved first
@@ -16106,7 +16110,16 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   slice when it starts before that anchor, in the same function, and binds
   a name the slice reads, to a fixpoint. With no
   `steps` (facts that carry none) the slice is empty: the line rule alone,
-  as before. `confirmed` is the conjunction of every gate.
+  as before. `_falsifier_assertion_slice(steps, quoted, *, reads=True)`
+  with `reads=False` returns the anchors alone;
+  `_falsifier_failed_at_assertion(..., start=True)`,
+  `_probe_verdict(..., start=True)` and
+  `_rerun_probe_verdict(..., start=True)` read a start — a commit the probe
+  is run on to show what it already had, `_redrive_probe_flips`' `pre` —
+  through the anchors alone (DESIGN §8 *A test outcome is the
+  failing-test-ID diff's to settle*); there `_rerun_probe_verdict` returns
+  `"unread"` (never `fail`) when the probe's source or facts cannot be read
+  or no failing run is given. `confirmed` is the conjunction of every gate.
 - **Final** — `_run_ci_parity_final(leerie_dir, st, caps) -> list[dict]`,
   called by `_run_final_conformance` on each tree a round starts from and
   leaves (DESIGN §9 *A merge check's verdict reaches the final
@@ -17691,7 +17704,9 @@ nor void.
   probe_saved, pre, post, flip, b_star?, pre_unmeasured?, post_unmeasured?,
   error?, unchecked, unmeasured, accepted}`. `unchecked` only when it raised
   (`watch_unchecked`, a rollback). Without a flip, a side that is
-  `unmeasured` — or a `post` of `fail` with `pre` `unmeasured`, or the case
+  `unmeasured` — or a `post` of `fail` with `pre` `unmeasured`, or a
+  `pre_unmeasured` the flip runner gave a `pre` of `pass` (B\*'s base reruns
+  failed the case only outside its assertion's own statement), or the case
   in B\*'s `no_verdict` or `budget_short_unsettled` (then `post_unmeasured`
   is `{reason: "b_star_unsettled", budget_sec}`, `confirm_budget_sec`) — puts
   the item in `watch_unmeasured`: no rollback, the row not `accepted`.
@@ -20007,9 +20022,11 @@ and saved as it finishes:
   sample has `via_browser_suite`; no channel then: no verdict), run by
   `_capture_failing_test_ids(serial=True, files=[rel], db=True, place=)`
   under `_held_out_section` — once on `post_sha`, then on `pre_sha` (a
-  start whose report does not list the case as `passed` is a fail; a
-  `post_sha` whose report lists it neither failing nor `passed` is
-  `"unmeasured"`) — and
+  commit whose report lists the case neither failing nor `passed` is
+  `"unmeasured"` there, `case_not_run`; a failing `pre` is `fail` only when
+  `_rerun_probe_verdict(..., start=True)` reads `fail` over its message —
+  the quoted assertion's own statement —, else `"unmeasured"`,
+  `outside_assertion`, or `facts_failed` when it reads `"unread"`) — and
   only `post: fail, pre: pass` goes to `_confirm_new_failures([case_id],
   <pre runner>, <post runner>, caps, observed="pair",
   absent_on_base="fail")` (the pre runner returns a `_SideResult`); `flip`
@@ -20022,9 +20039,13 @@ and saved as it finishes:
   `worker_timeout_sec` budget its run spent), `forbidden_by_task` (the
   task forbids the run, with `forbidden`), `no_runner_verdict` (no
   command, no report or a spawn failure), `outside_assertion`
-  (`post` failed only outside the quoted assertion, `_rerun_probe_verdict`),
-  `case_not_run` (`post`'s report lists the case neither failing nor
-  `passed`) or `b_star_unsettled` (with `confirm_budget_sec`). DESIGN §9 *A timeout is
+  (`post` failed only outside the quoted assertion, `_rerun_probe_verdict`;
+  `pre` failed outside its assertion's own statement, `start=True`; or every
+  B\* base rerun that failed the case `pre_existing` did so there, `pre`
+  then staying `pass`), `facts_failed` (`pre`: the start gate could not read
+  the probe's facts), `case_not_run` (the side's report lists the case
+  neither failing nor `passed`; on `pre` also a B\* `pre_existing` with no
+  base rerun failing the case by name) or `b_star_unsettled` (with `confirm_budget_sec`). DESIGN §9 *A timeout is
   no verdict*: before a side runs, a record in `blt_timeouts` under
   `_flip_probe_timeout_key(probe bytes, channel, sha, budget)` (axis
   `flip-probe`; no case: the run is the whole probe file, the same for every
@@ -20038,11 +20059,17 @@ and saved as it finishes:
   channel, sha)` (no budget) serves its `verdict` (`pass` | `fail`) without
   its checkout, install or run (logged "the probe's case already read
   <verdict> on <sha> [under B*] — not re-running"); each side measured
-  `pass` or `fail` (a `post` fail only after `_rerun_probe_verdict`) writes `_probe_result_put(st, key, verdict,
+  `pass` or `fail` (a `fail` only after `_rerun_probe_verdict`, `start=True`
+  on `pre`) writes `_probe_result_put(st, key, verdict,
   sha=, case_id=, by="flip")`, and every other case the side's report lists
   `passed` is written `pass` under its own key, so the next case of the
   same probe on that commit is served (`_probe_cases`: one check per case); after B\*, a case `new` puts `post` `fail`
-  and one `pre_existing` puts `pre` `fail`, both `settled: True`. Inside
+  and one `pre_existing` puts `pre` `fail` unless its gate left a
+  `pre_unmeasured`, both `settled: True`. The `pre` runner keeps the
+  case's message from every run that failed it by name, the first
+  reading's and B\*'s base reruns' apart (the `post` runner keeps each
+  case's latest message): a B\* `pre_existing` is gated by
+  `_rerun_probe_verdict(..., start=True)` over the base reruns' messages. Inside
   B\*, a side whose record is `settled` is served by its runner — `{cid}`
   for `post`, `_SideResult({cid}, ∅)` for `pre` — and runs nothing; a side
   whose record is a single reading (`settled` False) is run by B\* as
