@@ -25763,14 +25763,47 @@ the probe defaults to *not satisfied* on any uncertainty, since a false
 "already done" silently deletes real work, strictly worse than a false
 "still needed."
 
+**A read-only worker has every reader.** A worker that reads and does not
+write — a base-tree reader, or a judgment worker on the inspect list (the
+planner, the classifier, the intent resolver, the PR reviewer, the
+judges) — reaches for the same readers whichever list it holds: it pipes
+a search into `tail`, slices a file with `sed -n` or `awk`, trims with
+`cut`, orders with `sort`. So every read-only list is built from one set of
+reader verbs (`READER_VERBS`: `ls`, `cat`, `head`, `tail`, `wc`, `grep`,
+`rg`, `file`, `stat`, `echo`, `sed -n`, `awk`, `sort`, `cut`, and `pwd`),
+and the lists differ only where a discipline needs them to: a base-tree
+reader's git is held to the commits it is given (discipline (1), below)
+and it has no `find` or `tree`; the inspect list adds `find`, `tree` and
+the git verbs that read history — the objects and refs, writing nothing:
+`log`, `show`, `diff`, `status`, `branch`, `ls-files`, `grep`,
+`cat-file`, `ls-tree`, `rev-parse`, `merge-base` and `blame`. The two
+lists were kept by hand and drifted apart: the base-tree list had `sed
+-n`, `awk`, `sort` and `cut` but no `tail`, the inspect list `tail` but
+none of the others, and the intent resolver alone had `git blame`, added
+to its own copy. Each verb missing from one list was refused there at the
+CLI's permission prompt — a turn lost each time, for a worker with no one
+to approve it — while the worker beside it ran the same command. Measured
+over the transcripts of nine measurement runs (CLI 2.1.353): 378 refused
+Bash calls by read-only workers; replayed through the hook's rule with
+each worker's own grant, none was a command its grant held. On the run
+with the most refusals (80), replayed against its own repository, the
+shared set and the base-tree git rule below allow 45, deny none, and leave
+35 that run a program which is no reader (`npx`, `timeout`, `python3`, a
+script), `sed` without `-n`, a git verb no list grants, or a `cd` into
+another tree. The readers write nothing a read-only worker could
+not write before: its grant writes only its own directories (§6 *A worker
+writes only where it is granted (I5)*), and the inspect list already held
+`find`, whose `-exec` runs any program. The git verbs it gains read what
+its `git show` and `git log` read, through the same text-conversion
+drivers.
+
 **A base-tree reader has the verbs a reader reaches for.** Every worker
 that reads one tree under discipline (1) — the probe, the delivery judge
 (*The delivery gate*), the no-work judge, the set auditor and every other
 base-tree reader — searches and slices it, and every one has the same
-verbs: `git grep`, `git ls-files`, `sed -n`, `awk`, `sort` and `cut`,
-beside the base reads (one list, `TREE_READER_TOOLS`). There is no
-narrower base-tree list. The verbs were first granted only to the two
-readers whose refusals were measured, and the others went on being refused
+verbs: `git grep`, `git ls-files`, and the reader verbs above (one list,
+`TREE_READER_TOOLS`). There is no narrower base-tree list. The verbs were
+first granted only to the two readers whose refusals were measured, and the others went on being refused
 the same commands: the no-work judge, which alone confirms a no-work exit,
 was refused `git grep -l <symbol> HEAD -- <dir>` while checking a required
 item, a search the classifier whose claim it verifies is allowed. A
@@ -25867,7 +25900,18 @@ subshells, `$(…)` and backticks), and the call is allowed when each one is
 
 Anything else is left to the CLI, which decides as before. A base-tree
 reader's git holding an expansion whose value the command does not state
-is denied, not allowed (below). The CLI still
+is denied, not allowed (below). A base-tree reader's git is granted at its
+verb: the commits a `git <verb>` may name are decided by the rule that
+holds it to the commits it is given (*A base-tree reader's git names only
+the commits it is given*, below), which the hook applies before it allows
+anything, so a git command whose verb one of the reader's git rules names
+counts as granted once that rule has passed it. Its `git show <base>:<path>`
+— the run base it is told to compare against — was denied nothing and
+allowed nothing, because its allow rule names only `HEAD:`, and the CLI
+refused it in any compound: in the nine runs above, 45 base-tree
+readers' refusals held a `git show <commit>:<path>` and otherwise only
+readers (each still denied when that commit is not one it is given). The
+rule the CLI matches stays `git show HEAD:**`. The CLI still
 applies every deny rule to a call the hook allows, and a deny from any hook
 wins over an allow (both measured on the CLI). An allowed call does skip
 the CLI's check that a path stays in the working directories; what it reads
@@ -25879,9 +25923,11 @@ where the worker's grant writes, its own directories, as `sort -o` and
 `awk`'s `system()` already could.
 
 The rule adds no verb. Most of that batch's remaining refusals were
-`git log`, which no base-tree list grants (discipline (1)); the CLI's
-message names the whole pipe segment it refused, so `tail`, `sed -n` and
-`head` beside it in the message were never the refused part.
+`git log`, which no base-tree list grants (discipline (1)). The CLI's
+message names a segment as the CLI splits the command, not the command the
+grant lacks, so a verb missing from the list hides behind it: `tail` beside
+a variable was refused to every base-tree reader until the lists shared one
+set of readers (*A read-only worker has every reader*, above).
 
 **A reader of the run's change is told where the run started.** The
 delivery judge and its enumerator read the commit the run ships, and part

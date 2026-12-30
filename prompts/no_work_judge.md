@@ -25,7 +25,7 @@ You run **read-only**. Inspect **only the current working tree / current
 checkout** (its `HEAD`):
 
 - Read, search and slice files on disk (`Read`, `ls`, `cat`, `grep`,
-  `sed -n`, `awk`, `sort`, `cut`).
+  `head`, `tail`, `sed -n`, `awk`, `sort`, `cut`).
 - For git, use **only** `git show HEAD:<path>`, `git diff`, `git status`,
   `git grep` and `git ls-files` — against the **current** checkout
   (`git grep <pattern> HEAD -- <dir>` searches its committed tree).

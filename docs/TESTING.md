@@ -17828,6 +17828,36 @@ already couples and the written-load gate case, whose stubbed `loads` main's
 policy never reads. Undone: loads
 always coupled fails 4; loads never coupled fails 5.
 
+## A read-only worker has every reader (#1488)
+
+The read-only lists were kept by hand and drifted apart: the base-tree list
+had `sed -n`, `awk`, `sort` and `cut` but no `tail`, the inspect list `tail`
+but none of those, and a base-tree reader's `git show <its base>:<path>` was
+denied nothing yet allowed nothing (its allow rule names only `HEAD:`), so
+the CLI refused each in any compound. Every read-only list is now built from
+`READER_VERBS`, the inspect list's git from `INSPECT_GIT_VERBS`, and
+`_reader_command_granted` matches a base-tree reader's git rule at its verb.
+`tests/test_read_only_workers_hold_every_reader.py` (8 functions, 17 cases)
+drives the real forbidden-command hook with the settings `_worker_guard`
+builds for each read-only list (every module `*_TOOLS` list of Bash rules,
+and the PR reviewer's `_pr_review_tools`) in a real three-commit checkout:
+every list holds every reader; each reader, paired with another, is allowed
+in every compound form (`;`, `&&`, a pipe, after a `cd` into its own tree,
+over its own variable, in a loop), the commands built from the list's own
+rules; the issue's `sed -n '/…/,/^}/p'` after a `cd`, piped, is allowed to
+every list; each inspect git verb holds in a compound; a base-tree reader's
+`git show <given base>:<path>` (full or short id, over a variable, in a
+loop) is allowed, while another commit, `HEAD~1`, an unstated expansion,
+`git cat-file` and `git log` stay denied; and a program that is no reader
+(`timeout`, `python3`, `node`, `sed -i`, plain `sed`, `touch`, a `cd` out)
+gets no decision. On origin/main 6182ba770: 15 fail, 2 pass (the two
+no-reader cases). Undone: the verb-level git match off fails 2; `tail` out
+of the base-tree list fails 4; `sed -n`, `awk`, `sort`, `cut` out of the
+inspect list fails 7. `tests/test_tree_reader_tools.py` pinned the bench's
+measured verbs as the list's last six entries, in order; with the readers
+shared, they sit with the other readers, so its two asserts check that the
+list holds each (an allow list's order is not part of the grant).
+
 ## Every base-tree reader has the reader's verbs (#961)
 
 The reader verbs (`git grep`, `git ls-files`, `sed -n`, `awk`, `sort`,
