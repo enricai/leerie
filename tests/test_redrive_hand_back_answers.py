@@ -15,7 +15,7 @@ worker agreed on could never be kept.
 
 Real git (the run's own repository, git blame of the round's commits), the
 real `_redrive_answering_reasker`, `_own_defect_settle` and
-`_redrive_run_test_defect_decisions`. Stubbed: the worker's re-ask, the
+`_redrive_run_test_decisions`. Stubbed: the worker's re-ask, the
 latest judgment's record (`_final_defects_record`) and the intent resolver;
 the settle is handed the own defects the verdict's recorded `own_defects`
 step reports (a commit the hand-back left unmoved is that step's, read and
@@ -142,7 +142,7 @@ def test_an_in_run_test_hand_back_is_the_run_test_question_not_a_conflict(
         asked.append({"qid": qid, "ctx": ctx, "question": question})
         return "yes"
     monkeypatch.setattr(leerie, "resolve_intent_conflict", resolve)
-    out = asyncio.run(leerie._redrive_run_test_defect_decisions(
+    out = asyncio.run(leerie._redrive_run_test_decisions(
         w.st, {}, {}, {}, w.rec, w.head))
     [q] = asked
     suffix = w.key.removeprefix("solution-defect-")
@@ -153,7 +153,7 @@ def test_an_in_run_test_hand_back_is_the_run_test_question_not_a_conflict(
     assert out == {w.key: {"file": TEST_REL, "start_line": 2,
                            "end_line": 4, "intent_qid": q["qid"],
                            "intent_decision": "yes"}}
-    assert w.rec["run_test_defects"] == out
+    assert w.rec["run_test_notes"] == out
 
 
 @pytest.mark.parametrize("answer", ["not_attempted", "already_fixed"])

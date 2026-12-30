@@ -17596,10 +17596,33 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   fails on the final commit (the saved probe through the pre/post flip
   runner, B\* with the start as the base side). A probe failing on both
   asserts something the base never had, which the task may require
-  changing; it is no regression. A base check that could not be measured
+  changing; it is no regression. **The start side meets a failure-location
+  gate as the final side does** (*A probe has one verdict*): the probe
+  "fails on the start too" only when the start fails it at its quoted
+  assertion's own statement. A start where the case did not run (the probe
+  does not load there) or failed anywhere else — the statement that calls
+  into the code and binds the value the assertion reads included — is no
+  verdict on the start, never a pass and never a fail. A probe is written
+  against the run's surface, and wherever the run created, exported or
+  renamed that surface the probe cannot reach the start's: it fails there
+  on the call, not on the assertion, and that failure says nothing about
+  the behaviour the start had. Only the assertion judging a value the start
+  computed does. The same holds for B\*'s base side: a case B\* calls
+  failing on the start on every rerun counts only when some such rerun
+  failed at the assertion's own statement. Measured before it (a TypeScript
+  run, leerie 0.113.445): all three samples of a "no regressions" item
+  asserted that a capture function still keeps an empty-array query
+  parameter as a field — which the start did and the final tree does not —
+  and on the start each failed with "`<fn>` is not a function" on the line
+  binding the function's result, the function exported by the run itself;
+  read as "fails on the start too", all three were discarded and the item
+  shipped met. What location alone cannot tell apart stays: a probe that
+  makes the call inside its assertion statement itself fails on the start
+  at that statement. A base check that could not be measured
   — no known start, no probe kept to re-run or no case named, a side the
   flip runner could not check out, install or run, a final commit whose
-  report does not list the case as run at all, a measurement that timed
+  report does not list the case as run at all, a start that gave no verdict
+  under the gate above, a measurement that timed
   out or whose worker failed, a check that raised (leerie failing to run
   its own check), or a B\* that gave the case no verdict — is
   no verdict either way (§9 *A timeout is no
@@ -19526,7 +19549,14 @@ The mechanism:
    read and was rejected as setup; item 8's probe threw inside a helper's
    step that binds nothing, and stays rejected). The probe frame read is
    the innermost one, so a failure inside a helper the case calls is that
-   helper's statement's. The statements come from the facts script. Measured:
+   helper's statement's. The statements come from the facts script. The
+   binding slice is the tree the probe was confirmed on: there the call
+   reaches the code under test. On a commit the probe is run on to show
+   what that commit already had — the run's start, a group's start — the
+   same predicate reads the assertion's own statement alone, the slice
+   left out: a throw while binding the value there is equally the call
+   failing to reach a surface the commit lacks, and is no verdict (*A test
+   outcome is the failing-test-ID diff's to settle*). Measured:
    on the loaded bench host the hand probe's first two attempts failed
    before its assertion — the login's wait and the chat page's navigation,
    each `TimeoutError: … Timeout 90000ms exceeded` — and only the third
@@ -20347,7 +20377,7 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    a test this run wrote, a case an existing test pins — and left it
    uncommitted), `in_run_test` (its fault is in lines of a test this run
    wrote, named by `test_file`, `start_line` and `end_line`, which no round
-   may change unlicensed: the question of *A defect located in a test the
+   may change unlicensed: the question of *A note located in a test the
    run wrote is a question about that test*, never an attempt; #1108), or
    `not_attempted`. Only an answer to a key the group was
    handed, of one of those six, is kept; its words are never read.
@@ -20386,8 +20416,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    probe or a keep-both swing's — that the group's self-check ran (its
    call log: a call naming no file runs every one). A handed defect
    answered `not_attempted`, or not answered at all, a handed probe no
-   self-check call ran, and an item key handed on a reading answered
-   `not_attempted` or not at all (below, #1104), are *untried*; nothing
+   self-check call ran, and an item key — a probe's or a reading's —
+   answered `not_attempted` or not at all (below, #1104, #1486), are
+   *untried*; nothing
    else is read, never the worker's prose. Before anything of the group's commit is measured, its
    own session is asked once more, in the same round and on the same
    charge (`untried_target_reasks`), to attempt every untried target it
@@ -20414,20 +20445,35 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    groups holding one each were skipped `nothing_left` — and drew every
    member's round, so the next round was every owner's last and started from
    the same 7 unmet items and 9 defects.
-   *A fixer answers every item it is handed on a reading, typed, and only
-   an attempt spends its turn* (#1104). An unmet item's evidence that is
-   not a probe — the judge's reading, its untouched paths, its passing
-   command — has no test the fixer can run, so being handed it is not
-   attempting it either. Each such evidence key (`<item>:<key>`, e.g.
-   `5:judge`) is shown on its entry and answered by that key
-   (`item_answers`): `fixed` (the commit implements what the reading says
-   is missing), `not_attempted`, or `contested_reading` (the fixer holds
-   the reading wrong; it says why, and the answer is recorded for a
-   person, never an exemption). Only an answer to a key the group was
-   handed, of one of those three, is kept; its words are never read. Such
-   an item is measured by the check that found it: the judge reads it
-   again on the group's own commit (rule 4), and a probe of the same item
-   passing is its probe's progress, never the reading's. A key answered
+   *A fixer answers every item key it is handed, typed, and only an
+   attempt spends its turn* (#1104, #1486). Being handed an unmet item is
+   not attempting it, whatever its evidence: a reading (the judge's, its
+   untouched paths, its passing command) has no test the fixer can run,
+   and a confirmed probe failing after the round says nothing about
+   whether the fixer tried — nor does a self-check call that ran every
+   file. Each evidence key of a handed item (`<item>:<key>`, e.g.
+   `5:judge` or `5:falsifier:<digest>`) is shown on its entry and answered
+   by that key (`item_answers`): `fixed` (the commit makes the probe pass,
+   or implements what the reading says is missing), `not_attempted`,
+   `cannot_fix` (the fixer worked on it and could not fix it; it says
+   why), `contested_reading` (the fixer holds the evidence wrong; it
+   says why), or `in_run_test` (what the key asks is kept from it by lines
+   of a test the run wrote, which it may not change: it names the test file
+   and the lines, and they become the orchestrator's question, *A note
+   located in a test the run wrote is a question about that test*, below;
+   #1471). A `cannot_fix` or `contested_reading` answer is recorded for
+   a person, never an exemption; an item still open once its owners' turns
+   are spent reaches the outcome unmet, for a person, as any other. Only an
+   answer to a key the group was handed, of one of those five, is kept; its
+   words are never read, and no answer is ever a measurement. `in_run_test`
+   is no attempt and no untried key: it is not asked again in the round, no
+   later group of the round is handed the note before its question is
+   asked, and it closes nothing of the item's evidence — the next round's
+   note carries the decision. Such an item is measured by the check that
+   found it: its probe re-run on the group's commit, and for a reading the
+   judge's re-read on that commit (rule 4); a probe of the item passing is
+   its probe's progress, never the reading's.
+   A key answered
    `not_attempted`, or not answered, was never tried, and is an untried
    target exactly as a defect is (*Handing a round a target is not
    attempting it*, above): the group's own session is asked once more to
@@ -20437,13 +20483,20 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    `items_driven`, so rule 8's swing still sees it open, and so do later
    groups when the group committed (a turn that changed nothing closes it
    for the round, rule 3). A probe passing on the commit never makes a
-   reading tried: only the judge's re-read measures it.
+   reading tried: only the judge's re-read measures it; it makes its own
+   probe key no longer untried, as it does an untried probe.
    Measured (#1104, two unattended runs of TypeScript repositories, leerie
    0.113.177 → 0.113.223): four items the judge read unmet 3/3 were each
    handed to kept rounds whose fixers wrote "I did not touch the [items]"
    or fixed only the probe beside them; every such round was kept on the
    probe, counted the item driven and spent its owners' turns, and both
    runs ended `unconverged` with those items never attempted.
+   Measured (#1486, one measurement run of a TypeScript repository, leerie
+   0.113.433): one group of 13 subtasks was handed 12 to 15 probe-backed
+   items in each of four rounds; its fixers wrote each time that they had
+   not worked on them, but the first self-check call ran every file, the
+   items had no key to answer, and every one was counted driven and handed
+   back next round as if attempted.
    So is an existing test whose base form fails on the tree the re-drive
    starts from (`existing_behaviour`, measured just before it): one typed
    `base_form_case` note per test file, routed like a control, driven once
@@ -21596,7 +21649,7 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    or a question left open is handed on undecided, and its note promises
    no judgment.
 
-   *A defect located in a test the run wrote is a question about that
+   *A note located in a test the run wrote is a question about that
    test.* The rules above reach a run-written case only through a measured
    failure: a group's commit breaks it, a ratchet sees it. A solution
    defect the latest judgment located in the run's own test reaches no
@@ -21623,7 +21676,7 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    defect), the cited lines' text and every required item's words: does
    handling the defect require these lines of the run's test to change —
    no if they assert what any required item requires
-   (`_redrive_run_test_defect_decisions`, at the re-drive's start, after
+   (`_redrive_run_test_decisions`, at the re-drive's start, after
    each re-decision and at each round's start; the question's id is over
    the defect's key, the path, the lines and their text, so it is asked once
    while they stand). It is answered by reading, so a forbidden runner does
@@ -21644,9 +21697,70 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    in any hand-back of the round (the answers are one record): it is no
    attempt, and when those lines are in a test the run added the same
    question is asked of them before the defect is handed again, and before
-   any rule may record it as a conflict (#1144). No cap is added; the
-   rule reads paths, line numbers, the repository's test globs and a
-   judged verdict, the same for every language.
+   any rule may record it as a conflict (#1144).
+
+   The rule is the note's, not the defect's: every note handed to a round,
+   defect or item, is closable by a change the round may keep. An unmet
+   item's key, its probe's or a reading's, is answered the same way (rule
+   1, *A fixer answers every item key it is handed, typed*): a fixer whose
+   fix the key asks for breaks lines of a test the run wrote answers
+   `in_run_test` with them, and when they are in a test the run added the
+   same question is asked of them before the item is handed again — the
+   item's words and its evidence in place of the defect's, does carrying
+   out the item require these lines to change, no if they assert what any
+   required item requires (`_redrive_run_test_decisions`; the question's
+   id over the note's key, the path, the lines and their text). Its ruling
+   is the item's as a defect's is the defect's: `yes` hands the item with
+   the lines licensed (`run_test`, `change_to_agree`), `no` with the test as
+   its contract, an open question to no group. Measured (#1471, leerie
+   0.113.431, a TypeScript repository): the intent resolver had already
+   ruled that the task requires removing a defensive fallback and a
+   redundant re-check that a constraint item read unmet; two cases of a
+   test the run wrote asserted exactly those lines; the item's answers
+   were `fixed`, `not_attempted` and `contested_reading` alone, so each
+   fixer across six rounds reverted its fix and answered
+   `contested_reading` ("a run-added test pins it, and I may not edit that
+   test"), which exempts nothing, and the lines were byte-identical on
+   every round's tree and the one that shipped.
+
+   A ruling covers only what its question showed. The resolver reads the
+   lines' text, and a question's text is bounded; so the lines asked about
+   are the whole lines from the first one named, up to the last one named
+   or the file's end, that fit the question's text bound
+   (`RUN_TEST_QUESTION_CHARS`), and they are the lines recorded, licensed
+   and handed (`_redrive_run_test_site`), numbered as git numbers them
+   (§12 *A line number is git's*), since the licence is read from git's
+   hunks. A line the question did not show
+   is never in its ruling: a `yes` on the lines a fixer can see conflict
+   licenses those, never the assertions past them that may guard other
+   required items. A fixer that needs a later line names it in its next
+   `in_run_test` answer, and that is a new question over those lines.
+   Lines no question can show — a first line past the file's end, or one
+   longer than the bound — are no question, as lines of a file the run did
+   not add are none, and such an answer is what any other answer is: its
+   turn closes what it was handed as an unmoved or answered turn does
+   (rule 3 *A turn is taken once*), so a note it was given to is not handed
+   back round after round with nothing ever decided. Measured on the saved
+   state of #1471's run (a 125-line test the run added): the question
+   showed 68 lines, the licence was for lines 1-100000.
+
+   And a ruling the note was handed under is the last word on those lines.
+   A note handed with `keep_what_it_asserts` whose fixer answers
+   `in_run_test` again, naming lines of a test the run wrote, says that no
+   change to the code keeps them holding and closes the note — the one
+   change it names is the one the ruling withholds. So it is settled: it
+   is recorded once in the re-drive record (`run_test_settled`, with its
+   question, lines and where it was settled), handed to no later group,
+   and the run stays `unconverged` on it, the outcome naming it with its
+   reason (`run_test_keeps_what_it_asserts`). Its question's id is over the
+   lines' text, so a later change to them is a new question, read as it
+   is. **Invariant:** *a note — defect or item — whose fix a run-written
+   case blocks is decided before it is handed again; ruled to change, it
+   is handed with those lines licensed, so one round may close it; ruled
+   to stand, it is handed once with the test as its contract, and never
+   again once its fixer answers that the lines block it still.* No cap is
+   added; the rule reads paths, line numbers, the repository's test globs
+   and a judged verdict, the same for every language.
 
    Fitting a fix to the probe's wording (lane XC's G1: a generic passive
    "is …ed" pattern that made the probe sentence a no-op) is not caught
@@ -23067,7 +23181,10 @@ checkout of the group's commit and of its start, through the channel that
 confirmed it, once each; a start whose report does not record the case as
 passed (the probe does not load there, the case is skipped) is not a pass,
 and a commit whose report does not list the case as run at all measured
-nothing there (neither a pass nor a fail).
+nothing there (neither a pass nor a fail). Nor is a start a fail unless the
+case failed there at its quoted assertion's own statement (*A probe has one
+verdict*): a start the probe did not load on, or failed elsewhere on, gave
+no verdict, so it keeps a watched probe in the watch rather than dropping it.
 Only a case failing on the commit and passing on the start goes to B\*,
 with the start as the base side. The first group B\* calls it new for is
 the culprit. Staging goes back to the earliest culprit's start through the
@@ -27340,10 +27457,11 @@ groups' line-grain licence, defeated by a formatter's re-wrap of an
 annotated cited line (its hunks lay on the twelve lines below it), by a
 whole-file restore asked for a single line outside the licence, and by
 evidence naming the other group's file, voided all four rounds. The same
-licence holds for the lines a handed solution defect is located at in a
-run-added test file once the intent resolver answered that handling the
-defect requires them to change (*A defect located in a test the run wrote
-is a question about that test*, #1108): there too a judgment found the
+licence holds for the lines a handed solution defect, or an item a fixer
+answered `in_run_test`, is located at in a run-added test file once the
+intent resolver answered that handling it requires them to change (*A note
+located in a test the run wrote is a question about that test*, #1108,
+#1471): there too a judgment found the
 test's own lines at fault. A third
 change is not counted: the layout of a run-added test file that a red
 merge check's diagnostics, handed to the group in its note, name. The
@@ -27638,7 +27756,7 @@ conflict (rule 5) pairing the defect with each note the round was handed,
 for a person, and is never handed again; it stays in the outcome as a
 residual defect, and the conflict's reason is one of the outcome's reasons.
 Any other answer is no attempt, so no repeat: `in_run_test` is the question
-of *A defect located in a test the run wrote is a question about that test*,
+of *A note located in a test the run wrote is a question about that test*,
 asked of those lines before the defect is handed again; a claim that the
 code no longer has it goes to the re-decision's adjudication (§9 *One
 claim, one decision*); `not_attempted`, or no answer, leaves it open as any
@@ -29586,7 +29704,9 @@ fails). A flip of any one adds the item to the ratchet's `regressed`,
 whatever its judge says and whatever the item's other probes read; the
 repair is rolled back and, in a re-drive, the item goes to the next
 groups as the flip's `met-item-<i>`
-note naming the probe's case. A probe the start measures failing no longer
+note naming the probe's case. A probe the start measures failing — at its
+quoted assertion's own statement (*A probe has one verdict*); a start the
+probe does not load on, or fails elsewhere on, gives no verdict — no longer
 describes a passing item there: it leaves the watched set until a later
 repair measures it passing again, whatever its commit read — a commit that
 gives no verdict does not keep it in. The item's other watched probes stay.
@@ -29595,8 +29715,9 @@ gives no verdict does not keep it in. The item's other watched probes stay.
 or commit gives no verdict — its run timed out, the install before it
 failed, the checkout or the browser suite could not be had, the probe could
 not be placed, the runner gave no report, the commit's report did not list
-the case as run at all, it failed only outside its quoted assertion, or B\*
-left the case unsettled — has measured nothing about the
+the case as run at all, it failed only outside its quoted assertion (on
+the start, outside the assertion's own statement, B\*'s base reruns
+included), or B\* left the case unsettled — has measured nothing about the
 repair, and an outage is no fact about the tree (§9 *A timeout is no
 verdict*, *A failed install is no measurement*). The row records that side
 unmeasured with its typed reason and, for a timeout or an unsettled B\*,
@@ -30440,7 +30561,9 @@ classified before a fixing round is spent on it*, below):
   set broken, enough to buy one rewrite, whose harm was then measured:
   on the 6 fairly-failing sets M1/M2 trigger, every rewrite was valid at
   the own start and still failed the run's tree (Q6/R6, first sample) —
-  the real gap stayed caught.
+  the real gap stayed caught. That last property is not left to the
+  sample: code holds every rewrite to it (*A rewrite never loses a
+  confirmed gap*, below).
 - **The c+ set audit**: a judgment worker, `set_auditor`, reads the set
   staged in a checkout of the integrated tree, the report, the
   audited contract and every failing case with its runner failure message,
@@ -30580,11 +30703,78 @@ control, an edited tracked file). A replaced set is judged again on the
 same integrated tree, under B*. A set still failing after its rewrite is
 audited once more, from that judgement; **a set the audit still types broken after its rewrite
 is marked `broken: true`** — so is a set the audit typed broken whose
-rewrite was not kept. A broken set is not chased again: no further
+rewrite was not kept — unless the original holds a confirmed gap, whose
+rewrite is then not kept (*A rewrite never loses a confirmed gap*,
+below). A broken set is not chased again: no further
 rewrite, it does not count as unfinished work in the run outcome (§6 *The
 run outcome is decided once*), and it is kept out of the next run's
 residual (below). Only the audit types a set broken; M1/M2 and the
 surrogate are triggers only.
+
+**A rewrite never loses a confirmed gap.** A trigger says a set may be
+wrong; it never says the failure the set catches is not real. A failing
+case of the set on the audited commit is a **confirmed gap** when the
+audit took a sample and counted no finding for it, and no mechanical
+fact says otherwise — the one such fact is the surrogate witness's: a
+case that also fails on an independent fix
+(`failing_on_an_independent_fix`; every case of a file it lists, when
+only files are known) is evidence the case is the set's, which is what
+the witness is for. M1 and M2 are facts about a file's identifiers, not
+about any case's failure, so they contradict no verdict. When the
+original set has a confirmed gap, its rewrite replaces it only if,
+judged on that same commit, (1) it is measured and fails — a rewrite
+unmeasured there has not shown it still catches the gap; (2) at least
+one of its failing cases is itself a confirmed gap by its own audit; and
+(3) it **reaches** every production module the original's confirmed gaps
+exercise. What a confirmed case exercises is the import statements its
+own reachable code reads — a statement binding a name that code names,
+read in any language as a probe's case is (*A probe's case is read in
+any language*) — not every module its file imports for its other cases;
+what a rewrite reaches is every module its confirmed-gap files import,
+through the set's own support files, closed over the repository's import
+graphs at that commit — the graphs every coupling rule reads. So a
+module a rewrite reaches through the public module that imports it is
+reached, which is the very rewrite M2 asks for, and a case no parser
+reads or a file no graph reads adds nothing to what is required. And
+(4) its re-audit counts no finding: a set still typed broken after its
+rewrite is settled whole, which would stop its confirmed gap gating as
+surely as a passing rewrite. Keeping the original keeps the gap only
+when the original is not itself settled: an original whose audit
+counted a finding is marked broken if kept, so it keeps no gap, and its
+rewrite is judged as before. Otherwise the original set is kept — its
+files, scope, operator acceptance, task-required controls and audit —
+with its verdict on that commit; the rejected rewrite is recorded beside
+it, and the round stays spent. A confirmed gap therefore always keeps
+gating, unless the original's own finding settles the set — per-set
+settlement, which this rule does not change. A set whose failing cases
+the audit counted has no confirmed gap
+and is rewritten exactly as before, whether or not the rewrite then
+passes: a trigger the audit agrees with is the case a rewrite exists
+for.
+
+A rewrite's outcome is its verdict, so it is recorded only with that
+verdict. The rewrite is judged — measured on the commit, re-audited and
+checked against the original's confirmed gaps — as a candidate beside
+the set, and becomes the set only in the save that records its outcome;
+its round's charge stays open until then. A crash anywhere before that
+save leaves the original set and an open charge, which the resume's load
+hands back once (§13 *A round a crash interrupted hands its charge
+back, once*), so the set is rewritten and judged again. No resume can
+find a rewrite standing in the set unjudged — a resume whose verdict the
+unjudged rewrite passed would never reach the audit pass that could
+judge it. Reach is read at the level of modules, not cases: a rewrite
+importing the same modules with fewer cases is held to (1), (2) and
+(4) alone. A wrongly confirmed gap with nothing against it costs a kept
+failing set — an unconverged run at worst, never a false done. Measured
+(leerie 0.113.445, a TypeScript repository): before any repair round,
+all three samples typed every failing case of two sets — reading stored
+captures back, then writing the manifest and running the end-of-run
+audit — an implementation gap; M2 fired on functions an entry-point
+module exports and only it uses, and both were rewritten. One rewrite
+tested only the recording path and passed the tree that still had the
+gap; the other still failed but no longer imported the entry-point
+module, dropping every manifest and audit case. After the rewrites no
+held-out set exercised the stage the task required.
 
 **A failing case is classified before a fixing round is spent on it.**
 *Designed 2026-12-10 (#1079; found by a finished run's telemetry audit).*
@@ -39047,6 +39237,53 @@ the shape that froze a run for 33 identical rounds. The one string
 comparison the coverage gate makes, a `table_row` found verbatim in
 its anchor span, is a quote check on text the classifier copied, the
 same kind of check as verifying a judge's quoted line against the file.
+
+### A line number is git's
+
+A line number is a mechanical string, and leerie's are compared with
+numbers it did not count: a `git diff -U0` hunk, a `git blame -L` range,
+a located note's lines, a parser's rows, a runner's failing line. Git
+counts a file's lines at `\n` alone, and so does tree-sitter, whose rows
+give a case's and an assertion's lines; so every place leerie numbers
+a file's lines, or the lines of git's output about a file, counts them
+the same way
+(`_git_lines`): cut at `\n` alone, no line after a final `\n`, one
+trailing `\r` dropped from a line's text, from text decoded without
+newline translation. A general line splitter cuts at more — a form feed,
+a vertical tab, a lone carriage return, the Unicode line and paragraph
+separators — and a text read that translates newlines turns a lone `\r`
+into a line, and each such character shifts every later line one number
+from the line git names. Then the line shown is not the line licensed:
+measured on #1471's run-test question, a test the run added with a form
+feed on line 2 and a fixer naming line 9 showed the resolver line 8 while
+the licence, read from git's hunks, was line 9 — a ruling over a line the
+resolver was never shown (§8 *A note located in a test the run wrote is
+a question about that test*). The same count holds wherever a number
+crosses between leerie and git or a parser: a located range's digest, a
+carried line, a diff's hunk counters, an assertion's rows, the lines a
+worker cites (a worker's file reader numbers at `\n` too). It is the same
+for every language: bytes and one byte value. Reading the text is part of
+counting it: a file, a blob or git's output is read as bytes and decoded,
+never through a read that translates newlines, wherever its lines are
+numbered — a probe's facts (`_probe_case_facts_placed`, and the effects
+script, which numbers its parse at `\n` and not as TypeScript does), a
+re-run probe's source, a review's file at a commit.
+
+A runner's line is the one number leerie cannot count git's way. A
+runner numbers a file as its language does, and languages differ: V8
+also breaks at a lone `\r`, `\u2028` and `\u2029`, CPython at a lone
+`\r`, neither at a form feed. Every one breaks at `\n` and at some of
+the Unicode line boundaries `str.splitlines` cuts at, so a runner's line
+`n` of a text is one of git's lines from the one on which `splitlines`'
+`n`-th line starts to `n` (`_runner_lines`), and exactly `n` when no
+other boundary comes before it — the common case, unchanged. No table of
+runners: the boundaries are Unicode's. A check that asks whether the
+runner failed at a line takes every line it can be (the at-assertion
+gate, §8 *The quoted assertion is one the test framework makes*); a
+check that names one line names it only when there is one (a broken
+pinned case's failing line, an unmet entry's failing assertion), and
+otherwise the runner named no line it can place, as when it names
+none.
 
 ### Opus-judgment, sonnet-workhorse (historical) — now sonnet for both
 

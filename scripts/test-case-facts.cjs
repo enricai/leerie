@@ -54,7 +54,17 @@ if (sf.parseDiagnostics.length) {
     imports: [], runtime_evals: [], loads: [], all_imports: [] });
   process.exit(0);
 }
-const lineOf = (pos) => sf.getLineAndCharacterOfPosition(pos).line + 1;
+// A line numbered as git and tree-sitter number it, at "\n" alone: the case's
+// lines come from leerie's tree-sitter read (`_case_shape_facts`), and
+// TypeScript's getLineAndCharacterOfPosition also breaks at a lone "\r",
+// U+2028 and U+2029 (DESIGN §12 *A line number is git's*).
+const NL = [];
+for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) NL.push(i);
+const lineOf = (pos) => { // 1 + the count of "\n" before pos
+  let lo = 0, hi = NL.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (NL[mid] < pos) lo = mid + 1; else hi = mid; }
+  return lo + 1;
+};
 // The case: the outermost node spanning exactly its lines (preorder meets an
 // ancestor before its descendants); the suites are the callbacks around it.
 let caseNode = null;
@@ -547,7 +557,7 @@ for (const r of reach) (function v(x) {
   if (ts.isCallExpression(x) || ts.isNewExpression(x)) {
     const e = x.expression; const name = ts.isIdentifier(e) ? e.text : (ts.isPropertyAccessExpression(e) ? e.name.text : null);
     const args = x.arguments || [];
-    if (name && READ_FNS.has(name)) reads.push({ fn: name, lits: args.length ? litsIn(args[0]) : [], line: sf.getLineAndCharacterOfPosition(x.getStart()).line + 1, fresh: args.length ? fresh(args[0]) : false });
+    if (name && READ_FNS.has(name)) reads.push({ fn: name, lits: args.length ? litsIn(args[0]) : [], line: lineOf(x.getStart()), fresh: args.length ? fresh(args[0]) : false });
     if (name && COPY_FNS.has(name)) copies.push({ fn: name, fresh_src: args.length ? fresh(args[0]) : false });
     if (name === 'file' && ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === 'Bun') reads.push({ fn: 'Bun.file', lits: args.length ? litsIn(args[0]) : [] });
     if (name && EXEC_FNS.has(name)) execs.push({ fn: name, lits: args.flatMap(a => litsIn(a)) });

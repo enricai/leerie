@@ -508,7 +508,8 @@ _LEERIE_OWN = {
     # `_read_beneath`, so regular files only.
     "_set_production_imports", "_acceptance_mechanical_findings",
     "_acceptance_scope_judge_sets", "_audit_case_key", "_acceptance_audit_in",
-    "_redrive_exercised", "_heldout_fingerprints",
+    "_redrive_exercised", "_heldout_fingerprints", "_set_files_reach",
+    "_rewrite_lost_gap",
     "_selfcheck_prepare",
     # A saved probe's copy its callers made in a private temp file of
     # leerie's own (`_saved_probe_rerun_verdict`, `_redrive_probe_flips`),

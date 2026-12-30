@@ -45,7 +45,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.ec2_stub import _stub_aws, seed_running_instance, write_ec2_sidecar
+from tests.ec2_stub import (
+    _stub_aws,
+    build_ec2_launcher_env,
+    seed_running_instance,
+    write_ec2_sidecar,
+)
 from tests.model_time import HANG_SEC
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -260,32 +265,6 @@ def test_no_namerefs_in_launcher():
 RUN_ID = "ec2-run-bash32"
 
 
-def _launcher_env(tmp_path: Path, aws_dir: Path) -> tuple[dict, Path]:
-    """Minimal env to run a `leerie` EC2 verb end to end against a
-    stubbed `aws`. Deliberately omits LEERIE_AWS_PROFILE/LEERIE_AWS_REGION
-    — the default config — so every creds-args array stays empty. Sets
-    AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY/AWS_REGION (the SDK
-    credential-chain vars, distinct from LEERIE_AWS_*) so
-    resolve_aws_credentials succeeds and each arm runs past the
-    credential-resolution step it is here to exercise.
-    """
-    state_dir = tmp_path / ".leerie" / "myrepo"
-    home = tmp_path / "home"
-    home.mkdir(parents=True, exist_ok=True)
-    env = {
-        "PATH": f"{aws_dir}:/usr/bin:/bin",
-        "USER_REPO": str(tmp_path),
-        "LEERIE_REPO": str(REPO_ROOT),
-        "HOME": str(home),
-        "LEERIE_STATE_HOST_DIR": str(state_dir),
-        "LEERIE_STATE_DIR": str(state_dir),
-        "AWS_ACCESS_KEY_ID": "AKIASTUBFIXTURE",
-        "AWS_SECRET_ACCESS_KEY": "stubfixturesecret",
-        "AWS_REGION": "us-east-1",
-    }
-    return env, state_dir
-
-
 def _run_launcher_under_bash32(args: list[str], env: dict) -> subprocess.CompletedProcess:
     return subprocess.run(
         [str(SYSTEM_BASH), str(LAUNCHER)] + args,
@@ -335,7 +314,11 @@ def test_ec2_launcher_verb_runs_cleanly_under_bash32(verb_args, tmp_path):
     ssh.chmod(0o755)
     iid = seed_running_instance(aws_dir)
 
-    env, state_dir = _launcher_env(tmp_path, aws_dir)
+    # The shared env sets the SDK credential-chain vars (AWS_*) and no
+    # LEERIE_AWS_PROFILE/LEERIE_AWS_REGION — the default config — so every
+    # creds-args array stays empty while each arm still runs past credential
+    # resolution, the expansion this module exists to exercise.
+    env, state_dir = build_ec2_launcher_env(tmp_path, aws_dir)
     run_dir = state_dir / "runs" / RUN_ID
     write_ec2_sidecar(run_dir, RUN_ID, iid)
 
