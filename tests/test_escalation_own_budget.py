@@ -52,16 +52,18 @@ def test_keep_both_swing_runs_when_the_round_that_scheduled_it_was_the_last(
     assert g2["probes_after"] == {"0": "pass"} and not g2.get("rolled_back")
     assert _git(w.staging, "show", "HEAD:calc.py") == FITTED.rstrip("\n")
     assert w.st.data["delivery_gate"]["unmet_final"] == []
-    assert rec["keep_both_driven"]["keep_both:0"]["attempts"][-1][
-        "outcome"] == "kept"
+    [d] = rec["keep_both_driven"].values()
+    assert d["item_index"] == 0 and d["attempts"][-1]["outcome"] == "kept"
     # The swing drew no round: the owner's counter holds round 1 only.
     assert list(w.st.data["redrive_rounds"].values()) == [1]
 
 
 def test_a_spent_swing_is_not_admitted_again(leerie, tmp_path, monkeypatch):
     """Its record is the bound: a swing that still breaks the pinned case is
-    spent, the probe contests, and nothing drives the item a third time even
-    though the escalation drew past the owner's cap."""
+    spent, and nothing drives the item a third time even though the
+    escalation drew past the owner's cap. Its one verdict says both can
+    hold, so it is not contested (#1524): the owner's rounds are spent, so
+    the item stays unmet."""
     w = World(leerie, tmp_path)
     _inject_verdict(leerie, monkeypatch, "both_can_hold")
     w.edits = [lambda w: w.commit({"calc.py": HONEST}),
@@ -69,9 +71,10 @@ def test_a_spent_swing_is_not_admitted_again(leerie, tmp_path, monkeypatch):
                lambda w: w.commit({"calc.py": FITTED})]
     rec, calls = _drive(w, leerie, monkeypatch, rounds=1)
     assert len(calls) == 2
-    assert rec["keep_both_driven"]["keep_both:0"]["attempts"][-1][
-        "outcome"] == "not_kept"
-    assert [c["item_index"] for c in rec["contested_probes"]] == [0]
+    [d] = rec["keep_both_driven"].values()
+    assert d["item_index"] == 0
+    assert d["attempts"][-1]["outcome"] == "not_kept"
+    assert rec["contested_probes"] == []
     assert sum(1 for g in _groups(rec) if g.get("escalation_swing")) == 1
     assert [u["item_index"] for u in
             w.st.data["delivery_gate"]["unmet_final"]] == [0]

@@ -226,18 +226,19 @@ def test_a_both_can_hold_verdict_schedules_one_keep_both_swing(
         leerie, tmp_path, monkeypatch):
     """A `both_can_hold` verdict no longer contests at once (DESIGN §8 *A
     keep-both swing before a reconcilable probe is contested*): the item gets
-    one escalated keep-both swing on opus/high before the conflict rule
-    contests it. Here the probe and the pin are in truth exclusive (the
-    verdict is the stub's), so the swing cannot keep both and the probe then
-    contests — which proves the swing is bounded to one, and costs only the
-    one escalated round over the old immediate contest."""
+    one escalated keep-both swing on opus/high for the broken cases. Here
+    the probe and the pin are in truth exclusive (the verdict is the
+    stub's), so the swing cannot keep both. Its set is then spent — never
+    swung again — yet the probe is not contested either: its one verdict
+    says both can hold, which is no evidence of a conflict (#1524). The
+    item is driven again on the normal path and stays unmet."""
     w = Judged(leerie, tmp_path, [BOTH_CAN_HOLD])
     # Round 1 makes the probe pass and breaks the pin; round 2's keep-both
     # swing makes the probe pass again and still breaks the pin.
     w.edits = [_fix_and_update_test,
                lambda w: w.commit({"calc.py": HONEST})]
     rec = w.run(monkeypatch)
-    g1, g2 = _groups(rec)
+    g1, g2, *again = _groups(rec)
     # Round 1: scheduled on the real both_can_hold verdict, not contested.
     assert [v["status"] for v in rec["contradiction_verdicts"]] == [
         "both_can_hold"]
@@ -248,14 +249,20 @@ def test_a_both_can_hold_verdict_schedules_one_keep_both_swing(
     [n] = rec["keep_both_open"]
     assert n["item_index"] == 0 and any(PIN_ID in c for c in n["keep_pinned"])
     # Round 2: the swing ran on opus/high (never the sonnet/low default).
-    d = rec["keep_both_driven"]["keep_both:0"]
+    d = rec["keep_both_driven"][n["key"]]
     assert (d["attempts"][-1]["model"], d["attempts"][-1]["effort"]) == (
         "opus", "high")
-    # It could not keep both (really exclusive): contested now, bounded to one.
+    # It could not keep both (really exclusive): the set is spent, one swing.
     assert d["attempts"][-1]["outcome"] == "not_kept"
-    assert [c["item_index"] for c in rec["contested_probes"]] == [0]
-    assert g2.get("probe_conflict", {}).get("items") == [0]
-    assert len(w.calls) == 2
+    assert list(rec["keep_both_driven"]) == [n["key"]]
+    assert sum(1 for g in _groups(rec) if g.get("keep_both_scheduled")) == 1
+    # Not contested on a `both_can_hold` verdict: driven again, still unmet.
+    assert rec["contested_probes"] == []
+    assert all("probe_conflict" not in g for g in _groups(rec))
+    assert again and not any(g.get("escalation_swing") for g in again)
+    assert len(w.calls) == 2 + len(again)
+    assert [u["item_index"] for u in
+            w.st.data["delivery_gate"]["unmet_final"]] == [0]
 
 
 @pytest.mark.usefixtures("pytest_facts")

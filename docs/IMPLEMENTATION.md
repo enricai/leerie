@@ -3806,7 +3806,8 @@ implementer's own model and effort left failing) calls the `implementer` with
 `effort=EFFORT_BASE_FORM_ESCALATION = "high"`, ignoring `--model`/`--effort`
 and their per-worker forms, for that one round only (DESIGN §8 *A fix that
 keeps both, on opus when sonnet could not*). A fourth, beside it: the delivery
-re-drive's one keep-both swing for a reconcilable probe (a `keep_both_case`
+re-drive's keep-both swing for a reconcilable probe, one per set of broken
+cases (a `keep_both_case`
 note, scheduled when making an item's probe pass broke only pinned cases the
 contradiction judge found `both_can_hold`) calls the `implementer` with
 `model=MODEL_KEEP_BOTH_ESCALATION = "opus"` and
@@ -9637,35 +9638,48 @@ Where it runs:
   verdict with an `error` is none, one settling its case task-required is
   none (and that case is no case to keep),
   and a case with no verdict (past `_REDRIVE_CONTEST_TESTS_MAX`, judging
-  stopped) blocks nothing — and not already
-  given its swing (`keep_both_driven`) or open, appends a `keep_both_case`
+  stopped) blocks nothing — whose set of cases to keep is not spent
+  (`_redrive_keep_both_spent(rec, i, keep_pinned) -> bool`, pure: some
+  `keep_both_driven` record with `item_index == i` holds a finished attempt
+  — not `interrupted` — whose `keep_pinned`, the attempt's own or else the
+  record's, contains every case of the set; read by content, so a record
+  under a resumed run's older key reads the same) and with no swing of the
+  item still open (a note in `_redrive_keep_both_open(rec)` with that
+  `item_index`), appends a `keep_both_case`
   note to `delivery_redrive.keep_both_open` — `{kind, key:
-  _keep_both_key(i) ("keep_both:<i>"), escalation: True, item_index, item,
+  _keep_both_key(i, keep_pinned) ("keep_both:<i>:<12 hex digits of the
+  SHA-256 of the sorted case ids, newline-joined>"), escalation: True,
+  item_index, item,
   claimed_by, probe, evidence, keep_pinned: [case id,…], round, group}` (`keep_pinned` every open
   pinned case, judged or not, without a case
   whose verdict `_contradiction_rule` made task-required: the item wins
   over it, DESIGN §8 *"Both can hold" does not keep a run-written case
   against an item*) — and returns the items
   scheduled, which `ge["keep_both_scheduled"]` records and the contest loop
-  skips. Of the others, an item contests only on a verdict
+  skips. Of the others, an item contests only on a verdict that calls a
+  case irreconcilable
   (`_redrive_contest_items(rec, items, pinned)`, pure: an item with a
   verdict on one of `pinned` that `_redrive_adjudicated(rec, i, pinned)`
   keeps — no `error`, and not one `_contradiction_rule` makes task-required,
   which an earlier group may have recorded on a case a break past the bound
-  reaches without judging it again); one with none — its swing spent,
-  its break unadjudicated — is not contested and is a passing rollback
+  reaches without judging it again — whose `status` is other than
+  `both_can_hold`); one with none — its break read only by `both_can_hold`
+  verdicts or unadjudicated, its swing for the set spent or still open —
+  is not contested and is a passing rollback
   (`_redrive_passing_rollback`) like any other. The group is still rolled back; the note
   is routed next round by `owner="claimers"` and is live while
   `_redrive_keep_both_open(rec)` offers its key (no finished attempt). It is an `escalation`
   note, so a group holding it drives it alone, with
   `models["implementer"] = MODEL_KEEP_BOTH_ESCALATION` and
   `effort = EFFORT_KEEP_BOTH_ESCALATION`. `_redrive_keep_both_attempt`
-  records the attempt `interrupted` before the drive;
+  records the attempt `interrupted` before the drive, with the note's
+  `keep_pinned`;
   `_redrive_keep_both_settled` marks it `kept` (no rollback / conflict /
   new failure / base-form change: `_redrive_keep_both_kept(ge)`, which the
-  round ledger's end reads too) or `not_kept` after, bounding the item to
-  one swing — a `not_kept` pair's probe contests on the normal path next
-  time it breaks a pinned case. Until then its item's `unmet_item` note is
+  round ledger's end reads too) or `not_kept` after, spending the set —
+  a later break whose cases that swing was told to keep gets no swing again,
+  and contests only on a verdict that calls a case irreconcilable. Until
+  then its item's `unmet_item` note is
   open at no group's start (`keep_both_open` of `_redrive_open_at_start`):
   no other group is handed the item, so none can contest it first. A swing
   is its item's turn too (`item_asks` on its live note; *Turns taken*
@@ -11393,7 +11407,7 @@ Where each round opens and settles:
 | `conformer` | `<sid> round <n>` | after its start is measured and the round is needed | the next round's start or the loop's end (`_settle_round`) | `_axis_verdicts`: `axis:<name>` → `pass` \| `fail` \| `unmeasured`, pre then post |
 | `final conformer` | `round <n>` | same (taken over by `_resume_round` when its `_round_record` holds a `worker`) | `_end_round`, as the round ends, before its record is dropped | `_final_round_targets`: `_axis_verdicts` plus each target its prompt is handed at `fail` — `item:<i>` (`unmet_required_items`), `defect:<key>` (the previous round's `_actionable_solution_defects`, `handed_defects`), `check:<id>` (`ci_unmet`), `base-form:<file>` (`base_form`, `_final_base_form_notes`); at the end (`after`, `round_after`: what the round's own commit still shows, by kind), axes post, a defect `fail` while the round's own result still names it actionable, a check while `ci_unmet` measured after its post still names it, a base form while that measurement's `base_form` still holds it, else `pass` — `unknown` for a kind its commit was not read for (a crashed or rolled-back round) — and an item `unknown` (nothing reads it on the round's commit before the next round's start) |
 | `acceptance repair` | `round <n>` | after `gate.round_pre` (`_round_record`; taken over by `_resume_round` when it holds a `worker`) | `_settle_round`, after its rollback, if any | `_acceptance_set_verdicts`: `set:<index>` → verdict, before and on its commit; plus `_acceptance_case_verdicts(results, keys)`: `case:<index>:<file>` per failing file and `case:<index>:<file>::<case>` per failing case of its start's results, `fail`; at the end the same keys (the open record's, `_open_round_items`) → `fail` still failing, `pass` its set measured and it no longer failing, `unknown` its set unmeasured |
-| `delivery re-drive` | `r<round>g<group>` | after `in_flight` and its charge | `_settle_redrive_group` (the group's three verdict exits and its unclean exit; `failed=<error>` hands back the charge of a group whose worker's call failed and left no commit, `_refund_round_charge(reason=…)`, DESIGN §8 rule 3 *A turn is taken once*) | `_redrive_group_items(live, failing, probes, ge=None)`: every handed note — `item:<i>` (`fail`, then its `probes_after`; at a kept group's end `unknown` when the note has reading keys, `_redrive_reading_keys` — a reading no check makes before the round ends, #1104), `case:<key>` (held-out failing map; `unknown` at the end with no map), `defect:<key>`, `check:<id>`, `base-form:<file>`, `keep_both:<i>` (each `fail` at the start); at the end (`ge`, the group's entry) a rolled-back group's notes `fail`, a kept group's base form `pass` when every case is in `base_form_fixed`, keep-both `pass` when `_redrive_keep_both_kept(ge)`, a defect or check `unknown` (read only after the round) |
+| `delivery re-drive` | `r<round>g<group>` | after `in_flight` and its charge | `_settle_redrive_group` (the group's three verdict exits and its unclean exit; `failed=<error>` hands back the charge of a group whose worker's call failed and left no commit, `_refund_round_charge(reason=…)`, DESIGN §8 rule 3 *A turn is taken once*) | `_redrive_group_items(live, failing, probes, ge=None)`: every handed note — `item:<i>` (`fail`, then its `probes_after`; at a kept group's end `unknown` when the note has reading keys, `_redrive_reading_keys` — a reading no check makes before the round ends, #1104), `case:<key>` (held-out failing map; `unknown` at the end with no map), `defect:<key>`, `check:<id>`, `base-form:<file>`, `keep_both:<i>:<set>` (each `fail` at the start); at the end (`ge`, the group's entry) a rolled-back group's notes `fail`, a kept group's base form `pass` when every case is in `base_form_fixed`, keep-both `pass` when `_redrive_keep_both_kept(ge)`, a defect or check `unknown` (read only after the round) |
 | `blocked` / `coverage` / `completeness re-drive` | `<sid> round <n>` | `_mark_redrive_in_flight` | `_clear_redrive_in_flight` (`_close_redrive_round`), or the next completeness draw of the same attempt | `subtask:<sid>` → status |
 | `integration repair` | `<sid> round <n>` | after `in_round` | after `in_round` is popped | `subtask:<sid>` → `defects`, then `accepted` \| `defects` \| the verdict |
 
@@ -19133,8 +19147,9 @@ and saved as it finishes:
   key is in `failing`; `held`, the key in `held` (H's keys); `uncleared`,
   the key neither in `cleared` nor in `settled`; `read`, the note's
   `reading` equals `readings[key]` and, for an `unmet_item`, its
-  `_keep_both_key(item_index)` is not in `keep_both_open` (the keys of
-  `_redrive_keep_both_open(rec)`). Under every rule a note
+  `item_index` is not in `keep_both_open` (the `item_index` of every
+  keep-both note open now, `_redrive_keep_both_open(rec)`). Under every
+  rule a note
   `_redrive_is_answered(n, answered)` is closed (below).
 - **Turns taken** (DESIGN §8 *Delivery re-drive* rule 3 *A turn is taken
   once*, #1285). Every `read` note carries `reading`, a
@@ -20080,9 +20095,10 @@ and saved as it finishes:
   lifted_round, lifted_group}`, logged "contest of item <i>'s probe lifted
   — every case it named is task-required: driven again"; returns the
   lifted items (sorted), and `_redrive_item_notes(contested=)` offers them
-  again. An item neither scheduled nor contested (no verdict reads its
-  break and its swing is spent) is logged "… broke <n> pinned case(s) no
-  verdict reads — no evidence of a conflict: rolled back, driven again";
+  again. An item neither scheduled nor contested (no verdict calls a case
+  of its break irreconcilable, and its swing for the set is spent or still
+  open) is logged "… broke <n> pinned case(s) no verdict calls
+  irreconcilable — no evidence of a conflict: rolled back, driven again";
   its new failures become `control_regression` notes and its
   `rollback_passes` as for any rolled-back group, and it stays offered.
   Such a group is
@@ -24497,7 +24513,7 @@ command line overrides it.
 | `integration_unjudged` | dict[str, str] | per-sid write-ahead marker of an integrator merge not yet judged (`_mark_integration_unjudged`, DESIGN §6 *A committed resolution is not a judged one*): the merge's first parent, saved before the integrator is spawned and dropped once the integration is decided (`_clear_integration_unjudged`); a resume that finds it with no `integration_gate[sid]` and the sid merged runs the integration gate on the committed merge. |
 | `delivery_ratchet` | dict \| absent | the delivery ratchet's run-wide record (DESIGN §8 *A repair that regresses met work is rolled back*): `{verifiability?{item_index: in_tree \| execution}, verifiability_sha? (the commit the cached `verifiability` was typed on), evidence?{item_index: {sha, evidence}}, intermittent_regression?[], unverified?{item_index: {sha, label}}, watch?{item_index: [{sample, sha, since}]}}` (`unverified`: items a failed ratchet did not read on the commit it kept, `_ratchet_mark_unverified`; `watch`: the watched set, every confirmed case of every confirmed probe of each item a kept repair measured passing, one entry per case, `_ratchet_watch_join`) — `verifiability` the cached `verifiability_classifier` result (`_ratchet_verifiability`); `evidence` the met evidence each kept repair's ratchet judge gave, the next ratchet's prior evidence; `intermittent_regression` the rows kept repairs typed, read by `_intermittent_regression_rows` after `test_id_diff`'s (evidence only). Per-repair verdicts live on `acceptance.gate.rounds[].ratchet` and `delivery_redrive.rounds[].groups[].ratchet`. |
 | `round_rollbacks` | list[dict] \| absent | every worker round rolled back (`_record_round_rollback`, DESIGN §8 *A rollback says why*): `[{site, worker, label, reason, causes, pre_sha, post_sha, rolled_back, error?, retaken?}]`; `causes` the sorted typed causes (`ROLLBACK_CAUSES`); `rolled_back` false when the reset did not land, with git's own `error` (the run then stopped, DESIGN §6 *A reset that does not land is pending*); `retaken` true when a resume's `_retake_pending_rewind` then landed it. |
-| `open_rounds` | dict[str, dict] \| absent | the rounds open in the round ledger (`_open_round`, DESIGN §14 *The round ledger*), by round id `"<worker> <label>"`: `{begin, kind, label, group, start_sha, items{key: verdict}, charge[draw ids], refund[draw ids], commands[{what: ran \| reused, label, ...}], rollback?{causes, reason, landed} \| null, paused?, continues?}`; `begin` the `seq` of its `begin` event, `items` keyed as the verdict ledger keys its entries (`item:<n>`, `subtask:<id>`, `case:<key>`, `set:<n>`, `axis:<name>`) and, for every other target a round is handed, by its note's key (`defect:<key>`, `check:<id>`, `base-form:<file>`, `keep_both:<n>`, `case:<set>:<file>::<case>`; DESIGN §14 *A round names every target it was handed*); each removed by its `end` (`_close_round`, or `_end_interrupted_round`). |
+| `open_rounds` | dict[str, dict] \| absent | the rounds open in the round ledger (`_open_round`, DESIGN §14 *The round ledger*), by round id `"<worker> <label>"`: `{begin, kind, label, group, start_sha, items{key: verdict}, charge[draw ids], refund[draw ids], commands[{what: ran \| reused, label, ...}], rollback?{causes, reason, landed} \| null, paused?, continues?}`; `begin` the `seq` of its `begin` event, `items` keyed as the verdict ledger keys its entries (`item:<n>`, `subtask:<id>`, `case:<key>`, `set:<n>`, `axis:<name>`) and, for every other target a round is handed, by its note's key (`defect:<key>`, `check:<id>`, `base-form:<file>`, `keep_both:<n>:<set>`, `case:<set>:<file>::<case>`; DESIGN §14 *A round names every target it was handed*); each removed by its `end` (`_close_round`, or `_end_interrupted_round`). |
 | `round_seq` | int \| absent | the last round-ledger event `seq` assigned (`_round_event`), run-wide. |
 | `round_events` | list[dict] \| absent | round-ledger events queued for the next save to append to `rounds.ndjson` (`_flush_round_events`), dropped once appended; a crash between the state write and the append leaves them here for the next save, which skips every `seq` the stream already holds. |
 | `delivery_entry_answers` | dict \| absent | each hunk entry's answer per item and sample, carried to a later read while what it rests on is unchanged (DESIGN §8 *An entry's answer is carried to a read whose lines it rests on did not change*): `{"<item index>": {basis, samples: {"<sample>": {<_delivery_entry_key>: {basis, parts}}}}}`. Written and read only by `_delivery_judge_unmet`'s `_sample_entries` (`_delivery_entry_basis`); each sample's record is reset to what that read carried, then grows with each call's answers. |

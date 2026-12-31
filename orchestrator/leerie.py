@@ -212,7 +212,7 @@ EFFORT_REDRIVE_ESCALATION = "high"
 MODEL_BASE_FORM_ESCALATION = "opus"
 EFFORT_BASE_FORM_ESCALATION = "high"
 
-# The model and effort of the one keep-both swing a required item's probe
+# The model and effort of the keep-both swing a required item's probe
 # gets when making it pass broke a pinned case the contradiction judge found
 # reconcilable (`both_can_hold`) and the implementer's own round could not
 # keep both (DESIGN §8 *A keep-both swing before a reconcilable probe is
@@ -102035,14 +102035,15 @@ def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
                            held: Iterable[str], cleared: Iterable[str],
                            settled: Iterable[str], readings: dict[str, str],
                            answered: set[tuple[str, str | None]],
-                           keep_both_open: Iterable[str]) -> bool:
+                           keep_both_open: Iterable[int]) -> bool:
     """Whether a routed note is still open at its group's start (DESIGN §8
     *Delivery re-drive* rule 3): no worker's turn closed it (`answered`), and
     its kind's `open` rule (`_REDRIVE_ROUTES`) holds, read from the keys still
     failing of the shown sets (`failing`) and the held-back ones (`held`), the
     checks `cleared` or `settled` there (`_redrive_ci_unclosable`), or the
     targets' latest `readings`. An item whose keep-both swing is scheduled
-    (`keep_both_open`) waits for it."""
+    (`keep_both_open`, the item indices of the open keep-both notes) waits
+    for it."""
     rule = (_REDRIVE_ROUTES.get(n["kind"]) or {}).get("open")
     key = n["key"]
     if _redrive_is_answered(n, answered):
@@ -102059,7 +102060,7 @@ def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
         return key not in cleared and key not in settled
     return rule == "read" and readings.get(key) == n["reading"] and not (
         n["kind"] == "unmet_item"
-        and _keep_both_key(n["item_index"]) in keep_both_open)
+        and n["item_index"] in keep_both_open)
 
 
 def _redrive_asks(n: dict) -> list[str]:
@@ -102527,9 +102528,10 @@ def _redrive_passing_rollback(ge: dict, live: Iterable[dict]
     An item whose passing probe broke a pinned case keeps its own path —
     contested (`probe_conflict`), given a keep-both swing
     (`keep_both_scheduled`), or its probe withdrawn (`probe_withdrawn`) —
-    and is not one; one whose break no verdict reads, its swing spent, is
-    none of those, and is one (DESIGN §8 *A pinned case no verdict reads is
-    no evidence either way*)."""
+    and is not one; one whose break no verdict calls irreconcilable, its
+    swing for that set spent or still open, is none of those, and is one
+    (DESIGN §8 *A pinned case no verdict reads is no evidence either
+    way*)."""
     after = ge.get("probes_after") or {}
     own = (set((ge.get("probe_conflict") or {}).get("items") or ())
            | set(ge.get("keep_both_scheduled") or ())
@@ -112889,22 +112891,48 @@ def _redrive_base_form_unkept(rec: dict, rnd: int, group: int,
             d["outcome"] = d["attempts"][-1].get("outcome")
 
 
-def _keep_both_key(item_index: object) -> str:
-    """The key of an item's keep-both swing: its `keep_both_case` note's, its
-    `keep_both_driven` record's, and what closes its `unmet_item` note while
-    the swing is pending (`_redrive_open_at_start`)."""
-    return f"keep_both:{item_index}"
+def _keep_both_key(item_index: object, cases: Iterable[str]) -> str:
+    """The key of an item's keep-both swing for one set of cases to keep
+    (`keep_pinned`): its `keep_both_case` note's and its `keep_both_driven`
+    record's. The set is in the key because the key is what a turn closes
+    (`_redrive_asks`): a new set's swing under the item's old key would read
+    as answered by the old swing's turn and never be driven (DESIGN §8 *A
+    keep-both swing before a reconcilable probe is contested*)."""
+    digest = hashlib.sha256(
+        "\n".join(sorted({str(c) for c in cases})).encode()).hexdigest()
+    return f"keep_both:{item_index}:{digest[:12]}"
+
+
+def _redrive_keep_both_spent(rec: dict, item_index: int,
+                             cases: Iterable[str]) -> bool:
+    """Whether item `item_index`'s swing for `cases` is spent: a finished
+    attempt (not `interrupted`) of one of the item's `keep_both_driven`
+    records was told to keep every one of them (the attempt's `keep_pinned`,
+    else its record's). Read by content, never by key, so a record a resumed
+    run wrote under an older key reads the same (DESIGN §8 *A keep-both
+    swing before a reconcilable probe is contested*)."""
+    want = {str(c) for c in cases}
+    for d in (rec.get("keep_both_driven") or {}).values():
+        if not isinstance(d, dict) or d.get("item_index") != item_index:
+            continue
+        for a in d.get("attempts") or []:
+            if a.get("outcome") == "interrupted":
+                continue
+            kept = a.get("keep_pinned", d.get("keep_pinned")) or []
+            if want <= {str(c) for c in kept}:
+                return True
+    return False
 
 
 def _redrive_keep_both_open(rec: dict) -> list[dict]:
-    """The keep-both notes still to drive: an item one escalated keep-both
-    swing has not yet finished (DESIGN §8 *A keep-both swing before a
-    reconcilable probe is contested*). A probe whose made-to-pass form broke
-    pinned cases no verdict calls irreconcilable gets exactly one swing on
-    opus at effort high — the fixer should be able to keep both and did not
-    this round — before the
-    conflict rule contests it. A pair with a finished attempt
-    (`keep_both_driven`) is offered no more: the normal path contests it."""
+    """The keep-both notes still to drive: a swing for an item and one set
+    of cases to keep that has not yet finished (DESIGN §8 *A keep-both swing
+    before a reconcilable probe is contested*). A probe whose made-to-pass
+    form broke pinned cases no verdict calls irreconcilable gets one swing
+    on opus at effort high for that set — the fixer should be able to keep
+    both and did not this round — and is never contested on it. A note
+    with a finished attempt (`keep_both_driven`, by its key) is offered no
+    more: its set is spent (`_redrive_keep_both_spent`)."""
     out: list[dict] = []
     for n in rec.get("keep_both_open") or []:
         d = (rec.get("keep_both_driven") or {}).get(n["key"]) or {}
@@ -112936,11 +112964,17 @@ def _redrive_adjudicated(rec: dict, i: int, pinned: list[dict]) -> list[dict]:
 def _redrive_contest_items(rec: dict, items: Iterable[int],
                            pinned: list[dict]) -> list[int]:
     """Of `items` — probe items a rolled-back group made pass, given no
-    keep-both swing this time — those whose break a verdict reads
-    (`_redrive_adjudicated`): only a verdict contests. One with none is no
-    evidence of a conflict: rolled back, driven again (DESIGN §8 *A pinned
-    case no verdict reads is no evidence either way*)."""
-    return [i for i in items if _redrive_adjudicated(rec, i, pinned)]
+    keep-both swing this time — those whose break a verdict calls
+    irreconcilable: one `_redrive_adjudicated` keeps whose status is other
+    than `both_can_hold`. A `both_can_hold` verdict is the judge's finding
+    that keep-both exists, evidence for a swing and never for a contest; a
+    case with no verdict is no evidence either way. An item read only by
+    those is rolled back and driven again (DESIGN §8 *A pinned case no
+    verdict reads is no evidence either way*, *A keep-both swing before a
+    reconcilable probe is contested*)."""
+    return [i for i in items
+            if any(v.get("status") != "both_can_hold"
+                   for v in _redrive_adjudicated(rec, i, pinned))]
 
 
 def _redrive_keep_both_schedule(rec: dict, live: list[dict],
@@ -112958,28 +112992,26 @@ def _redrive_keep_both_schedule(rec: dict, live: list[dict],
     too: `keep_pinned` is every case of `pinned` but one the item wins over.
     `pinned` is the group's cases still in question: a case some verdict
     settled task-required, for this item or another, is not one (DESIGN §8
-    *A case the task requires to change conflicts with no item*). A pair
-    already given its one swing (`keep_both_driven`) or already open is not
-    scheduled again. Returns the item indices scheduled, which the contest
-    skips this round. The group is still rolled back: a scheduled item is
-    re-offered next round as an escalated `keep_both_case` note, never kept
-    with a pinned case broken."""
+    *A case the task requires to change conflicts with no item*). A swing is
+    the item's for one set of cases (`keep_pinned`, `_keep_both_key`): a set
+    some finished swing of the item was told to keep is spent
+    (`_redrive_keep_both_spent`), and an item with a swing still open gets
+    no second one; any other set gets its own. Returns the item indices
+    scheduled, which the contest skips this round. The group is still
+    rolled back: a scheduled item is re-offered next round as an escalated
+    `keep_both_case` note, never kept with a pinned case broken."""
     by_item = {n["item_index"]: n for n in live
                if n.get("kind") == "unmet_item"
                and isinstance(n.get("probe"), dict)
                and isinstance(n.get("item_index"), int)}
-    driven = rec.get("keep_both_driven") or {}
-    open_keys = {n["key"] for n in rec.get("keep_both_open") or []}
+    open_items = {n["item_index"] for n in _redrive_keep_both_open(rec)}
     scheduled: set[int] = set()
     for i in probe_fixed:
         src = by_item.get(i)
-        if src is None:
+        if src is None or i in open_items:
             continue
         if any(v.get("status") != "both_can_hold"
                for v in _redrive_adjudicated(rec, i, pinned)):
-            continue
-        key = _keep_both_key(i)
-        if key in driven or key in open_keys:
             continue
         # A case the item wins over (`_contradiction_rule`) is no case
         # to keep (DESIGN §8 *"Both can hold" does not keep a
@@ -112987,14 +113019,16 @@ def _redrive_keep_both_schedule(rec: dict, live: list[dict],
         won = {str(v.get("case")) for v in rec.get("contradiction_verdicts")
                or [] if isinstance(v, dict) and v.get("item_index") == i
                and _contradiction_rule(v) == "task_required"}
+        keep = sorted({str(c.get("id")) for c in pinned} - won)
+        if _redrive_keep_both_spent(rec, i, keep):
+            continue
         rec.setdefault("keep_both_open", []).append({
-            "kind": "keep_both_case", "key": key, "escalation": True,
+            "kind": "keep_both_case", "key": _keep_both_key(i, keep),
+            "escalation": True,
             "item_index": i, "item": src.get("item"),
             "claimed_by": list(src.get("claimed_by") or []),
             "probe": src["probe"], "evidence": src.get("evidence"),
-            "keep_pinned": sorted({str(c.get("id")) for c in pinned}
-                                  - won),
-            "round": rnd, "group": gi})
+            "keep_pinned": keep, "round": rnd, "group": gi})
         scheduled.add(i)
     return scheduled
 
@@ -113013,18 +113047,20 @@ def _redrive_keep_both_attempt(rec: dict, notes: list[dict], *, rnd: int,
             d["attempts"].pop()
         d["attempts"].append({
             "round": rnd, "group": group, "model": model, "effort": effort,
+            "keep_pinned": list(n.get("keep_pinned") or []),
             "outcome": "interrupted"})
         d["outcome"] = "interrupted"
 
 
 def _redrive_keep_both_settled(rec: dict, notes: list[dict],
                                ge: dict) -> None:
-    """What the one keep-both swing came to, bounding the pair to it: `kept`
-    (the probe passed and no pinned case broke — the group was not voided on
-    a conflict), else `not_kept`. Either way the attempt is finished, so the
-    item is offered no keep-both swing again (`_redrive_keep_both_open`); a
-    `not_kept` pair contests on the normal path next time its probe breaks a
-    pinned case."""
+    """What a keep-both swing came to, bounding its set of cases to it:
+    `kept` (the probe passed and no pinned case broke — the group was not
+    voided on a conflict), else `not_kept`. Either way the attempt is
+    finished, so its set is spent (`_redrive_keep_both_spent`): a later
+    break of cases it was told to keep gets no swing again, and contests
+    only on a verdict that calls one irreconcilable
+    (`_redrive_contest_items`)."""
     for n in notes:
         d = rec.setdefault("keep_both_driven", {}).setdefault(n["key"], {
             "item_index": n["item_index"],
@@ -119090,9 +119126,9 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     if i not in contest:
                         log(f"  delivery re-drive r{rnd} g{gi}: probe "
                             f"of item {i} broke {len(open_pinned)} "
-                            "pinned case(s) no verdict reads — no "
-                            "evidence of a conflict: rolled back, "
-                            "driven again")
+                            "pinned case(s) no verdict calls "
+                            "irreconcilable — no evidence of a "
+                            "conflict: rolled back, driven again")
                 if contest:
                     ge["probe_conflict"] = {
                         "items": contest, "tests": open_pinned}
@@ -121450,7 +121486,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # one.
                 if current is None:
                     current = await current_notes()
-                kb_open = {k for k, n in current.items()
+                kb_open = {n["item_index"] for n in current.values()
                            if n["kind"] == "keep_both_case"}
                 readings_now = {k: n["reading"] for k, n in current.items()}
                 answered = _redrive_answered(rec, at, cap, rnd)

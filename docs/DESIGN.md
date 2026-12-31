@@ -21109,9 +21109,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    unchanged, which is a base case like any other. When the probe now
    passes and any such case fails, satisfying the
    probe is measured to break what an existing test pins: the group is
-   rolled back, and — once a verdict reads the break and no keep-both swing
-   is left for it (*A pinned case no verdict reads is no evidence either
-   way*, below) — the
+   rolled back, and — once a verdict calls one of the broken cases
+   irreconcilable (a `both_can_hold` verdict, or none, contests nothing:
+   *A pinned case no verdict reads is no evidence either way*, below) — the
    probe is recorded as contested (`delivery_redrive.contested_probes[]`,
    `{item_index, probe_test_file, tests[], round, group}`, `tests` only the
    broken cases no verdict settled task-required: *A case the task requires
@@ -21135,13 +21135,23 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    call can fail (`error`), and judging can stop before a case. Such a case
    is unadjudicated, and an unadjudicated break is evidence neither that
    the test and the item conflict nor that they can both hold, nor that the
-   implementation is hopeless. So it contests nothing, and it withholds
-   nothing: a probe whose open broken cases carry no verdict that calls one
-   of them irreconcilable gets its item's one keep-both swing, told to keep
-   every one of them, however many (below). Only a verdict contests. Once
-   that swing is spent, a probe whose break no verdict reads is still not
-   contested: the group is rolled back like any group whose new failures
-   make it worse, its new failures are handed to the next group as
+   implementation is hopeless. A break past the bound is not judged in part
+   or in batches across rounds either: with the contest resting only on a
+   verdict that calls a case irreconcilable, an unjudged case decides
+   nothing in any reader, so judging part of it adds no correctness — and
+   off JS/TS, where the facts script reads no case and every judged case is
+   `unsettled` before any call, judging part of it would contest the probe
+   at once, the reading #1383 measured as wrong. So it contests nothing,
+   and it withholds nothing: a probe whose open broken cases carry no
+   verdict that calls one
+   of them irreconcilable gets a keep-both swing for that set of cases,
+   told to keep every one of them, however many (below). Only a verdict
+   that calls a case irreconcilable contests; a `both_can_hold` verdict is
+   the judge's finding that keep-both exists, evidence for the swing and
+   never for a contest. Once the swing for a set is spent, a probe whose
+   break no verdict calls irreconcilable is still not contested: the group
+   is rolled back like any group whose new failures make it worse, its
+   new failures are handed to the next group as
    regressions to keep passing, the rolled-back commit is handed on with
    why it was undone (rule 8), and the item is driven again within its
    rounds. Measured (#602, two runs of a TypeScript repository on
@@ -22054,16 +22064,17 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    before it, the rolled-back probe went to the next group again.
 
    *A keep-both swing before a reconcilable probe is contested.* Contesting
-   ends the retries for every probe that broke a pinned case, including one
-   the judge found reconcilable. But a `both_can_hold` verdict is the judge's
-   finding that an implementation keeping both exists (rule 4): the item's
+   ends the retries for a probe, so it must rest on a verdict that the probe
+   and a pinned case cannot both hold. A `both_can_hold` verdict is the
+   opposite: the judge's finding that an implementation keeping both exists
+   (rule 4): the item's
    probe can pass while the pinned case still holds. That the implementer's
    own round did not find it is not evidence that none exists — the same gap
    a base-form case faces when a sonnet round cannot restore it (*A fix that
-   keeps both, on opus when sonnet could not*). So before a probe whose
-   broken cases no verdict calls irreconcilable is contested, its item gets
-   exactly one escalated
-   keep-both swing: a typed `keep_both_case` note driven alone on
+   keeps both, on opus when sonnet could not*). So a probe whose broken
+   cases no verdict calls irreconcilable is not contested; its item gets one
+   escalated keep-both swing for those cases: a typed `keep_both_case`
+   note driven alone on
    `MODEL_KEEP_BOTH_ESCALATION` at `EFFORT_KEEP_BOTH_ESCALATION` (opus at
    effort high, the same tier a base-form escalation uses — a reconcilable
    conflict a sonnet round missed is the same lever), carrying the item's
@@ -22117,23 +22128,46 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    and changed it, ending the run `unconverged` on a conflict no verdict
    recorded.
 
-   The swing is bounded to one per item
-   (`delivery_redrive.keep_both_driven`, keyed by the item), and that is its
-   whole budget: it is not drawn from its owners' re-drive rounds, which the
-   round that scheduled it has just spent (rule 8's second exception), only
-   from the re-drive's worker time (§13). If making the
-   probe pass still breaks a pinned case after it, the probe contests on the
-   normal path, exactly as it would have without the swing — so the swing can
-   only convert a reconcilable conflict the escalation resolves, never add a
-   retry to one it cannot. A swing that is kept and then flipped (*A kept
-   group that turns a met item's confirmed probe from passing to failing is
-   rolled back*) leaves the item unmet; it is not re-offered a keep-both
-   swing (its one is spent) but re-enters the normal unmet-item path. The
+   A swing is the item's for one set of cases: the `keep_pinned` it was told
+   to keep (`delivery_redrive.keep_both_driven`, keyed by the item and that
+   set). A set some finished swing of the item was told to keep in full is
+   spent — that swing already tried to keep every case of it — and is given
+   none again; a set with a case no finished swing of the item was told to
+   keep is a different question and gets its own swing. The set is in the
+   key because the key is what a turn closes (rule 3 *A turn is taken
+   once*): a new set's swing under the old key would read as answered by
+   the old swing's turn and never be driven, while its item waited on it.
+   At most one swing of an item is open at a time. The swing's budget is
+   not drawn from its owners' re-drive rounds, which the round that
+   scheduled it has just spent (rule 8's second exception), only from the
+   re-drive's worker time (§13) — and it is still bounded by rounds: only a
+   rolled-back group driven on the normal path schedules a swing (a swing's
+   own group is driven alone on its escalation notes, so it holds no
+   unmet-item note to schedule from), and every such group drew a re-drive
+   round. If making the probe pass still breaks a pinned case after a spent
+   swing, a verdict that calls one of them irreconcilable contests the probe;
+   a break that only `both_can_hold` verdicts, or none, read is rolled back
+   and the item driven again within its rounds; an item the run ends with
+   still unmet stays in `unmet_final` like any other — never contested on
+   evidence that says both can hold. A swing that is kept and then flipped
+   (*A kept group that turns a met item's confirmed probe from passing to
+   failing is rolled back*) leaves the item unmet; it is not re-offered a
+   swing for the same set (spent) but re-enters the normal unmet-item path.
+   Measured (#1524, one run of a TypeScript repository on 0.113.451): a
+   group broke two pinned cases, both judged `both_can_hold`; the item's
+   swing was driven on opus and kept. Two rounds later a group made the
+   same probe pass and broke 13 cases — past the judge's bound, so none was
+   judged that round. The one earlier `both_can_hold` verdict on 1 of the
+   13 contested the item, and its swing, keyed by the item alone, was
+   spent; the outcome sent 12 cases no verdict read, and one a verdict
+   said can hold, to a person to decide. A replay of every recorded contest
+   over the measurement state (2 with a case list) found both resting on
+   `both_can_hold` verdicts alone. The
    judge runs only on JS/TS, so this swing, like the conflict rule it rides
    on, is a JS/TS path; elsewhere no `both_can_hold` verdict is produced and
    a broken pinned case contests as before.
 
-   Exactly one swing before any contest holds only if no other group can
+   A swing before any contest holds only if no other group can
    reach the item first. An item is routed to every subtask that claims it,
    so several groups of one round hold it; a group can contest only an item
    it was handed (its probes are the ones it measures). So while an item's
@@ -22143,7 +22177,8 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    so its turn is the item's too (rule 3 *A turn is taken once*): one that
    makes the probe pass answers the item until it is read again, and one
    that changes nothing is a turn at that probe. Otherwise the item is back
-   on the normal path, where its next break of a pinned case contests it.
+   on the normal path, where its next break of a pinned case is judged and
+   swung as above.
    Measured (#683): group
    0 of a round scheduled an item's swing; group 1 of the same round, handed
    the same item, broke the same `both_can_hold` cases, and — the swing being
@@ -22661,8 +22696,8 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    whenever that round was an owner's last, which with two rounds per
    subtask, one of them often spent by the wave-end re-drive, is the
    usual case. Its own record is its bound — one opus attempt per
-   base-form file's cases, one swing per item, each spent once an attempt
-   finishes — so a group whose live notes are a scheduled escalation is
+   base-form file's cases, one swing per item and set of cases to keep,
+   each spent once an attempt finishes — so a group whose live notes are a scheduled escalation is
    driven while `redrive_budget_sec` has time left, and the round ceiling
    does not stop one that is still open. Measured (barnacle batch 2, #795,
    leerie 0.95.0): round 1 scheduled the keep-both swing for item 6 (every

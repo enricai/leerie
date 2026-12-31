@@ -188,7 +188,9 @@ def test_a_no_that_requires_both_keeps_the_keep_both_swing(
         leerie, tmp_path, monkeypatch):
     """The converse: the resolver's `no` stating the task asks for all of
     what the probe asserts (both sides required) withdraws nothing — the
-    keep-both swing is scheduled as before and the sample stays confirmed."""
+    keep-both swing is scheduled as before and the sample stays confirmed.
+    The swing spent, the probe is still not contested: its verdict says both
+    can hold, no evidence of a conflict (#1524)."""
     w = Rejudged(leerie, tmp_path, [SPECIAL_CASE], rounds=1)
     w.intent = _resolver("all", base_has_it=True)
     w.edits = [_fix, _fix]
@@ -198,7 +200,7 @@ def test_a_no_that_requires_both_keeps_the_keep_both_swing(
     assert "probe_withdrawn" not in g1 and "probe_withdrawn" not in g2
     assert rec.get("withdrawn_probes", []) == []
     assert g2["notes"] == ["keep_both_case"]
-    assert [c["item_index"] for c in rec["contested_probes"]] == [0]
+    assert rec["contested_probes"] == []
     [s0] = _row(w)["falsifier"]["samples"]
     assert s0["confirmed"] is True and "withdrawn" not in s0
 

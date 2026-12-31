@@ -266,7 +266,9 @@ def test_a_reconcilable_run_test_gets_the_keep_both_swing(
     resolver is not asked and the case is a regression — the keep-both
     swing is scheduled, as for a base case. The swing (its probe a
     `keep_both_case` note's) breaks the run's test again; the reused
-    verdict gives no second swing, and the probe contests."""
+    verdict gives no second swing for that case, and — a `both_can_hold`
+    verdict being no evidence of a conflict — the probe is not contested
+    either (#1524): the owner's one round spent, the item stays unmet."""
     w = RunWritten(leerie, tmp_path, [UNRELATED], rounds=1)
     w.edits = [_fix, _fix]
     rec = w.run(monkeypatch)
@@ -274,7 +276,8 @@ def test_a_reconcilable_run_test_gets_the_keep_both_swing(
     assert g1["rolled_back"] is True
     assert g1.get("keep_both_scheduled") == [0]
     assert g2["notes"] == ["keep_both_case"] and g2["rolled_back"] is True
-    assert [c["item_index"] for c in rec["contested_probes"]] == [0]
+    assert rec["contested_probes"] == []
+    assert all("probe_conflict" not in g for g in (g1, g2))
     assert w.resolved == [] and len(w.calls) == 2 and len(w.judged) == 1
 
 
