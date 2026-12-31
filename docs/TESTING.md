@@ -10225,6 +10225,35 @@ own. With the status rule reverted, 5 fail; with the withdrawal hook in
 checkout: a confined probe run cannot read it, and pytest's directory scan
 then errors.
 
+`tests/test_base_form_flip_trade.py` (9 tests; DESIGN §8 *A confirmed
+probe's reading is the task's to settle*, point 5, #1521), through the real
+`_run_delivery_redrive` (`Replay` over a repository whose base also holds a
+pinned pytest case), only `claude_p`, `_base_form_regressions` and the TS
+facts script stubbed: the one base-form case fails on the run's head and is
+restored only by making `add` subtract again, which flips item 0's confirmed
+probe. A judge answering `exclusive`: round 1's group (notes
+`["base_form_case"]`) is rolled back with `flip_regressed` item 0 and
+`base_form_vs_probe`, `base_form_trades` holds the one trade (case, file,
+item, `falsifier:` key, shown probe, round 1 group 0) and its pair is in
+`trade_pairs`, the judge is shown the pinned file as the base has it and the
+probe, the trade reads `exclusive` / `task_required`, the case is in
+`_redrive_task_required_cases` and so in the run's one task-required set
+(`_task_required_cases`), only one implementer round runs (no opus
+escalation) and nothing is open or riding. A judge answering
+`both_can_hold`: both rounds run (sonnet, then
+`MODEL_BASE_FORM_ESCALATION`), both rolled back, one judge call (the verdict
+reused), nothing task-required (the case is outside `_task_required_cases`),
+the case riding along and `met-item-0`
+still carrying its probe. Resume, State reloaded from disk: a trade with no
+decision but a recorded verdict is decided with no call, a decided trade is
+not asked again, and one with no verdict at all is judged. A failing judge
+decides nothing and the case stays work. The pair builder on its own (a case
+not restored, or carried by another group's attempt, pairs nothing; a probe
+no fixer may see pairs but is never judged; an unreadable saved probe pairs
+nothing) and the recorder (once per case, item and key). All 9 fail on
+origin/main; with the round-start judging removed, or the pairing at the
+flip rollback, the 3 real-path verdict tests fail.
+
 `tests/test_probe_tradeoff_settled.py` (5 tests; DESIGN §8 *A line is
 settled once per item and kept probe, not once per probe file*, #925),
 through the real `_run_delivery_detection` / `_falsify_items` and the
