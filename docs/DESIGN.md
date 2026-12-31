@@ -33071,9 +33071,13 @@ Two further disciplines sit at the §12 axis:
   snapshots the implementer's committed HEAD *once, before the first
   conformer round*, and afterward computes the implementer's owned set
   (`git diff --name-only <run-branch>..<impl-HEAD>`). A clobber is
-  something the *conformer did*: an owned file whose state (content and
-  mode) at HEAD differs from its state at the implementer's HEAD and is
-  deleted or back at the base version. A file the conformer left as the
+  something the *conformer did*: an owned file the conformer changed from
+  its state at the implementer's HEAD that it deleted, or whose content
+  or mode it put back at base where the implementer had changed that
+  attribute. Content and mode are judged each on its own, so neither hides
+  the other: an implementer's mode change the conformer kept does not hide
+  its content put back at base, nor its kept content hide its mode put
+  back at base. A file the conformer left as the
   implementer left it is never one — whatever HEAD shows, including a file
   the implementer itself deleted, or leerie removed before the conformer ran
   (*A change's new tests have one planned owner*), which is absent at HEAD

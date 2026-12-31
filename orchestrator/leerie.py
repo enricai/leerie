@@ -59205,36 +59205,48 @@ async def _clobbered_owned_files(worktree: str, base_ref: str,
       in prior conformer commits, and a round-0 clobber would then read as
       "implementer never changed it" and be missed.
     - A clobber is something the conformer did: an owned file changed in
-      `impl_head..HEAD` that is deleted there or no longer differs from
-      base. A file the conformer left as the implementer left it is never
-      one, whatever HEAD shows — a file the implementer deleted is absent
-      at HEAD with or without a conformer act. A legitimate conformer edit
-      yields a distinct third state and is not flagged."""
+      `impl_head..HEAD` that is deleted there, or whose content or mode is
+      back at base where the implementer had changed that attribute. Each
+      attribute is judged alone — a mode the implementer changed and the
+      conformer kept must not hide its content put back at base, nor kept
+      content a mode put back. A file the conformer left as the
+      implementer left it is never one, whatever HEAD shows — a file the
+      implementer deleted is absent at HEAD with or without a conformer
+      act. A legitimate conformer edit yields a distinct third state and
+      is not flagged."""
     if not base_ref or not impl_head:
         return []
 
-    async def diff(*args: str) -> list[str] | None:
+    async def raw(rng: str) -> dict[str, list[str]] | None:
         r = await _run_proc(
-            ["git", *_tree_git_args(worktree), "diff", "--no-renames", "-z",
-             *args], cwd=worktree)
-        return [f for f in r.stdout.split("\0") if f] \
-            if r.returncode == 0 else None
+            ["git", *_tree_git_args(worktree), "diff", "--raw",
+             "--no-renames", "--no-abbrev", "-z", rng], cwd=worktree)
+        if r.returncode != 0:
+            return None
+        fields = r.stdout.split("\0")
+        # `--raw -z`: ":<mode> <mode> <blob> <blob> <status>", then the path.
+        return {path: meta[1:].split()
+                for meta, path in zip(fields[0::2], fields[1::2]) if meta}
 
-    owned = await diff("--name-only", f"{base_ref}..{impl_head}")
-    status = await diff("--name-status", f"{impl_head}..HEAD")
-    still = await diff("--name-only", f"{base_ref}..HEAD")
-    if owned is None or status is None or still is None:
+    owned = await raw(f"{base_ref}..{impl_head}")
+    conformer = await raw(f"{impl_head}..HEAD")
+    head = await raw(f"{base_ref}..HEAD")
+    if owned is None or conformer is None or head is None:
         return []
-    # `--name-status -z` alternates status and path.
-    conformer = dict(zip(status[1::2], status[0::2]))
-    still_changed = set(still)
+    absent = "000000"
     clobbered: list[str] = []
-    for f in owned:
+    for f, (m_base, m_impl, b_base, b_impl, _) in owned.items():
         if f not in conformer:
             continue
-        if conformer[f] == "D":
+        if conformer[f][4] == "D":
             clobbered.append(f"{f} (deleted)")
-        elif f not in still_changed:
+            continue
+        # Absent from base..HEAD: content and mode are both at base.
+        _, m_head, _, b_head, _ = head.get(f, (m_base, m_base, b_base, b_base, ""))
+        content_back = b_impl != b_base and b_head == b_base
+        mode_back = (absent not in (m_base, m_impl) and m_impl != m_base
+                     and m_head == m_base)
+        if content_back or mode_back:
             clobbered.append(f"{f} (reverted-to-base)")
     return clobbered
 

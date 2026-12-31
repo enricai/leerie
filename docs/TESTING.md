@@ -2918,7 +2918,10 @@ a round-0 clobber while the pre-loop `impl_head_sha` catches it;
 empty-ref no-op; a file the implementer deleted and the conformer left
 alone never flagged, while the conformer deleting an implementer-added
 file or restoring an implementer-deleted one, or reverting an
-implementer's mode change, is — #1502), `_blob_sha`'s present/absent
+implementer's mode change, is — #1502; content and mode judged each
+alone, so a content revert behind a kept or conformer-flipped mode, and a
+mode revert beside kept content, are flagged while an edit keeping the
+implementer's mode is not), `_blob_sha`'s present/absent
 contract (missing-path returns None, guarding the bare
 `git rev-parse <ref>:<path>` footgun),
 `_restore_tree` restoring clobbered content and dropping

@@ -234,6 +234,55 @@ class TestOnlyTheConformersActIsAClobber:
         assert asyncio.run(leerie._clobbered_owned_files(str(d), "run", impl)) \
             == ["c.py (reverted-to-base)"]
 
+    def _impl_edits_and_chmods(self, tmp_path):
+        d, _ = _impl_repo(tmp_path)
+        (d / "c.py").write_text("IMPL c\n")
+        (d / "c.py").chmod(0o755)
+        run_git_repo_first(d, "add", "-A")
+        run_git_repo_first(d, "commit", "-qm", "implementer: edit + chmod c")
+        return d, _rev(d)
+
+    def _conformer_commits(self, d):
+        run_git_repo_first(d, "add", "-A")
+        run_git_repo_first(d, "commit", "-qm", "conformer")
+
+    def test_content_reverted_behind_the_implementers_kept_mode(
+            self, leerie, tmp_path):
+        """c.py still differs from base in mode only, so it stays in
+        `git diff base..HEAD`; its content put back at base is the
+        implementer's edit lost all the same."""
+        d, impl = self._impl_edits_and_chmods(tmp_path)
+        (d / "c.py").write_text("base c.py\n")
+        self._conformer_commits(d)
+        assert asyncio.run(leerie._clobbered_owned_files(str(d), "run", impl)) \
+            == ["c.py (reverted-to-base)"]
+
+    def test_content_reverted_behind_a_mode_the_conformer_flipped(
+            self, leerie, tmp_path):
+        d, _ = _impl_repo(tmp_path)
+        impl = _rev(d)
+        (d / "a.py").write_text("base a.py\n")
+        (d / "a.py").chmod(0o755)
+        self._conformer_commits(d)
+        assert asyncio.run(leerie._clobbered_owned_files(str(d), "run", impl)) \
+            == ["a.py (reverted-to-base)"]
+
+    def test_mode_reverted_beside_the_implementers_kept_content(
+            self, leerie, tmp_path):
+        d, impl = self._impl_edits_and_chmods(tmp_path)
+        (d / "c.py").chmod(0o644)
+        self._conformer_commits(d)
+        assert asyncio.run(leerie._clobbered_owned_files(str(d), "run", impl)) \
+            == ["c.py (reverted-to-base)"]
+
+    def test_an_edit_keeping_the_implementers_mode_is_not_a_clobber(
+            self, leerie, tmp_path):
+        d, impl = self._impl_edits_and_chmods(tmp_path)
+        (d / "c.py").write_text("IMPL c + conformer fix\n")
+        self._conformer_commits(d)
+        assert asyncio.run(
+            leerie._clobbered_owned_files(str(d), "run", impl)) == []
+
     def test_unusual_path_is_reported_verbatim(self, leerie, tmp_path):
         d, _ = _impl_repo(tmp_path)
         (d / "é x.py").write_text("implementer added\n")
