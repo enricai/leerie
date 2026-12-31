@@ -3,7 +3,7 @@ of (DESIGN §9 *A carried defect is reported where its code is on the tree
 the report is of*; #1481).
 
 #1481: the outcome reason and the final conformance cited a solution defect
-at `src/scripts/recon-generate.ts:32945-32950`, the lines of the commit it
+at `src/app/generator.ts:32945-32950`, the lines of the commit it
 was first found on. On the commit that shipped those lines held unrelated
 code: the flagged code had moved about 115 lines. A carried defect kept its
 first lines, and every report printed them.
