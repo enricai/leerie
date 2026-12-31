@@ -239,6 +239,34 @@ def test_changed_files_survives_awkward_paths(leerie, tmp_path):
         assert (d / p).exists(), f"{p!r} does not exist — path was C-quoted"
 
 
+def test_changed_files_reads_only_the_paths_the_tree_holds(leerie, tmp_path):
+    """A removed path is no file to run (#1501): by default the reader
+    returns the kept and added paths, and only `deleted=True` — the coupling
+    read, where a deleted fixture is still read by its tests — adds the
+    removal."""
+    d = tmp_path / "wt"
+    (d / "tests").mkdir(parents=True)
+    _git("init", "-q", cwd=d)
+    _git("config", "user.email", "t@e.com", cwd=d)
+    _git("config", "user.name", "t", cwd=d)
+    (d / "tests" / "test_gone.py").write_text("def test_x(): pass\n")
+    (d / "a.py").write_text("x = 1\n")
+    _git("add", "-A", cwd=d)
+    _git("commit", "-qm", "base", cwd=d)
+    _git("branch", "basebranch", cwd=d)
+    (d / "tests" / "test_new.py").write_text("def test_y(): pass\n")
+    _git("rm", "-q", "tests/test_gone.py", cwd=d)
+    (d / "a.py").write_text("x = 2\n")
+    _git("add", "-A", cwd=d)
+    _git("commit", "-qm", "change", cwd=d)
+
+    assert asyncio.run(leerie._changed_files(str(d), "basebranch")) == [
+        "a.py", "tests/test_new.py"]
+    assert asyncio.run(leerie._changed_files(
+        str(d), "basebranch", deleted=True)) == [
+        "a.py", "tests/test_gone.py", "tests/test_new.py"]
+
+
 def test_changed_files_on_a_non_repo_is_empty(leerie, tmp_path):
     assert asyncio.run(leerie._changed_files(str(tmp_path), "base")) == []
 

@@ -57741,8 +57741,17 @@ def _infer_build_lint_test(repo_root: Path,
     return {ax: (found.get(ax) or "") for ax in ("build", "lint", "test")}
 
 
-async def _changed_files(tree: str, base_ref: str) -> list[str]:
-    """Paths this worktree changed relative to `base_ref`.
+async def _changed_files(tree: str, base_ref: str, *,
+                         deleted: bool = False) -> list[str]:
+    """Paths this worktree changed relative to `base_ref` that its tree
+    still holds; with `deleted`, the paths it removed too.
+
+    A removed path is no file to run, read or measure: a scoped runner
+    handed one fails (`pytest tests/test_gone.py` exits 4) in a way no round
+    can fix, so every consumer reads the paths the tree holds, and only the
+    coupling of tests to what changed asks for the removals (a deleted
+    fixture is still read by its tests). DESIGN §9 *The paths a change is
+    read as are the paths its tree holds*.
 
     `-z` rather than newline splitting: git C-quotes any path containing a
     space or a non-ASCII byte in its default output, so `splitlines()` hands
@@ -57755,6 +57764,7 @@ async def _changed_files(tree: str, base_ref: str) -> list[str]:
     happens only at a wave boundary, so `<run_branch>..HEAD` is the subtask's
     own diff in every wave."""
     r = await _run_proc(["git", *_tree_git_args(tree), "diff", "-z", "--name-only",
+                        *(() if deleted else ("--diff-filter=d",)),
                         f"{base_ref}..HEAD"], cwd=tree)
     if r.returncode != 0:
         return []
@@ -60569,19 +60579,6 @@ def _axis_no_test_result(ax: dict | None) -> bool:
     return _axis_launch_failed(ax) or _axis_no_test_ran(ax)
 
 
-def _own_test_files(changed: Iterable[str], tree: str | Path,
-                    test_globs: list[str] | None) -> list[str]:
-    """A subtask's own tests: its changed files that are test-shaped
-    (`_is_test_file`) and still a regular file in `tree`, reached without
-    following a link (DESIGN §6 *Leerie never reads through a path confined
-    code shaped*), sorted (DESIGN §9 *A subtask's own tests that did not
-    run are no evidence for it*)."""
-    root = Path(str(tree))
-    return sorted({f for f in changed
-                   if _is_test_file(f, test_globs)
-                   and _regular_file_beneath(root, root / f)})
-
-
 def _own_tests_verdict(res: dict, own: list[str],
                        cases: list[dict] | None) -> dict:
     """`res`, a measured `tests` result, with `own_tests` recorded: `own`
@@ -61194,7 +61191,7 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
     # The tests this subtask added or changed: a tests run is evidence for
     # it only if they ran (DESIGN §9 *A subtask's own tests that did not
     # run are no evidence for it*).
-    own_tests = _own_test_files(changed, worktree, test_globs)
+    own_tests = sorted({f for f in changed if _is_test_file(f, test_globs)})
     subtask_axes, blt_scope = _select_subtask_axes(
         blt, resolve_blt_scoped(repo_root), changed, run_branch,
         scoped_mode, test_globs,
@@ -65740,7 +65737,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     ends with a verdict or times out adds its own (DESIGN §9 *A
     measurement's budget is its own command's recorded time*).
 
-    `own_tests`, a subtask's own test files (`_own_test_files`): the `tests`
+    `own_tests`, a subtask's own test files (its changed test files): the `tests`
     run asks for its report and records `own_tests` — those files and which
     of them the report lists with no executed case (None with no report).
     Any such file makes the result unmeasured, `own_tests_not_executed`,
@@ -66410,7 +66407,8 @@ async def _scoped_test_replacement(tree: str, st: "State", canonical: str,
         return _unmeasured(kind, f"not run: {because} and {why}")
 
     head = await _branch_head_sha(tree)
-    changed = await _changed_files(tree, base)
+    # The removed paths too: a deleted fixture still couples its readers.
+    changed = await _changed_files(tree, base, deleted=True)
     globs = resolve_test_file_globs(st.repo_root)
     # Read at `head` in the tree's own repository — the run's (DESIGN §6
     # *The run's own repository*), never the user's. The tests of what
@@ -66423,9 +66421,8 @@ async def _scoped_test_replacement(tree: str, st: "State", canonical: str,
         # Only what the limit lets run: the test files the run added or
         # changed, never widened to "be safe" — every other coupled file is
         # `not_run` below.
-        tests = sorted(c for c in changed
-                       if _is_test_case_file(c, globs)
-                       and (Path(tree) / c).is_file())
+        tests = sorted(c for c in await _changed_files(tree, base)
+                       if _is_test_case_file(c, globs))
         if not tests:
             return _gap("forbidden_no_touched_tests",
                         "the run added or touched no test file, and the "
@@ -126905,8 +126902,7 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
         changed = await _changed_files(tree, base_ref)
         over = sorted(f for f in changed if _is_test_file(f, globs)
                       or _is_test_case_file(f, globs))
-        files = sorted(f for f in over if _is_test_case_file(f, globs)
-                       and (Path(tree) / f).is_file())
+        files = sorted(f for f in over if _is_test_case_file(f, globs))
         if not files:
             out.update(measured=True, why="no run-written test-case file")
             return out
@@ -127488,11 +127484,10 @@ async def _measure_subtask_lines(sid: str, tree: Path, base_ref: str,
     changed = await _changed_files(str(tree), base_ref)
     prods = sorted(f for f in changed
                    if f.endswith(_COV_SRC_EXT)
-                   and not _is_test_file(f, globs) and (tree / f).is_file()
+                   and not _is_test_file(f, globs)
                    and (scope is None or f in scope))
     own = sorted(f for f in changed
-                 if f.endswith(_COV_SRC_EXT) and _is_test_case_file(f, globs)
-                 and (tree / f).is_file())
+                 if f.endswith(_COV_SRC_EXT) and _is_test_case_file(f, globs))
     lines = {p: await _changed_line_numbers(tree, base_ref, p) for p in prods}
     prods = [p for p in prods if lines[p]]
     rec.update(measured=True, prods=prods, own_tests=own,

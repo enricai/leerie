@@ -34051,6 +34051,21 @@ run the subtask's own tests: a scoped run that leaves them unrun is no
 verdict for the subtask, and the canonical command measures it instead
 (*A subtask's own tests that did not run are no evidence for it*, below).
 
+**The paths a change is read as are the paths its tree holds.** *Designed
+2026-12-31 (#1501).* A diff names what a change removed beside what it left,
+and a removed path is no file to run, read or measure: handed to a scoped
+runner it is an error no round can fix (`pytest tests/test_gone.py` exits
+4, so the subtask's `tests` axis read red on every conformer round after its
+implementer deleted a test file). So the one reader of a tree's changed paths
+returns only the paths its tree still holds, and every command, scoped
+template and own-tests list built from it inherits that without a check of
+its own; the removals are read only where a removed path still means
+something — the coupling of tests to what changed, where a deleted fixture
+is still read by its tests (*A command the task forbids*). Before this,
+each consumer re-checked existence itself (the run-written cases' base
+status, a subtask's own tests, the limit's touched tests, the changed-line
+coverage), and the one that did not was the per-subtask axis.
+
 **A subtask runs the tests it names, even on a runner that can do more.**
 *Designed 2026-11-07.* An impact-analysis runner's `tests` axis runs its direct
 form over the diff's own test files and the planner's named ones, and is
