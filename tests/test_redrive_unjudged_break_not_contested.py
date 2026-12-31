@@ -50,6 +50,13 @@ def _world(leerie, tmp_path, monkeypatch, n: int) -> World:
     return w
 
 
+def _swing(rec: dict) -> dict:
+    """Item 0's one keep-both record, whatever set its key names."""
+    [d] = rec["keep_both_driven"].values()
+    assert d["item_index"] == 0
+    return d
+
+
 def _drove(rec: dict) -> list[dict]:
     return [g for r in rec["rounds"] for g in r["groups"]
             if not g.get("skipped")]
@@ -79,13 +86,13 @@ def test_a_break_past_the_judge_bound_gets_its_keep_both_swing(
     # Round 2 is the swing: driven alone on the keep-both escalation, told
     # to keep every broken case, and its fix that keeps both was kept.
     assert len(w.calls) == 2
-    [att] = rec["keep_both_driven"]["keep_both:0"]["attempts"]
+    [att] = _swing(rec)["attempts"]
     assert att["model"] == leerie.MODEL_KEEP_BOTH_ESCALATION
     assert att["effort"] == leerie.EFFORT_KEEP_BOTH_ESCALATION
     prompt = w.calls[1]["prompt"]
     assert "keep_both_case" in prompt
     assert all(f"test_equal_{k}_is_zero" in prompt for k in range(1, n + 1))
-    assert rec["keep_both_driven"]["keep_both:0"]["outcome"] == "kept"
+    assert _swing(rec)["outcome"] == "kept"
     assert second["probes_after"] == {"0": "pass"}
     assert not second.get("rolled_back")
     assert second["new_failures"] == []
@@ -137,12 +144,12 @@ def test_once_the_swing_is_spent_an_unjudged_break_is_driven_again(
     rec = w.run(monkeypatch)
     first, swing, third = _drove(rec)
     assert first["keep_both_scheduled"] == [0]
-    [att] = rec["keep_both_driven"]["keep_both:0"]["attempts"]
+    [att] = _swing(rec)["attempts"]
     assert att["model"] == leerie.MODEL_KEEP_BOTH_ESCALATION
     assert att["effort"] == leerie.EFFORT_KEEP_BOTH_ESCALATION
     assert swing["rolled_back"] is True
     assert swing["probes_after"] == {"0": "pass"}
-    assert rec["keep_both_driven"]["keep_both:0"]["outcome"] == "not_kept"
+    assert _swing(rec)["outcome"] == "not_kept"
     assert "keep_both_scheduled" not in swing
     assert "probe_conflict" not in swing
     assert rec["contested_probes"] == []

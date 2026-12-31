@@ -42,19 +42,22 @@ def test_two_broken_cases_no_verdict_get_one_swing_keeping_both(leerie):
         rec, [_note(0)], [0], PINNED, rnd=1, gi=0)
     assert sched == {0}
     [n] = rec["keep_both_open"]
-    assert n["key"] == "keep_both:0" and n["escalation"] is True
+    assert n["key"] == leerie._keep_both_key(
+        0, ["f.test.ts :: a", "f.test.ts :: b"])
+    assert n["escalation"] is True
     assert n["keep_pinned"] == ["f.test.ts :: a", "f.test.ts :: b"]
     assert leerie._redrive_contest_items(rec, [], PINNED) == []
 
 
 def test_a_failed_judge_call_is_no_verdict(leerie):
     """A judge call that failed (`error`, status left `unsettled`)
-    adjudicated nothing: it neither blocks the swing nor contests."""
+    adjudicated nothing: it neither blocks the swing nor contests — and the
+    `both_can_hold` beside it contests nothing either (#1524)."""
     rec: dict = {"contradiction_verdicts": [
         {"item_index": 0, "case": "f.test.ts :: a", "status": "both_can_hold"},
         {"item_index": 0, "case": "f.test.ts :: b", "status": "unsettled",
          "error": "WorkerError: rate limited"}]}
-    assert leerie._redrive_contest_items(rec, [0], PINNED) == [0]
+    assert leerie._redrive_contest_items(rec, [0], PINNED) == []
     assert leerie._redrive_adjudicated(rec, 0, PINNED) == [
         rec["contradiction_verdicts"][0]]
     assert leerie._redrive_keep_both_schedule(
@@ -66,16 +69,20 @@ def test_a_failed_judge_call_is_no_verdict(leerie):
     assert leerie._redrive_contest_items(only_error, [0], PINNED) == []
 
 
-def test_only_a_verdict_contests(leerie):
-    """After the swing is spent, an item contests only on a verdict that
-    reads its break; one whose break no verdict reads is not contested and
-    is a passing rollback (its key read unhanded again the first time) like
-    any other."""
-    driven = {"keep_both:0": {"attempts": [{"outcome": "not_kept"}]},
-              "keep_both:1": {"attempts": [{"outcome": "not_kept"}]}}
+def test_only_an_irreconcilable_verdict_contests(leerie):
+    """After the swing for these cases is spent, an item contests only on a
+    verdict that calls one of them irreconcilable (#1524); one whose break
+    only a `both_can_hold` verdict reads is not contested and is a passing
+    rollback (its key read unhanded again the first time) like any other."""
+    kept = [c["id"] for c in PINNED]
+    driven = {f"keep_both:{i}": {"item_index": i, "keep_pinned": kept,
+                                 "attempts": [{"outcome": "not_kept"}]}
+              for i in (0, 1)}
     rec: dict = {"keep_both_driven": driven, "contradiction_verdicts": [
+        {"item_index": 0, "case": "f.test.ts :: a",
+         "status": "both_can_hold"},
         {"item_index": 1, "case": "f.test.ts :: a",
-         "status": "both_can_hold"}]}
+         "status": "unsettled"}]}
     live = [_note(0), _note(1)]
     assert leerie._redrive_keep_both_schedule(
         rec, live, [0, 1], PINNED, rnd=2, gi=0) == set()

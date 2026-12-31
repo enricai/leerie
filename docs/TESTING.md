@@ -14635,7 +14635,7 @@ rewrites them from the record's `item_index`.
 a base test pinning `_REDRIVE_CONTEST_TESTS_MAX + 1` cases the honest fix
 breaks (DESIGN §8 *A pinned case no verdict reads is no evidence either
 way*, #602, #1383): the round is rolled back, nothing contested, no judge
-called, and its item's one keep-both swing is scheduled with every broken
+called, and a keep-both swing for the item is scheduled with every broken
 case in `keep_pinned`; the swing runs on `MODEL_KEEP_BOTH_ESCALATION` at
 `EFFORT_KEEP_BOTH_ESCALATION` with every case in its prompt, its fix that
 keeps both is kept, and the outcome is `done`. When the swing breaks the
@@ -14645,8 +14645,9 @@ still contests. Both swing tests fail with the wide-break branch restored
 (no swing; #1383's spent turn). `tests/test_unadjudicated_break_no_evidence.py`
 drives the pure decision functions: two broken cases with no verdict get one
 swing keeping both; a failed judge call (`error`) is no verdict; after a
-spent swing only an item a verdict reads contests (`_redrive_contest_items`)
-and the other is a passing rollback (`_redrive_passing_rollback`); an
+spent swing only an item a verdict calls irreconcilable contests
+(`_redrive_contest_items`, #1524) and one read only by `both_can_hold` is a
+passing rollback (`_redrive_passing_rollback`); an
 verdict neither `both_can_hold` nor task-required still withholds the swing;
 a case an earlier group's verdict settled task-required (reached past the
 bound without judging it again, as in #1383's saved run) withholds nothing
@@ -14655,13 +14656,31 @@ and is no case to keep; another item's or case's verdict reads nothing.
 `_run_delivery_redrive` with `subtask_redrive_rounds = 1`, so the round that
 schedules an escalation is its owners' last (DESIGN §8 *Delivery re-drive*
 rule 8's second exception): the keep-both swing still runs on opus/high and
-keeps both; a spent swing is not admitted again (the probe contests, one
-`escalation_swing` group in all); the base-form opus attempt runs and is
+keeps both; a spent swing is not admitted again (one `escalation_swing`
+group in all, the probe not contested on its `both_can_hold` verdict,
+#1524); the base-form opus attempt runs and is
 kept; with the re-drive's wall time spent the swing is not driven; and
 `_redrive_escalation_open` reads the `escalation` mark. The first three and
 the unit test fail on the pre-fix code (barnacle batch 2 #795: the swing
 scheduled in round 1 was skipped for `budget`). The existing keep-both and
 base-form tests run with rounds to spare, which is why they never saw it.
+`tests/test_contest_needs_irreconcilable_verdict.py` drives the real
+`_run_delivery_redrive` over the same world with 11 pinned cases broken —
+past the judge's bound, none judged in the round — and state a resumed run
+carries (DESIGN §8 *A keep-both swing before a reconcilable probe is
+contested*, #1524): with one earlier `both_can_hold` verdict on one of them
+and the item's swing spent (pre-#1524 key `keep_both:0`) on a different
+pair, the new set gets its own swing (`_keep_both_key(0, cases)`, all 11 in
+`keep_pinned`, opus/high), is never contested, and keeps both; with the
+spent swing's set covering all 11, no second swing and no contest — driven
+again on the normal path and kept; an `unsettled` or run-written
+`exclusive` verdict still contests at once. Pure tests pin the key (item
+and set, order-free), `_redrive_keep_both_spent` (by content, a finished
+attempt only, the attempt's own set first), the contest predicate, one
+open swing per item, and the item-level open rule. Both World swing tests
+and five of the pure ones fail on the pre-fix code (item 0 contested in
+round 1); undoing the contest predicate fails two, a per-item spent check
+three.
 `tests/test_keep_both_redrive.py::test_a_sibling_group_never_contests_an_item_before_its_swing`
 drives the real `_run_delivery_redrive` with two subtasks claiming item 0 in
 different files, so each round has two groups (DESIGN §8 *A keep-both swing

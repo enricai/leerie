@@ -4,12 +4,13 @@ contested*).
 
 When making a required item's probe pass broke a case an existing test pins
 AND the contradiction judge found both CAN hold (`both_can_hold`), the probe
-is not contested at once: its item gets exactly one escalated keep-both swing
-on `MODEL_KEEP_BOTH_ESCALATION` at `EFFORT_KEEP_BOTH_ESCALATION` before the
-conflict rule contests it. The swing is bounded to one per item; a swing that
-still breaks the pinned case contests on the normal path, exactly as it would
-have without the swing — so the swing can only convert a reconcilable conflict
-the escalation resolves, never add a retry to one it cannot.
+is not contested at once: its item gets one escalated keep-both swing for the
+broken cases on `MODEL_KEEP_BOTH_ESCALATION` at `EFFORT_KEEP_BOTH_ESCALATION` before the
+conflict rule could contest it. The swing is the item's for one set of cases
+(`keep_pinned`): a swing that still breaks those cases spends the set, never
+swung again, and the probe is then contested only on a verdict that calls a
+case irreconcilable — a `both_can_hold` verdict is no such evidence (#1524), so
+the item is driven again on the normal path within its rounds.
 
 The behavioural tests drive the real `_run_delivery_redrive` over the real
 git repository and real pytest of `test_shown_probe_contest`'s World (the same
@@ -120,20 +121,21 @@ def test_reconcilable_probe_gets_one_keep_both_swing_then_keeps_both(
     assert not g2.get("rolled_back")
     assert _git(w.staging, "show", "HEAD:calc.py") == FITTED.rstrip("\n")
     assert w.st.data["delivery_gate"]["unmet_final"] == []
-    # Bounded: the pair is recorded driven and kept.
-    d = rec["keep_both_driven"]["keep_both:0"]
+    # Bounded: the set is recorded driven and kept, under its item's key.
+    [kb] = rec["keep_both_open"]
+    d = rec["keep_both_driven"][kb["key"]]
     assert d["attempts"][-1]["outcome"] == "kept"
     assert d["attempts"][-1]["model"] == "opus"
 
 
-def test_a_swing_that_still_breaks_the_pin_contests_and_is_not_repeated(
+def test_a_swing_that_still_breaks_the_pin_is_not_repeated_nor_contested(
         leerie, tmp_path, monkeypatch):
-    """Regression-safety: the swing is bounded to one. Round 1 schedules it;
+    """The swing is bounded to one per set of cases. Round 1 schedules it;
     round 2's swing (HONEST again) makes the probe pass but still breaks the
-    pinned case. The item is already driven, so it is NOT re-scheduled — it
-    contests on the normal path, exactly as it would have in round 1 without
-    the swing. Net cost of the mechanism on an irreconcilable-in-practice
-    conflict: one extra escalated round, then the same contest."""
+    same pinned case. That set is spent, so it is NOT re-scheduled — and its
+    only verdict is `both_can_hold`, no evidence of a conflict, so it is not
+    contested either (#1524): later rounds drive the item again on the
+    normal path (sonnet), and the run ends with it unmet."""
     w = World(leerie, tmp_path)
     _inject_verdict(leerie, monkeypatch, "both_can_hold")
     w.edits = [lambda w: w.commit({"calc.py": HONEST}),
@@ -144,13 +146,15 @@ def test_a_swing_that_still_breaks_the_pin_contests_and_is_not_repeated(
     # Exactly one swing was ever scheduled.
     assert sum(1 for g in gs if g.get("keep_both_scheduled")) == 1
     # Round 2 ran the swing on opus/high and it did not keep both.
-    assert len(calls) == 2
     assert calls[1]["model"] == "opus" and calls[1]["effort"] == "high"
-    assert rec["keep_both_driven"]["keep_both:0"][
-        "attempts"][-1]["outcome"] == "not_kept"
-    # The probe is now contested — the item is not driven a third time.
-    assert [c["item_index"] for c in rec["contested_probes"]] == [0]
-    assert gs[1].get("probe_conflict", {}).get("items") == [0]
+    [d] = rec["keep_both_driven"].values()
+    assert d["attempts"][-1]["outcome"] == "not_kept"
+    # Never contested on a `both_can_hold` verdict: driven again instead.
+    assert rec["contested_probes"] == []
+    assert all("probe_conflict" not in g for g in gs)
+    assert len(gs) > 2 and len(calls) == len(gs)
+    assert [(c["model"], c["effort"]) for c in calls[2:]] == [
+        ("sonnet", "low")] * (len(calls) - 2)
     assert [u["item_index"] for u in
             w.st.data["delivery_gate"]["unmet_final"]] == [0]
 
@@ -231,7 +235,7 @@ def test_a_sibling_group_never_contests_an_item_before_its_swing(
     assert g21.get("skipped") == "nothing_left"
     assert [(c["model"], c["effort"]) for c in calls] == [
         ("sonnet", "low"), ("opus", "high")]
-    d = rec["keep_both_driven"]["keep_both:0"]
+    [d] = rec["keep_both_driven"].values()
     assert [a["outcome"] for a in d["attempts"]] == ["kept"]
     assert _git(w.staging, "show", "HEAD:calc.py") == FITTED.rstrip("\n")
     assert w.st.data["delivery_gate"]["unmet_final"] == []
@@ -289,7 +293,8 @@ def test_schedule_only_when_every_broken_case_is_both_can_hold(leerie):
         rec, [_note(0)], [0], pinned, rnd=1, gi=0)
     assert sched == {0}
     [n] = rec["keep_both_open"]
-    assert n["kind"] == "keep_both_case" and n["key"] == "keep_both:0"
+    assert n["kind"] == "keep_both_case"
+    assert n["key"] == leerie._keep_both_key(0, ["f.ts :: a", "f.ts :: b"])
     assert n["escalation"] is True and n["claimed_by"] == ["s1"]
     assert n["keep_pinned"] == ["f.ts :: a", "f.ts :: b"]
     # A pinned case left UNJUDGED — no verdict at all — is no evidence
@@ -310,12 +315,14 @@ def test_schedule_only_when_every_broken_case_is_both_can_hold(leerie):
     assert rec3.get("keep_both_open", []) == []
 
 
-def test_schedule_is_bounded_to_one_per_item(leerie):
+def test_schedule_is_bounded_to_one_per_set(leerie):
     pinned = [{"id": "f.ts :: a"}]
     rec = {"contradiction_verdicts": [
         {"item_index": 0, "case": "f.ts :: a", "status": "both_can_hold"}],
-        "keep_both_driven": {"keep_both:0": {"attempts": [{"outcome": "x"}]}}}
-    # Already driven: never scheduled again.
+        "keep_both_driven": {"keep_both:0": {
+            "item_index": 0, "keep_pinned": ["f.ts :: a"],
+            "attempts": [{"outcome": "x"}]}}}
+    # Its set already driven: never scheduled again.
     assert leerie._redrive_keep_both_schedule(
         rec, [_note(0)], [0], pinned, rnd=2, gi=0) == set()
     assert rec.get("keep_both_open", []) == []
@@ -347,7 +354,7 @@ def test_route_table_and_open_rule(leerie):
     n = {"kind": "keep_both_case", "key": "keep_both:0", "item_index": 0,
          "reading": "swing"}
     assert _open(leerie, n, readings={"keep_both:0": "swing"},
-                 keep_both_open={"keep_both:0"}) is True
+                 keep_both_open={0}) is True
     # Its one attempt finished: no longer offered, so no longer open.
     assert _open(leerie, n, readings={}) is False
 
@@ -360,10 +367,8 @@ def test_an_item_waits_for_its_pending_swing(leerie):
          "reading": "r1"}
     now = {"item-0": "r1"}
     assert _open(leerie, n, readings=now) is True
-    assert _open(leerie, n, readings=now,
-                 keep_both_open={"keep_both:1"}) is True
-    assert _open(leerie, n, readings=now,
-                 keep_both_open={"keep_both:0"}) is False
+    assert _open(leerie, n, readings=now, keep_both_open={1}) is True
+    assert _open(leerie, n, readings=now, keep_both_open={0}) is False
     ge = {"probes_after": {"0": "pass"}}
     leerie._redrive_record_turn(ge, [
         {"kind": "keep_both_case", "key": "keep_both:0", "item_index": 0,

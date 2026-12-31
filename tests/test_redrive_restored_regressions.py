@@ -1094,7 +1094,9 @@ def test_a_rolled_back_group_names_its_rule_not_the_breaks_it_paid_for(
     assert (g["restored"], g["broken"]) == (2, 1) and not g["worse"], g
     assert g["merge_checks_broke"] == ["lint"] and g["rolled_back"], g
     assert g["keep_both_scheduled"] == [0], g
-    assert [n["key"] for n in rec["keep_both_open"]] == ["keep_both:0"]
+    [kb] = rec["keep_both_open"]
+    assert kb["item_index"] == 0
+    assert kb["key"] == leerie._keep_both_key(0, kb["keep_pinned"])
     assert g["rollback_reason"] == (
         "it turned the repository's merge check(s) red: lint"), g
     assert _git(w.staging, "rev-parse", "HEAD") == w.head
