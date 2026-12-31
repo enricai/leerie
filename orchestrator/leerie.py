@@ -104028,24 +104028,31 @@ def _redrive_task_required_cases(rec: object) -> dict[str, dict]:
 
 
 def _task_required_cases(st: "State") -> dict[str, dict]:
-    """case id -> what settled it: the run's one task-required set (DESIGN
-    §8 *The run has one task-required set*, #1518). Every route that settles
-    a pinned case's base form task-required, read from state, so it holds
-    across passes, rounds and a resume: the task-contradiction judge's
-    `exclusive` (phase 5's check or a round's, `task_contradiction_verdicts`;
-    never one on a held-out control file, `form: "heldout"`, nor another
-    repository's, `repo`), the re-drive's
-    contradiction judge (`_redrive_task_required_cases`), and every case the
-    existing-behaviour record holds task-required (a base-form cause's
-    question decided yes among them). The first source to name a case gives
-    its value."""
+    """case id -> what settles it now: the run's one task-required set
+    (DESIGN §8 *The run has one task-required set*, #1518, #1526). Every
+    route that settles a pinned case's base form task-required, read from
+    state, so it holds across passes, rounds and a resume, each by its
+    current answer: the task-contradiction judge's latest verdict on the
+    case when it is `exclusive` (phase 5's check or a round's,
+    `task_contradiction_verdicts`, kept in the order its verdicts were last
+    read; never one on a held-out control file, `form: "heldout"`, nor
+    another repository's, `repo`) — an `exclusive` a later verdict replaced
+    settles nothing, as the final measurement reads it; the re-drive's
+    contradiction judge (`_redrive_task_required_cases`, one question per
+    probe, never asked again); and each case a base-form cause's question
+    decided yes moved (`existing_behaviour.task_required` rows carrying
+    `qids`, `_apply_base_form_rulings`). The first source to name a case
+    gives its value."""
     out: dict[str, dict] = {}
     alias = _repo_alias() if _multi_repo() else None
+    latest: dict[str, dict] = {}
     for v in list(st.data.get("task_contradiction_verdicts") or []):
-        if (isinstance(v, dict) and v.get("status") == "exclusive"
-                and not v.get("form") and v.get("repo") == alias
-                and v.get("case") and str(v["case"]) not in out):
-            out[str(v["case"])] = v
+        if (isinstance(v, dict) and not v.get("error") and not v.get("form")
+                and v.get("repo") == alias and v.get("case")):
+            latest[str(v["case"])] = v
+    for c, v in latest.items():
+        if v.get("status") == "exclusive":
+            out[c] = v
     rr = _repo_record(st.data)
     for c, v in _redrive_task_required_cases(
             rr.get("delivery_redrive")).items():
@@ -104053,9 +104060,32 @@ def _task_required_cases(st: "State") -> dict[str, dict]:
     eb = rr.get("existing_behaviour")
     rows = eb.get("task_required") if isinstance(eb, dict) else None
     for r in list(rows or []):
-        if isinstance(r, dict) and r.get("id"):
+        if isinstance(r, dict) and r.get("id") and r.get("qids"):
             out.setdefault(str(r["id"]), r)
     return out
+
+
+def _redrive_held_task_required(st: "State", breaks: list[dict],
+                                bf: dict | None = None) -> dict[str, dict]:
+    """{case id: what settles it} for each of a re-drive group's `breaks`
+    the run's one task-required set already holds (`_task_required_cases`):
+    a base row only — a verdict on a base form says nothing about a form the
+    run wrote (`form: run`). Read after the round's base-form check, so the
+    verdicts it recorded count. `bf`: that check's record
+    (`newv["base_form"]`), whose cause rulings on the group's commit are the
+    cause route's latest answer — a case held only by an existing-behaviour
+    cause row (`qids`) that `bf` still holds `changed` (its question open, or
+    the run's form now failing its check) is not held. Such a case is no
+    longer in question: it is not judged again against the group's probes,
+    kept by no keep-both swing, contests nothing and is never handed back to
+    restore (DESIGN §8 *The run has one task-required set*, #1526)."""
+    held = _task_required_cases(st) if breaks else {}
+    ruled = {str(r.get("id")) for r in (bf or {}).get("changed") or []
+             if isinstance(r, dict)}
+    return {str(c["id"]): held[str(c["id"])] for c in breaks
+            if c.get("form") != "run" and str(c["id"]) in held
+            and not (held[str(c["id"])].get("qids")
+                     and str(c["id"]) in ruled)}
 
 
 async def _contradiction_facts(st: "State", view: str, src: Path, rel: str,
@@ -104237,7 +104267,9 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
                                  ) -> dict[str, dict]:
     """{case id: the verdict that settles it task-required} for each pinned
     case a group's commit broke while making shown probes, or shown
-    held-out set cases, pass (`pinned`,
+    held-out set cases, pass that the run's one task-required set does not
+    already hold (the caller leaves those out, `_redrive_held_task_required`)
+    (`pinned`,
     `_redrive_pinned_breaks`; `probes`, item index -> the probe the group was
     handed) that some side settles (`_contradiction_verdict`, items in
     order, the first verdict `_contradiction_rule` calls task-required
@@ -104315,8 +104347,25 @@ def _redrive_task_required_detail(v: dict, *, kept: bool = False) -> str:
     """The note for a task-required case a re-drive group's commit left
     failing in the test file the base had: the item contradicts it, so the
     test changes, never the item. `kept`: the group was kept for the
-    regressions it restored (DESIGN §8 rule 4), so the commit stands."""
+    regressions it restored (DESIGN §8 rule 4), so the commit stands. A case
+    the run's one task-required set holds by no probe — the task judge's
+    `exclusive`, or a cause's question decided yes — is told the task asks
+    for its change (DESIGN §8 *The run has one task-required set*, #1526)."""
     q = (v.get("quotes") or {}).get("independent") or ""
+    if v.get("form") != "run" and not v.get("probe_test_file"):
+        tq = str(v.get("task_quote") or "")
+        return ("the task requires a change this existing test case pins "
+                "against"
+                + (f": \"{_normalize_risk_text(tq, 300)}\"" if tq else "")
+                + (f" (intent question(s) {', '.join(v['qids'])}: yes)"
+                   if v.get("qids") else "")
+                + ". "
+                + ("The re-drive kept the change that left it failing, for "
+                   "the regressions it restored. " if kept else
+                   "An earlier re-drive attempt left it failing and was "
+                   "reverted. ")
+                + "Change this test case to what the task requires; do not "
+                "leave it failing, and do not restore the old behaviour.")
     if v.get("form") == "run":
         side = _contradiction_set_side(v)
         who, it, that = (
@@ -104365,7 +104414,9 @@ def _redrive_break_note(k: str, settled: dict[str, dict],
     """The `control_regression` note for a confirmed new failure `k` a
     re-drive group's commit caused (`kept`: the group was kept for the
     regressions it restored, DESIGN §8 rule 4; else rolled back). A
-    task-required case (`settled`) gets `_redrive_task_required_detail`. A
+    task-required case (`settled`: the group's `found`, every case the run's
+    set or its own judge settled, whether or not all its breaks are) gets
+    `_redrive_task_required_detail`. A
     case of a test the run itself wrote (`run_written`, `form: run` in
     `_redrive_pinned_breaks`) is never called an existing test nor kept
     passing on its own authority: it is the run's own work, which never
@@ -114405,8 +114456,12 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
            if pinned_text is not None else ())
     ).encode()).hexdigest()[:16]
     out["key"] = key
-    for v in verdicts:
+    for j, v in enumerate(verdicts):
         if isinstance(v, dict) and v.get("key") == key and not v.get("error"):
+            # Reused, it is the case's latest answer again: the list is in
+            # the order its verdicts were last read (DESIGN §8 *The run has
+            # one task-required set*, #1526).
+            verdicts.append(verdicts.pop(j))
             return v
     model = models.get("task_contradiction_judge", MODEL_DEFAULT_PER_WORKER.get(
         "task_contradiction_judge", MODEL_DEFAULT))
@@ -118582,10 +118637,16 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             # Only a passing probe can be contested by what it
             # broke; a set case's break is the trade rule's.
             pinned = breaks if probe_fixed else []
-            # Every case some verdict settled task-required (`found`); the
-            # route that excuses the commit takes them only when they are
-            # all it broke (`settled`).
-            found: dict[str, dict] = {}
+            # Every case some verdict settled task-required (`found`) — the
+            # run's one task-required set first, settled before the group's
+            # judge is asked: not judged again against its probes, kept by
+            # no swing, contesting nothing, never handed back (DESIGN §8 *The
+            # run has one task-required set*, #1526); the route that excuses
+            # the commit takes them only when they are all it broke
+            # (`settled`).
+            held = _redrive_held_task_required(st, breaks,
+                                               newv.get("base_form"))
+            found: dict[str, dict] = dict(held)
             settled: dict[str, dict] = {}
             if breaks and (probe_fixed or set_sides):
                 shown_probes = {
@@ -118605,7 +118666,9 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     try:
                         return await _redrive_task_required(
                             st, caps, models, efforts, staging, rec,
-                            breaks, shown_probes, rnd=rnd, gi=gi,
+                            [c for c in breaks
+                             if str(c["id"]) not in held],
+                            shown_probes, rnd=rnd, gi=gi,
                             run_probes=run_probes,
                             set_sides=set_sides)
                     except Exception as e:
@@ -118614,11 +118677,11 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                             f"{type(e).__name__}: {e} — the conflict "
                             "rule stands")
                         return {}
-                found = await _redrive_step(st, rec, vrec, "task_required",
-                                            post_sha, task_required)
-                settled = (found if set(found) == {str(c["id"])
-                                                   for c in breaks}
-                           else {})
+                found = {**held, **await _redrive_step(
+                    st, rec, vrec, "task_required", post_sha,
+                    task_required)}
+            settled = (found if found and set(found) == {
+                str(c["id"]) for c in breaks} else {})
             # A case the task requires to change conflicts with no item:
             # the keep-both schedule and the contest are decided over the
             # cases still in question (DESIGN §8 *A case the task requires
@@ -118626,15 +118689,16 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             open_pinned = [c for c in pinned if str(c["id"]) not in found]
             if found and not settled:
                 ge["task_required_cases"] = [
-                    {"id": c, "item_index": v["item_index"],
+                    {"id": c,
+                     **({"item_index": v["item_index"]}
+                        if isinstance(v.get("item_index"), int) else {}),
                      **({"set_case": v["set_case"]}
                         if v.get("set_case") else {}),
                      **({"form": "run"} if v.get("form") == "run"
                         else {})}
                     for c, v in sorted(found.items())]
                 log(f"  delivery re-drive r{rnd} g{gi}: {len(found)} of "
-                    f"{len(breaks)} pinned case(s) a required item's probe "
-                    "or a held-out case contradicts are task-required — a "
+                    f"{len(breaks)} pinned case(s) are task-required — a "
                     "test that changes, a conflict with no item")
             if found:
                 await _off_loop(_redrive_redecide_contests,
@@ -118642,7 +118706,9 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 _save()
             if settled:
                 ge["task_required"] = [
-                    {"id": c, "item_index": v["item_index"],
+                    {"id": c,
+                     **({"item_index": v["item_index"]}
+                        if isinstance(v.get("item_index"), int) else {}),
                      **({"set_case": v["set_case"]}
                         if v.get("set_case") else {}),
                      **({"form": "run"} if v.get("form") == "run"
@@ -118653,9 +118719,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     if c not in settled]
                 pinned = []
                 log(f"  delivery re-drive r{rnd} g{gi}: "
-                    f"{len(settled)} pinned case(s) a required "
-                    "item's probe or a held-out case contradicts — "
-                    "task-required, not a conflict")
+                    f"{len(settled)} pinned case(s) task-required — "
+                    "not a conflict")
             licensed = _redrive_run_test_licence(
                 newv, settled, committed)
             bf_note: str | None = None
@@ -119364,7 +119429,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             for k in newv["new"]:
                 if k not in have:
                     rec["pending_controls"].append(
-                        _redrive_break_note(k, settled, run_written,
+                        _redrive_break_note(k, found, run_written,
                                             kept=False, keeps=keeps))
             for k in v["ctl_new"]:
                 if k not in have:
@@ -119429,7 +119494,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 if k not in have:
                     have.add(k)
                     rec["pending_controls"].append(
-                        _redrive_break_note(k, settled, run_written,
+                        _redrive_break_note(k, found, run_written,
                                             kept=True, keeps=keeps))
             for k in v.get("ctl_new") or []:
                 if k not in have:
