@@ -14277,8 +14277,20 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   plus `_orchestrator_results_digest(st, <leerie_dir>/worktrees/staging)`
   (`conformance._final.result`'s measured build/lint/test axes when
   `_final.tree_sha` is staging's `HEAD^{tree}`, `test_id_diff.new` when
-  its `tree_sha` is, and each valid set's held-out result on staging's
-  HEAD — `_acceptance_digest_lines(st, acc, head_sha, where)`, per set of
+  its `tree_sha` is, the existing-behaviour record when its `tree_sha` is
+  and it has no `error` — `[orchestrator existing-behaviour base-form
+  check<where>] pinned cases failing when the base's own test file runs
+  against the final tree: <file: id; … (+n more)> | none`, then, when
+  `task_required` is non-empty, `[orchestrator existing-behaviour
+  base-form check<where>] <n> case(s) the task requires breaking (judged
+  against the task): not a regression: <ids>`, then, when any is,
+  `[orchestrator existing-behaviour base-form check<where>] not measured on
+  the final tree: <n> file(s) gave no verdict (<files>); <n> case(s) not
+  settled within the B* budget (<ids>)` — `unmeasured` and `unsupported`
+  less `forbidden_by_task.files`, and `unsettled` — each list cut at
+  `_BASE_FORM_SHOWN` (DESIGN §8 *What an existing test pins on the base
+  holds on the tree that ships*, #1529) — and each valid set's held-out
+  result on staging's HEAD — `_acceptance_digest_lines(st, acc, head_sha, where)`, per set of
   `acceptance.sets` in index order: `acceptance.gate.final`'s result for it
   when `gate.final_sha` is HEAD and that result is measured, else the result
   recorded on HEAD under the set's current inputs
@@ -14833,11 +14845,30 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `resource_affected`, when `budget_exhausted` is set, or when
   `base_unavailable` is set (`_confirm_final_test_failures` could not
   create the base worktree); `met` only when `candidates` is empty or every
-  candidate is in `pre_existing`. `reason` is `""` for `met`/`unmet`, else
-  a one-line mechanical summary (`_test_outcome_unknown_reason`) naming
-  the unsettled candidates. `_delivery_judge_unmet` never judges a
+  candidate is in `pre_existing`. It reads the existing-behaviour record
+  (`existing_behaviour`, at several each repository's) with the diff,
+  `_test_outcome_verdict_of(diff, tree_sha, behaviour)`: when the record's
+  `tree_sha` is `tree_sha`, it has no `error` and its `changed` is
+  non-empty, the verdict is `unmet` whatever the diff says, with
+  `base_form` the `changed` case IDs and `reason` `_base_form_reason(
+  changed)` (DESIGN §8 *What an existing test pins on the base holds on the
+  tree that ships*, #1529); a record of another tree, with an `error`, with
+  only `task_required` cases, or absent leaves the diff's verdict as it
+  was, with no `base_form` key. At several repositories `base_form` names
+  each ID's repository (`_shown_path`) and the reasons are joined
+  `<alias>: <reason>`. `reason` is `""` for `met` and for an `unmet` on
+  `new` alone, else a one-line mechanical summary
+  (`_test_outcome_unknown_reason`) naming the unsettled candidates, or the
+  base-form reason. `_met_except_reason` names both: the new IDs, then the
+  base-form reason. `_check_existing_behaviour` ends with
+  `_resettle_test_outcome_rows(st, await _staging_view_trees(st) if
+  _multi_repo() else tree_sha)` once its record is settled, when staging's
+  tree (`tree_sha`) is known, so every row's test outcome is read again
+  whenever the record is written, as `_refresh_shipping_test_id_diff` does
+  for the diff. `_delivery_judge_unmet` never judges a
   `_test_id_diff_item`: it goes to `routing["test_outcome"]` as
-  `{item_index, verdict, new[]}` and never to `confirmed`. Each judge
+  `{item_index, verdict, new[], reason, base_form[]?}` (`base_form` only
+  when non-empty) and never to `confirmed`. Each judge
   pack's entries carry `test_outcome_parts` (`_test_outcome_parts(item)`)
   when non-empty. `_delivery_screen_sample` first applies
   `_drop_test_outcome_parts(v, owns=False)`: parts typed `kind:

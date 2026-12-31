@@ -77616,7 +77616,10 @@ def _orchestrator_results_digest(st: "State",
     """The orchestrator's OWN results for the executed-commands record
     (DESIGN §8 *Execution-shaped items are judged from the run's own
     records*): the final-tree build/lint/test axes it measured, the test IDs
-    B* confirmed newly failing, and each held-out acceptance set's result
+    B* confirmed newly failing, the existing-behaviour check's pinned cases
+    failing in their base form and those the task requires breaking
+    (`_existing_behaviour_digest_lines`, #1529), and each held-out
+    acceptance set's result
     on `tree`'s HEAD, from every measurement recorded on that commit,
     whichever phase took it (`_acceptance_digest_lines`; #1478) — a
     held-back set's verdict alone, never its files or case
@@ -77689,6 +77692,8 @@ def _orchestrator_results_digest(st: "State",
                     "test(s) failing on every base rerun too (pre-existing, "
                     "not this run's): " + "; ".join(pre[:10])
                     + (f" (+{len(pre) - 10} more)" if len(pre) > 10 else ""))
+        lines += _existing_behaviour_digest_lines(
+            holder.get("existing_behaviour"), head_tree, where)
     # Every repository's held-out results on its own staging HEAD (the tree
     # it ships), each looked up with that repository bound: a result's key
     # names the channel its repository's sets run through.
@@ -77703,6 +77708,62 @@ def _orchestrator_results_digest(st: "State",
                 _head_identity(_staging_path(st.run_dir, alias))[0],
                 f"{alias}/")
     return "\n".join(lines)
+
+
+def _existing_behaviour_digest_lines(rec: object, head_tree: str,
+                                     where: str) -> list[str]:
+    """`_orchestrator_results_digest`'s lines for one repository's
+    existing-behaviour record, while it is of `head_tree` and did not raise
+    (DESIGN §8 *What an existing test pins on the base holds on the tree
+    that ships*, #1529): the pinned cases failing in their base form, or
+    "none" — an existing test newly failing that the failing-test-ID diff
+    cannot see when the run edited the test — then the cases the task
+    requires breaking, as not regressions, then what it did not measure."""
+    if (not isinstance(rec, dict) or not head_tree or rec.get("error")
+            or rec.get("tree_sha") != head_tree):
+        return []
+
+    def shown(rows: list[dict]) -> str:
+        names = [str(r.get("id")) if not r.get("file")
+                 or str(r["file"]) in str(r.get("id"))
+                 else f"{r['file']}: {r.get('id')}"
+                 for r in rows[:_BASE_FORM_SHOWN]]
+        more = len(rows) - len(names)
+        return "; ".join(n[:200] for n in names) + (
+            f" (+{more} more)" if more > 0 else "")
+    head = f"[orchestrator existing-behaviour base-form check{where}]"
+    changed = [r for r in rec.get("changed") or [] if isinstance(r, dict)]
+    lines = [f"{head} pinned cases failing when the base's own test file "
+             "runs against the final tree: "
+             + (shown(changed) if changed else "none")]
+    excused = [r for r in rec.get("task_required") or []
+               if isinstance(r, dict)]
+    if excused:
+        lines.append(f"{head} {len(excused)} case(s) the task requires "
+                     "breaking (judged against the task): not a regression: "
+                     + shown(excused))
+    # What the check did not measure, so "none" above is never read as
+    # covering it; a file whose run the task forbids is the task's own
+    # constraint, not a gap (`_repo_behaviour_unmeasured`).
+    forbidden = rec.get("forbidden_by_task")
+    barred = ({str(x) for x in forbidden.get("files") or []}
+              if isinstance(forbidden, dict) else set())
+    files = [str(x) for x in [*(rec.get("unmeasured") or []),
+                              *(rec.get("unsupported") or [])]
+             if str(x) not in barred]
+    cases = [str(x) for x in rec.get("unsettled") or []]
+    gaps = [f"{len(xs)} {what} ("
+            + "; ".join(x[:200] for x in xs[:_BASE_FORM_SHOWN])
+            + (f" (+{len(xs) - _BASE_FORM_SHOWN} more)"
+               if len(xs) > _BASE_FORM_SHOWN else "") + ")"
+            for xs, what in ((files, "file(s) gave no verdict"),
+                             (cases, "case(s) not settled within the B* "
+                                     "budget"))
+            if xs]
+    if gaps:
+        lines.append(f"{head} not measured on the final tree: "
+                     + "; ".join(gaps))
+    return lines
 
 
 def _acceptance_digest_lines(st: "State", acc: object, head_sha: str,
@@ -78199,7 +78260,10 @@ def _test_outcome_verdict(st: "State",
     moved since, or a candidate B* left unsettled (`no_verdict`,
     `resource_affected`, `budget_short_unsettled`, budget exhausted, base
     unavailable). A candidate the budget alone kept short with at least
-    one finished pair is `new`, so unmet (DESIGN §9 step 4).
+    one finished pair is `new`, so unmet (DESIGN §9 step 4). A pinned case
+    the existing-behaviour record holds `changed` on this tree is an
+    existing test newly failing too: `unmet`, named in `base_form` and
+    `reason` (`_test_outcome_verdict_of`, #1529).
 
     At several repositories the item is of the whole change: every
     repository's diff (`_repo_record`) is read on its own tree, `tree_sha`
@@ -78207,16 +78271,26 @@ def _test_outcome_verdict(st: "State",
     repository; met only when every one is; else unknown, each reason
     naming its repository."""
     if not _multi_repo():
+        rec = _repo_record(st.data)
         return _test_outcome_verdict_of(
-            _repo_record(st.data).get("test_id_diff"),
-            tree_sha if not isinstance(tree_sha, Mapping) else None)
+            rec.get("test_id_diff"),
+            tree_sha if not isinstance(tree_sha, Mapping) else None,
+            rec.get("existing_behaviour"))
     trees = tree_sha if isinstance(tree_sha, Mapping) else {}
+    holders = st.data.get("repos") or {}
     each = {a: _test_outcome_verdict_of(
-        ((st.data.get("repos") or {}).get(a) or {}).get("test_id_diff"),
-        trees.get(a)) for a in _repo_aliases()}
+        (holders.get(a) or {}).get("test_id_diff"), trees.get(a),
+        (holders.get(a) or {}).get("existing_behaviour"))
+        for a in _repo_aliases()}
     new = [_shown_path(x, a) for a, v in each.items() for x in v["new"]]
-    if new:
-        return {"verdict": "unmet", "new": new, "reason": ""}
+    base_form = [_shown_path(x, a) for a, v in each.items()
+                 for x in v.get("base_form") or []]
+    if new or base_form:
+        return {"verdict": "unmet", "new": new,
+                **({"base_form": base_form} if base_form else {}),
+                "reason": "; ".join(f"{a}: {v['reason']}"
+                                    for a, v in each.items()
+                                    if v.get("base_form"))}
     unknown = [f"{a}: {v['reason']}" for a, v in each.items()
                if v["verdict"] == "unknown"]
     if unknown:
@@ -78224,14 +78298,29 @@ def _test_outcome_verdict(st: "State",
     return {"verdict": "met", "new": [], "reason": ""}
 
 
-def _test_outcome_verdict_of(diff: object, tree_sha: str | None) -> dict:
-    """`_test_outcome_verdict` of one repository's diff `diff`."""
+def _test_outcome_verdict_of(diff: object, tree_sha: str | None,
+                             behaviour: object = None) -> dict:
+    """`_test_outcome_verdict` of one repository's diff `diff` and its
+    existing-behaviour record `behaviour`: a pinned case the record holds
+    `changed` on `tree_sha` is an existing test newly failing, as a new ID
+    is (DESIGN §8 *What an existing test pins on the base holds on the tree
+    that ships*, #1529) — `unmet`, its case IDs in `base_form`, a key
+    present only then."""
+    changed = ([r for r in behaviour.get("changed") or []
+                if isinstance(r, dict)]
+               if isinstance(behaviour, dict) and tree_sha
+               and behaviour.get("tree_sha") == tree_sha
+               and not behaviour.get("error") else [])
+    base_form = [str(r.get("id")) for r in changed]
+    new = ([str(x) for x in diff.get("new") or []]
+           if isinstance(diff, dict) else [])
+    if new or base_form:
+        return {"verdict": "unmet", "new": new,
+                **({"base_form": base_form} if base_form else {}),
+                "reason": _base_form_reason(changed) if changed else ""}
     if not isinstance(diff, dict):
         return {"verdict": "unknown", "new": [],
                 "reason": "no failing-test-ID diff was recorded"}
-    new = [str(x) for x in diff.get("new") or []]
-    if new:
-        return {"verdict": "unmet", "new": new, "reason": ""}
     reason = _test_outcome_unknown_reason(diff, tree_sha)
     if reason:
         return {"verdict": "unknown", "new": [], "reason": reason}
@@ -78244,10 +78333,13 @@ def _met_except_reason(parts: list[str], part: dict) -> str:
     `met except: <parts>, <verdict> — <why>`."""
     why = str(part.get("reason") or "")
     if part.get("verdict") == "unmet":
+        # The new IDs, then the base-form cases' reason, when either is.
         new = [str(x) for x in part.get("new") or []]
-        why = ("new failing test(s) confirmed against the base: "
-               + ", ".join(new[:5])
-               + (f" (+{len(new) - 5} more)" if len(new) > 5 else ""))
+        why = "; ".join(x for x in (
+            ("new failing test(s) confirmed against the base: "
+             + ", ".join(new[:5])
+             + (f" (+{len(new) - 5} more)" if len(new) > 5 else ""))
+            if new else "", why) if x)
     return (f"met except: {'; '.join(parts)}, {part.get('verdict')}"
             + (f" — {why}" if why else ""))
 
@@ -114071,6 +114163,13 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
                                                   st, rec)
     st.save()
     _set_base_form_gap(st, rec)
+    # Every row's test outcome reads this record with the diff (DESIGN §8
+    # *What an existing test pins on the base holds on the tree that
+    # ships*, #1529): read again whenever it is written, as for the diff. A
+    # record of no tree git could read is of no row's tree.
+    if tree_sha:
+        _resettle_test_outcome_rows(
+            st, await _staging_view_trees(st) if _multi_repo() else tree_sha)
 
 
 async def _judge_existing_behaviour(st: "State", caps: dict, models: dict,

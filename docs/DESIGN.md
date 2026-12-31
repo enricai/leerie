@@ -17548,7 +17548,11 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   a correct verdict. A `met` whose record names no check then means
   only that nothing read it.
 - **A test outcome is the failing-test-ID diff's to settle, never prose —
-  but the diff settles only "existing tests do not newly fail".** A "no
+  but the diff settles only "existing tests do not newly fail".** It
+  settles it with the existing-behaviour record of the same tree: a pinned
+  case failing in its base form there, not task-required, is an existing
+  test newly failing too (*What an existing test pins on the base holds on
+  the tree that ships*, #1529). A "no
   regressions" item says more than that: behaviour the base had that no
   existing test pins, broken by the change, is a regression too, and the
   diff cannot see it (two runs claimed done carrying one each — a short
@@ -18528,7 +18532,10 @@ unmet, and its remediation is the routed conformer RUNNING them,
 which the recheck's fresh record then shows. The record also carries
 the orchestrator's OWN results, which no worker log holds: the
 final-tree build/lint/test axes it measured, the test IDs B* confirmed
-newly failing, and each held-out acceptance set's result on the judged
+newly failing, the existing-behaviour check's pinned cases failing in their
+base form and those the task requires breaking (*What an existing test pins
+on the base holds on the tree that ships*), and each held-out acceptance
+set's result on the judged
 commit (`_orchestrator_results_digest`), so an execution-shaped item is not
 called unmet merely because the run that settled it was leerie's own.
 A judge of an item on a commit gets every held-out result already
@@ -27342,6 +27349,35 @@ outcome, the "Not verified" line and the PR list all read that one record.
 Left unsettled, a case the task asked to change would end the run
 `unconverged` though either B\* answer ends it `done` (#532, its judge's
 reproduction: a 300 s budget gave `done`, 1 s gave `unconverged`).
+
+*A required item's existing-tests part reads this record too.* "An existing
+test newly fails" is one fact with one definition, whoever reads it: a test ID
+B\* confirmed newly failing on the tree (`test_id_diff.new`), or a pinned case
+this record holds `changed` on that same tree — a case the run's edit to its
+test file hides from the diff, since the tree's own copy passes. A case in
+`task_required` is the task's change, not a regression, so it is in neither.
+The outcome's `existing_behaviour_changed` reason, a required item's
+test-outcome verdict (*A test outcome is the failing-test-ID diff's to
+settle*: an item typed `test_id_diff`, or a mixed item's part typed so) and
+the delivery judge's record of the orchestrator's own results (*Execution-shaped
+items are judged from the run's own records*) all read it: the verdict is
+`unmet` while any such case fails, naming each, and the record carries the
+check's result on the judged tree — its failing cases, or "none", its
+task-required cases as not regressions, and what it did not measure there
+(a file that gave no verdict, a case its B\* confirm left unsettled), so
+"none" is never read as covering those. A record of another tree than the one
+read says nothing about it, the same as a diff of another tree. Every item
+row's test outcome is read again whenever this record is written, as it is
+whenever the diff is, so the last check, on the tree that ships, reaches the
+rows the outcome reads. Measured before it (leerie 0.113.461, issue #1529): on
+the tree that ships, this record held four pinned cases failing in their base
+form, the diff of the same tree had no new ID, and the item "… causes no
+regressions in existing tests" — its "Existing tests do not newly fail" part
+typed `test_id_diff` — read `met`, its judge citing "orchestrator reports no
+newly failing tests". The outcome's separate `existing_behaviour_changed`
+reason named the four cases while the item's verdict read them met: the two
+readers of one fact disagreed, and a run with no other reason left would
+have carried a met no-regression item over failing pinned cases.
 
 **The record is saved before anything consumes it.** The measurement is the
 expensive half of the check: B\* pairs on a whole tree, tens of minutes on a

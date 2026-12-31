@@ -13762,6 +13762,33 @@ Falsified, one at a time: the shim writing a replacement as a `--place`, no
 removal, no replacement on the first run, the base snapshot left out, and the
 writability check made always true. Each turns its tests red.
 
+## An existing test newly failing is one fact for every reader (#1529)
+
+`tests/test_test_outcome_reads_base_form.py` (DESIGN §8 *What an existing
+test pins on the base holds on the tree that ships*, *A required item's
+existing-tests part reads this record too*). A required item's test-outcome
+verdict (`_test_outcome_verdict`) is `unmet` while the existing-behaviour
+record holds a pinned case `changed` on the same tree, naming it, though the
+failing-test-ID diff has no new ID; a task-required case, a record of
+another tree, one that raised, or none leaves the verdict byte for byte as
+the diff gives it; at several repositories each case is named with its
+repository. The rows (`_resettle_test_outcome_rows`) of a mixed item and of
+an item typed `test_id_diff` read it. The record's line names what the
+check did not measure (files with no verdict, less those the task forbids
+running; cases the B* budget left unsettled), so its "none" covers only what
+ran. End to end, over the base-form check's
+real git and pytest World: the real `_check_existing_behaviour` on a run that
+changes what an existing case pins and deletes the case leaves the row
+`unmet` naming it, and `_orchestrator_results_digest` lists the case beside
+the B* line's "none"; an unbroken tree keeps its row and its record says
+"none". On origin/main 6 of the first 9 tests fail (the 3 that pass are the
+unchanged controls). Mutation: the verdict ignoring the record fails 4; no
+row re-read after the check fails 1; no digest line fails 2; no
+not-measured line fails its own test. Spot test on
+the saved state of the measurement run behind #1529 (leerie 0.113.461): the
+verdict and item 1's row go from `met` to `unmet` naming the four cases, and
+the digest of its run branch's tree lists them.
+
 ## Every item the tree that ships reports met passed detection's bar on it
 
 `tests/test_met_items_refalsified_after_kept_rounds.py` replays the shape of
