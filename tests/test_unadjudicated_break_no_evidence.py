@@ -54,7 +54,8 @@ def test_a_failed_judge_call_is_no_verdict(leerie):
     adjudicated nothing: it neither blocks the swing nor contests — and the
     `both_can_hold` beside it contests nothing either (#1524)."""
     rec: dict = {"contradiction_verdicts": [
-        {"item_index": 0, "case": "f.test.ts :: a", "status": "both_can_hold"},
+        {"item_index": 0, "case": "f.test.ts :: a", "status": "both_can_hold",
+         "mutually_exclusive": False},
         {"item_index": 0, "case": "f.test.ts :: b", "status": "unsettled",
          "error": "WorkerError: rate limited"}]}
     assert leerie._redrive_contest_items(rec, [0], PINNED) == []
@@ -80,9 +81,9 @@ def test_only_an_irreconcilable_verdict_contests(leerie):
               for i in (0, 1)}
     rec: dict = {"keep_both_driven": driven, "contradiction_verdicts": [
         {"item_index": 0, "case": "f.test.ts :: a",
-         "status": "both_can_hold"},
+         "status": "both_can_hold", "mutually_exclusive": False},
         {"item_index": 1, "case": "f.test.ts :: a",
-         "status": "unsettled"}]}
+         "status": "unsettled", "mutually_exclusive": True}]}
     live = [_note(0), _note(1)]
     assert leerie._redrive_keep_both_schedule(
         rec, live, [0, 1], PINNED, rnd=2, gi=0) == set()
@@ -98,10 +99,13 @@ def test_an_irreconcilable_verdict_still_withholds_the_swing(leerie):
     """What did not change: a verdict on an open case that is neither
     `both_can_hold` nor task-required — an `unsettled` the intent resolver
     did not decide `yes`, a run-written case's `exclusive` — contests at
-    once, whatever the other cases carry."""
-    for v in ({"status": "unsettled"},
-              {"status": "unsettled", "intent_decision": "no"},
-              {"status": "exclusive", "form": "run"}):
+    once, whatever the other cases carry, when a judge gave it (its answer
+    recorded); an `unsettled` no judge gave is no verdict (#1533)."""
+    for v in ({"status": "unsettled", "mutually_exclusive": True},
+              {"status": "unsettled", "intent_decision": "no",
+               "mutually_exclusive": True},
+              {"status": "exclusive", "form": "run",
+               "mutually_exclusive": True}):
         rec: dict = {"contradiction_verdicts": [
             {"item_index": 0, "case": "f.test.ts :: b", **v}]}
         assert leerie._redrive_keep_both_schedule(

@@ -134,13 +134,19 @@ def test_a_rollback_whose_probe_still_failed_spends_the_key(
 
 
 def test_a_pinned_conflict_keeps_its_own_path(leerie, tmp_path, monkeypatch):
+    """A probe that broke a pinned case takes the pinned-case path — here
+    its keep-both swing (the facts script reads no Python case, so no judge
+    calls the break irreconcilable: DESIGN §8 *A pinned case no verdict
+    reads is no evidence either way*, #1533) — never a passing rollback's."""
     w = _world(leerie, tmp_path, monkeypatch)
     w.edits = [lambda w: w.commit({"calc.py": HONEST}),
                lambda w: w.commit({"calc.py": FITTED})]
     rec = w.run(monkeypatch)
-    [g] = _groups(rec)
-    assert g["probe_conflict"]["items"] == [0]
-    assert len(w.calls) == 1 and "rollback_passes" not in rec
+    g = _groups(rec)[0]
+    assert g["rolled_back"] is True and g["keep_both_scheduled"] == [0]
+    assert "rollback_pass" not in g and "rollback_passes" not in rec
+    [kb] = rec["keep_both_driven"].values()
+    assert kb["outcome"] == "kept"
 
 
 def test_passing_rollback_reads_typed_fields_only(leerie):

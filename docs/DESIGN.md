@@ -21167,19 +21167,44 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    rests on the adjudication below: a contradiction judge is asked, per
    broken pinned case, whether the case and the probe can both hold, and a
    break no verdict calls irreconcilable first earns a keep-both swing. A
-   broken case can carry no verdict: the judge reads at most
-   `_REDRIVE_CONTEST_TESTS_MAX` cases per group (a bound on its cost and
-   nothing more, so a commit breaking more is not judged at all), a judge
-   call can fail (`error`), and judging can stop before a case. Such a case
-   is unadjudicated, and an unadjudicated break is evidence neither that
-   the test and the item conflict nor that they can both hold, nor that the
-   implementation is hopeless. A break past the bound is not judged in part
-   or in batches across rounds either: with the contest resting only on a
-   verdict that calls a case irreconcilable, an unjudged case decides
-   nothing in any reader, so judging part of it adds no correctness — and
-   off JS/TS, where the facts script reads no case and every judged case is
-   `unsettled` before any call, judging part of it would contest the probe
-   at once, the reading #1383 measured as wrong. So it contests nothing,
+   broken case can carry no verdict yet. Every broken case is to be
+   judged: none is left out because there are many of them. What is
+   bounded is the judge's calls, never which cases it covers. A group
+   newly adjudicates at most `_REDRIVE_CONTEST_TESTS_MAX` of its broken
+   cases (a case newly adjudicated: one this group recorded a verdict for
+   that is not reused, whether the judge answered, failed, or could not be
+   asked); a case whose verdict on every side an earlier group already
+   recorded is read again at no cost (verdicts are keyed by case, form and
+   probe, never by commit). A case past the batch is *pending*: unsettled
+   pending a verdict, nothing recorded for it, and judging goes on to the
+   later cases whose verdicts are already there. The next group that
+   breaks it — typically the keep-both swing, told to keep it — reads the
+   recorded verdicts and newly adjudicates the next batch, so coverage of
+   a break grows group by group while each group's calls stay bounded. The
+   count is read from state (the group's own records), so a resumed group
+   spends no more than the batch; each group records its calls
+   (`contradiction_calls`) and its pending cases (`contradiction_pending`).
+   Measured (#1533, a TypeScript repository on 0.113.451): a round made
+   four items' probes pass and broke 13 pinned cases; under an
+   all-or-nothing bound none was ever judged, so a case the task
+   contradicts could never become task-required (*The run has one
+   task-required set*, below), and its item was driven to keep it until
+   its rounds ran out. A broken case also carries no verdict when a judge
+   call fails (`error`) and when judging stops before it — and an
+   `unsettled` no judge gave is no verdict either: off JS/TS the facts
+   script reads no case, so the case is `unsettled` before any call, and
+   that record says only that nobody was asked. Such a case is
+   unadjudicated, and an unadjudicated break is evidence neither that the
+   test and the item conflict nor that they can both hold, nor that the
+   implementation is hopeless (`_redrive_adjudicated` reads only verdicts
+   a judge answered). An earlier rule read the no-call `unsettled` as a
+   verdict that calls the case irreconcilable, which made judging part of
+   a large break contest the probe at once off JS/TS — the reading #1383
+   measured as wrong — and was why the bound was all or nothing; with the
+   no-call record read as what it is, both go. A no-call `unsettled` is
+   still a question for the intent resolver (*A test the run wrote is
+   judged too*), and its `yes` still settles the case task-required. So an
+   unadjudicated case contests nothing,
    and it withholds nothing: a probe whose open broken cases carry no
    verdict that calls one
    of them irreconcilable gets a keep-both swing for that set of cases,
@@ -21631,14 +21656,18 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    verdict on the run's form never makes the case's base form
    task-required on the tree that ships (`_redrive_task_required_cases`
    reads base-form verdicts only, and so does the run's one task-required
-   set, *The run has one task-required set*). The judge-call cap is the same
-   `_REDRIVE_CONTEST_TESTS_MAX` per group, over base and run-written cases
-   together, and a case over it is unadjudicated, which contests nothing
+   set, *The run has one task-required set*). The batch is the same
+   `_REDRIVE_CONTEST_TESTS_MAX` cases newly adjudicated per group, over base
+   and run-written cases together, and a case past it is pending —
+   unadjudicated until a later group's batch reaches it, contesting nothing
    (*A pinned case no verdict reads is no evidence either way*, above). In
    a keep-both swing (whose notes
    are `keep_both_case`, not
-   `unmet_item`), a run-written case is judged against the swing's probes
-   too; a base case is judged against `unmet_item` probes only, as before.
+   `unmet_item`), every broken case — run-written or base — is judged
+   against the swing's probes too: a verdict is the pair's, whichever note
+   handed the probe, so a case an earlier group judged is read again at no
+   cost, and a case its batch left pending, which the swing was told to
+   keep, is judged in the swing's own batch.
 
    *"Both can hold" does not keep a run-written case against an item.*
    A `both_can_hold` says only that some implementation could pass both,
@@ -22163,10 +22192,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    as its test wrote it. The group that broke the pinned case is still rolled
    back; the swing is the *next* group's drive from the rolled-back tree, not
    a reprieve for the one that failed. A probe whose broken cases are not all
-   reconcilable by its verdicts — one `unsettled`, or one a verdict leaves a
-   regression — gets no swing and contests at once, the conservative
-   outcome. A broken case with no verdict (past the judge's bound, a failed
-   judge call, judging stopped before it) is no such verdict: it neither
+   reconcilable by its verdicts — one a judge answered `unsettled`, or one a
+   verdict leaves a regression — gets no swing and contests at once, the
+   conservative outcome. A broken case with no verdict (pending past the
+   group's batch, a failed judge call, an `unsettled` no judge gave, judging
+   stopped before it) is no such verdict: it neither
    blocks the swing nor contests, and the swing's `keep_pinned` names every
    open broken case, judged or not (*A pinned case no verdict reads is no
    evidence either way*, above). The verdicts still decide what is open: a

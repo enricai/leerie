@@ -41,12 +41,14 @@ def _stub_judge(leerie, monkeypatch, status_of, *, intent_yes=True):
     with its `form` and `rev`); the intent resolver answers `yes` to every
     question a run-written verdict asks."""
     async def verdict(st, caps, models, efforts, staging, rec, *, base,
-                      case, item_index, probe, rnd, gi):
+                      case, item_index, probe, rnd, gi, fresh=True):
         run = case.get("form") == "run"
+        status = status_of(case, item_index)
+        # A verdict the judge answered: its answer fields are recorded.
         v = {"case": str(case.get("id")), "file": case.get("file"),
              "item_index": item_index, "probe_test_file": probe.get("file"),
-             "round": rnd, "group": gi,
-             "status": status_of(case, item_index),
+             "round": rnd, "group": gi, "status": status,
+             "mutually_exclusive": status != "both_can_hold",
              **({"form": "run", "rev": case.get("rev"),
                  "same_entry_point": True, "same_observable": True}
                 if run else {})}

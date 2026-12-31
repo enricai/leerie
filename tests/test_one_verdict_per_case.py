@@ -98,27 +98,31 @@ def test_a_case_the_run_settled_is_never_contested_nor_re_judged(
 def test_a_case_no_route_settled_still_contests(leerie, tmp_path,
                                                 monkeypatch):
     """The converse, on the same World: with phase 5's verdict on the case
-    `both_can_hold`, nothing settles it — the group's judge reads it and the
-    probe is contested, as before."""
+    `both_can_hold`, nothing settles it — the group's judge is asked about
+    it again and the case stays in question: the item's keep-both swing is
+    told to keep it. (The facts script reads no Python case, so the
+    record is an `unsettled` no judge gave, which contests nothing: DESIGN
+    §8 *A pinned case no verdict reads is no evidence either way*, #1533.)"""
     w = World(leerie, tmp_path)
     w.st.data["task_contradiction_verdicts"] = [
         {**_phase5_exclusive(PIN_CASE), "status": "both_can_hold"}]
     w.st.save()
     w.edits = [lambda w: w.commit({"calc.py": HONEST})]
     rec = w.run(monkeypatch)
-    [g] = _groups(rec)
-    assert g["probe_conflict"]["items"] == [0]
-    [c] = rec["contested_probes"]
-    assert [t["id"] for t in c["tests"]] == [PIN_CASE]
+    g = _groups(rec)[0]
+    assert [v["case"] for v in rec["contradiction_verdicts"]
+            if v["round"] == 1] == [PIN_CASE]
+    assert g["keep_both_scheduled"] == [0]
+    assert rec["keep_both_open"][0]["keep_pinned"] == [PIN_CASE]
     assert "task_required" not in g and "task_required_cases" not in g
 
 
 def test_a_case_the_run_settled_is_no_case_a_keep_both_swing_keeps(
         leerie, tmp_path, monkeypatch):
-    """Past the judge's bound, a break gets one keep-both swing told to keep
-    every open broken case. A case the run settled is not open: the swing
-    keeps the others only, and the case is no budget of the judge's bound
-    either (one fewer case, still past it)."""
+    """A break no verdict calls irreconcilable gets one keep-both swing told
+    to keep every open broken case, past a group's batch too. A case the run
+    settled is not open: the swing keeps the others only, and the case is
+    never judged again — no record of it, no part of the group's batch."""
     n = leerie._REDRIVE_CONTEST_TESTS_MAX + 2
     monkeypatch.setattr(contest, "PIN_SRC", _pin_src(n))
     w = World(leerie, tmp_path)
@@ -138,7 +142,9 @@ def test_a_case_the_run_settled_is_no_case_a_keep_both_swing_keeps(
         c for c in first["new_failures"] if c != settled)
     assert first["task_required_cases"] == [{"id": settled}]
     assert rec["contested_probes"] == []
-    assert not rec.get("contradiction_verdicts")
+    assert settled not in {v["case"] for v in rec["contradiction_verdicts"]}
+    assert not any(leerie._contradiction_answered(v)
+                   for v in rec["contradiction_verdicts"])
 
 
 def test_a_run_written_form_is_not_settled_by_a_base_form_verdict(leerie):
@@ -158,8 +164,8 @@ def test_in_a_partly_settled_group_the_held_case_is_never_one_to_restore(
     """The honest fix breaks two pinned cases; phase 5 ruled one `exclusive`.
     The group's commit is not excused (the other case is still in question),
     so it is rolled back — but the held case's note is the task-required
-    one, never "keep it passing", and the contest names the open case
-    alone."""
+    one, never "keep it passing", and the keep-both swing keeps the open
+    case alone."""
     monkeypatch.setattr(contest, "PIN_SRC", _pin_src(2))
     w = World(leerie, tmp_path)
     held = f"{PIN_REL} :: tests.test_pin.test_equal_1_is_zero"
@@ -171,8 +177,10 @@ def test_in_a_partly_settled_group_the_held_case_is_never_one_to_restore(
     first = _groups(rec)[0]
     assert sorted(first["new_failures"]) == [held, other]
     assert first["rolled_back"] is True
-    [c] = rec["contested_probes"]
-    assert [t["id"] for t in c["tests"]] == [other]
+    assert first["keep_both_scheduled"] == [0]
+    kb = (rec["keep_both_open"] or [next(iter(
+        rec["keep_both_driven"].values()))])[0]
+    assert kb["keep_pinned"] == [other]
     notes = {n["key"]: n for n in rec["pending_controls"]}
     assert notes[held]["detail"].startswith(
         "the task requires a change this existing test case pins against")

@@ -24,12 +24,14 @@ def _stub(leerie, monkeypatch, statuses: dict[str, str]) -> list[str]:
     calls: list[str] = []
 
     async def verdict(st, caps, models, efforts, staging, rec, *, base,
-                      case, item_index, probe, rnd, gi):
+                      case, item_index, probe, rnd, gi, fresh=True):
         cid = str(case.get("id"))
         calls.append(cid)
+        # A verdict the judge answered: its answer fields are recorded.
         v = {"case": cid, "file": case.get("file"), "item_index": item_index,
              "probe_test_file": probe.get("file"), "round": rnd, "group": gi,
-             "status": statuses[cid]}
+             "status": statuses[cid],
+             "mutually_exclusive": statuses[cid] != "both_can_hold"}
         rec.setdefault("contradiction_verdicts", []).append(v)
         return v
 

@@ -4511,7 +4511,7 @@ which are specified in their own sections.)
 | `falsifier` | `prompts/falsifier.md` | sonnet | 0, or up to `falsifier_samples` (3) per judge-bound required item — never an `external`, `untouched_paths` or `passing_command` item, nor one `_falsifier_reading_only` names — plus at most two re-asks per sample, one per reason (phase 5, `_run_delivery_detection` → `_falsify_items`, after the held-out acceptance gate; samples of one item run in order and stop at the first confirmed; 0 when there is no scoped test runner, the final tree's dependencies do not install, or `_ts_resolvable` loads no TypeScript compiler API, from the tree or the bundled copy); and, in each delivery re-drive re-check, the same up to `falsifier_samples` per re-checked item it reads met (`_redrive_falsify_met`); and, in the read of every tree kept groups moved (`read_moved_tree`: after every round that moved it and at the pass's end), the same for every item `_redrive_met_unread` returns; and, at phase 3, up to `falsifier_samples` per subtask the `satisfied_probe` marks satisfied, on the base tree (`_falsify_satisfied_drops`, sid `falsifier-base-<subtask>-s<n>`) | `{verdict: unmet_demonstrated \| could_not_demonstrate, probe_path, case_name, assertion_quote, item_span_quote, item_part, entry_point, observed_deviation, untested_scope[{part, span_quote}], stated_by[{item_index, item_quote, part}], reading_settled, conflicts_with[{item_index, item_quote}], chosen_limits[{line_quote, limit_quote, stricter_limit, item_quote}], reason}` — acting (`ACT_TOOLS`, 80 turns, `--dangerously-skip-permissions`) in a ref-less checkout of the final commit (`falsifier-lane<n>`); facts only — `_falsifier_gates` decides |
 | `verifiability_classifier` | `prompts/verifiability_classifier.md` | sonnet | 0 or 1 per commit read (phase 5, `_ratchet_verifiability(st, caps, models, efforts, tree, sha)`: by `_delivery_judge_unmet` before routing at one repository when an item is not `external` (`_type_item_commands(st, caps, models, efforts, staging, normalized) -> str | None`: None at several repositories or when every item is `external`, else staging's HEAD after typing on it — the read re-reads the items and starts its `head_sha` from that commit; `_run_delivery_detection` re-reads `required_items` after its judge's attempts, so the falsifier's candidates (`_falsifier_item`) and a crashed judge's command items see the commands typed on that commit), by the delivery ratchet for a previously met item not settled in code, and by `_record_judge_unreadable`; a failed call is not cached and is retried at the next read) | `{items[{item_index, verifiability: in_tree\|execution, reason, commands?[{command, command_dir?}]}]}` — read-only (`TREE_READER_TOOLS`, `RATCHET_CLASSIFIER_MAX_TURNS` = 20) with the tree read (`tree`) as its working directory; cached in `delivery_ratchet.verifiability` for the commit it typed (`delivery_ratchet.verifiability_sha`), asked again when the commit read differs. On an item it typed `execution`, its `commands`, each `command` whitespace-normalised, are written onto that `required_items` entry as `passing_command`, a list of `{command, dir}` in its order, when every entry has a non-empty command (else none: a list missing one of its commands is not the item's whole content), and the field is removed from every other (DESIGN §8 *The command an item needs is the repository's, however the item names it*) |
 | `observability_judge` | `prompts/observability_judge.md` | sonnet | 0, or `OBSERVABILITY_SAMPLES` (3) concurrent samples per final delivery detection on a commit it has not typed (phase 5, `_run_delivery_detection` → `_observability_verdicts`, before the falsifier), and per no-work falsifier on a HEAD it has not typed (`_falsify_no_work` → `_observability_verdicts`, before its samples; cached in `delivery_gate.observability`, reused only on its `sha`); a failed sample is `None`, a vote for observable | `{items[{item_index, parts[{part_index, observable: reading\|test_command\|neither (OBSERVABLE_KINDS), needs: ""\|rendering_engine\|physical_device\|external_service (OBSERVABILITY_NEEDS), reason, cites[{path, line_start, line_end, quote}]}]}]}` — read-only (`TREE_READER_TOOLS`, `OBSERVABILITY_MAX_TURNS` = 12) in staging; user prompt `_observability_user_prompt(task, _observability_payload(normalized, indices), resolve_blt(repo_root)["test"])` over the falsifier's indices |
-| `contradiction_judge` | `prompts/contradiction_judge.md` | opus (effort high) | 0, or per pinned case a delivery re-drive group's commit broke while making shown probes pass (`_redrive_pinned_breaks`, at most `_REDRIVE_CONTEST_TESTS_MAX` cases — `_redrive_break_judged`; a group that broke more calls none, its cases unadjudicated: DESIGN §8 *A pinned case no verdict reads is no evidence either way*), one per passing item until one is `exclusive`, stopping at the first case none settles unless every case judged so far has a `both_can_hold` verdict (then the next case is judged too, so a later case some verdict settles task-required is left out of `_redrive_keep_both_schedule`'s cases to keep); a case of a test the run wrote is read at the group's start (`form: run`) and judged, after its probes, against each shown held-out set case the commit made pass too (`_redrive_set_sides`, none when there are more than `_REDRIVE_CONTEST_TESTS_MAX`; DESIGN §8 *A held-out set case the run's test contradicts is judged the same way*), the set file in the payload's `independent/`; a verdict is reused for the same case, form and probe — for a set side, the same set case (`delivery_redrive.contradiction_verdicts`, `key`), and recorded for each item that hands that probe (`reused_from`, no call), and a case whose facts cannot be read makes no call (phase 5, `_run_delivery_redrive` → `_redrive_task_required` → `_contradiction_verdict`); and, at each re-drive pass's and round's start and once at the re-drive's end (#1531), once per undecided base-form trade with a shown probe — a base-form case a rolled-back group restored against a confirmed probe its commit flipped (`_redrive_judge_base_form_trades` → `_contradiction_verdict`, the same key and reuse; DESIGN §8 point 5, #1521) | `{same_entry_point, same_input_by_meaning, same_observable, mutually_exclusive, needs_new_distinction, evidence[{test: pinned\|independent\|code, quote}], explanation}` — read-only (`CONTRADICTION_JUDGE_TOOLS` = `Read,Grep,Glob`, `CONTRADICTION_JUDGE_MAX_TURNS` = 60, not autonomous) in its payload directory `<run_dir>/contradiction/<key>/`: the pinned file at the run's base, the probe, the production modules either reaches; user prompt `_contradiction_user_prompt` |
+| `contradiction_judge` | `prompts/contradiction_judge.md` | opus (effort high) | 0, or per pinned case a delivery re-drive group's commit broke while making shown probes pass (`_redrive_pinned_breaks`, every case read, at most `_REDRIVE_CONTEST_TESTS_MAX` cases newly adjudicated per group — `_redrive_newly_judged`; a case past the batch is pending, judged by a later group that breaks it while every verdict already recorded is reused: DESIGN §8 *A pinned case no verdict reads is no evidence either way*), one per passing item until one is `exclusive`, stopping at the first case none settles unless every case judged so far has a `both_can_hold` verdict (then the next case is judged too, so a later case some verdict settles task-required is left out of `_redrive_keep_both_schedule`'s cases to keep); a case of a test the run wrote is read at the group's start (`form: run`) and judged, after its probes, against each shown held-out set case the commit made pass too (`_redrive_set_sides`, none when there are more than `_REDRIVE_CONTEST_TESTS_MAX`; DESIGN §8 *A held-out set case the run's test contradicts is judged the same way*), the set file in the payload's `independent/`; a verdict is reused for the same case, form and probe — for a set side, the same set case (`delivery_redrive.contradiction_verdicts`, `key`), and recorded for each item that hands that probe (`reused_from`, no call), and a case whose facts cannot be read makes no call (phase 5, `_run_delivery_redrive` → `_redrive_task_required` → `_contradiction_verdict`); and, at each re-drive pass's and round's start and once at the re-drive's end (#1531), once per undecided base-form trade with a shown probe — a base-form case a rolled-back group restored against a confirmed probe its commit flipped (`_redrive_judge_base_form_trades` → `_contradiction_verdict`, the same key and reuse; DESIGN §8 point 5, #1521) | `{same_entry_point, same_input_by_meaning, same_observable, mutually_exclusive, needs_new_distinction, evidence[{test: pinned\|independent\|code, quote}], explanation}` — read-only (`CONTRADICTION_JUDGE_TOOLS` = `Read,Grep,Glob`, `CONTRADICTION_JUDGE_MAX_TURNS` = 60, not autonomous) in its payload directory `<run_dir>/contradiction/<key>/`: the pinned file at the run's base, the probe, the production modules either reaches; user prompt `_contradiction_user_prompt` |
 | `task_contradiction_judge` | `prompts/task_contradiction_judge.md` (+ `prompts/_task_contradiction_evidence.md` when the case has evidence of rolled-back keep-both rounds; + `prompts/_task_contradiction_defects.md` when it has solution defects whose fix broke it; + `prompts/_task_contradiction_heldout.md` when the pinned file is a held-out control file) | opus (effort high) | 0, or once per broken pinned case per run, and once more per rolled-back keep-both round that adds evidence about it: each `changed` row of a base-form record without a cause, in phase 5's `_check_existing_behaviour` (every call, the final conformance's included) and in `_ratchet_exec(base_form=True)` when `models` is given, whose failure names a line of its base form; and each failing case of a held-out control file on the acceptance gate's integrated tree (`_heldout_control_task_required`, before any repair round); a verdict is reused for the same case, failing line, base, task and evidence (`task_contradiction_verdicts`, `key`) and a failed call is asked again (`_task_required_broken_cases` → `_task_contradiction_verdict`) | `{same_behaviour, mutually_exclusive, task_quote, term, explanation, item_index?}` — payload-only (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd`, `TASK_CONTRADICTION_MAX_TURNS` = 6, not autonomous); user prompt `_task_contradiction_prompt` |
 | `probe_tradeoff_judge` | `prompts/probe_tradeoff_judge.md` | sonnet (effort medium) | 0, or `PROBE_TRADEOFF_SAMPLES` (3) concurrent draws per falsifier sample the gates confirmed with a saved probe, each pair decided on a strict majority of them (DESIGN §8 point 7, #1025), before its reading check and whatever its reading (#819), while the ratchet's watched set is not empty, on detection's and the re-drive re-check's `_falsify_items` (never `base_claim`); a verdict is reused for the same task and probes (`probe_tradeoffs`, `key`) and one whose every draw failed is asked again (`_falsify_items` → `_probe_tradeoff_verdict`) | `{pairs[{kept, same_entry_point, opposite_outcomes, separating_property, new_input_has_property, kept_input_has_property, new_input_quote, kept_input_quote, line_stated, line_side, line_exact, task_quote, new_quote, kept_quote, same_line_as}], explanation}` — payload-only (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd`, `PROBE_TRADEOFF_MAX_TURNS` = 6, not autonomous); user prompt `_probe_tradeoff_prompt` |
 | `probe_objection_judge` | `prompts/probe_objection_judge.md` | sonnet (effort medium) | 0, or `PROBE_OBJECTION_SAMPLES` (3) concurrent draws per delivery re-drive group whose fixer objected (`PROBE_OBJECTION_RULED_KINDS`) to a probe it was handed that still `fail`s on the tree the group leaves, the objection sustained on a strict majority of checked `permitted` answers (DESIGN §8 *A probe is evidence only while its failure shows its deviation*, #1047); a ruling is reused for the same item, probe source and tree (`delivery_redrive.objection_rulings`, `key`) and one whose every draw failed is asked again (`_redrive_rule_objections` → `_probe_objection_ruling`) | `{fails_on: deviation\|permitted, failure_quote, item_quote, explanation}` — payload-only (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd`, `PROBE_OBJECTION_MAX_TURNS` = 6, not autonomous); user prompt `_probe_objection_prompt` |
@@ -9656,8 +9656,8 @@ Where it runs:
   one) that `_redrive_adjudicated` keeps is other than `both_can_hold` — a
   verdict with an `error` is none, one settling its case task-required is
   none (and that case is no case to keep),
-  and a case with no verdict (past `_REDRIVE_CONTEST_TESTS_MAX`, judging
-  stopped) blocks nothing — whose set of cases to keep is not spent
+  and a case with no verdict (pending past the group's batch, judging
+  stopped, an `unsettled` no judge gave) blocks nothing — whose set of cases to keep is not spent
   (`_redrive_keep_both_spent(rec, i, keep_pinned) -> bool`, pure: some
   `keep_both_driven` record with `item_index == i` holds a finished attempt
   — not `interrupted` — whose `keep_pinned`, the attempt's own or else the
@@ -9679,9 +9679,11 @@ Where it runs:
   case irreconcilable
   (`_redrive_contest_items(rec, items, pinned)`, pure: an item with a
   verdict on one of `pinned` that `_redrive_adjudicated(rec, i, pinned)`
-  keeps — no `error`, and not one `_contradiction_rule` makes task-required,
-  which an earlier group may have recorded on a case a break past the bound
-  reaches without judging it again — whose `status` is other than
+  keeps — one a judge answered (`"mutually_exclusive" in v`: no `error`,
+  and no `unsettled` recorded with no call because a side's source or facts
+  could not be read), and not one `_contradiction_rule` makes
+  task-required, which an earlier group may have recorded on a case a later
+  break reaches without judging it again — whose `status` is other than
   `both_can_hold`); one with none — its break read only by `both_can_hold`
   verdicts or unadjudicated, its swing for the set spent or still open —
   is not contested and is a passing rollback
@@ -20030,14 +20032,23 @@ and saved as it finishes:
   group's commit is the cause route's latest answer.
   When any break is not in `held`, `_redrive_task_required(st, caps, models,
   efforts, staging, rec, pinned, probes, *, rnd, gi, run_probes=None,
-  set_sides=()) -> {case id: verdict}`, given the breaks less `held` (a case
-  of the set is not judged again, nor counted by `_redrive_break_judged`),
+  set_sides=()) -> {case id: verdict}` (run as the `_redrive_step` named
+  `task_required`; the group then records `contradiction_calls`, the
+  number of `_redrive_newly_judged` cases' fresh records with this round
+  and group that asked the judge — `_contradiction_called(v)`, a verdict
+  carrying the judge's answer, or the `error` of an attempt — and `contradiction_pending`,
+  the sorted ids of the breaks less `held` that hold no verdict of this
+  run, when any), given the breaks less `held` (a case
+  of the set is not judged again, nor counted in the group's batch),
   asks the contradiction judge (DESIGN §8 *Delivery re-drive*
   rule 4, *A pinned case a required item's probe contradicts is
-  task-required*), `probes` being item index -> the `probe` of each
-  passing item's `unmet_item` note in the group, and `run_probes=` (the
-  re-drive passes the `probe` of each passing item's `unmet_item` or
-  `keep_both_case` note) the probes a `form: run` case is judged against,
+  task-required*), `probes` being item index -> the probe a base case
+  is judged against, and `run_probes=` the probes a `form: run` case is
+  judged against, `probes` when not given (the re-drive passes `probes`
+  alone: the `probe` of
+  each passing item's `unmet_item` or `keep_both_case` note in the group —
+  a verdict is the pair's whichever note handed the probe, and a swing
+  breaks the cases an earlier batch left pending),
   then (a `form: run` case only) each of `set_sides` — none when there are
   more than `_REDRIVE_CONTEST_TESTS_MAX` — with `item_index` None (DESIGN §8
   *A held-out set case the run's test contradicts is judged the same
@@ -20048,11 +20059,20 @@ and saved as it finishes:
   first such verdict each. The first case with none ends the judging
   unless every case so far has a `both_can_hold` verdict (one
   `_contradiction_rule` made task-required counts), when the next is
-  judged too; what it returns then is the cases settled so far. Pinned
-  cases `_redrive_break_judged` refuses (more than
-  `_REDRIVE_CONTEST_TESTS_MAX`, base and run-written
-  together), no `_diff_base`, or no probe in either map and no set side is
-  `{}` with no call. A raise is logged and is `{}`. The group's `found` is
+  judged too; what it returns then is the cases settled so far. Every
+  pinned case is read, however many (DESIGN §8 *A pinned case no verdict
+  reads is no evidence either way*): a group newly adjudicates at most
+  `_REDRIVE_CONTEST_TESTS_MAX` cases, base and run-written together
+  (`_redrive_newly_judged(rec, rnd, gi) -> set[str]`, pure: the cases of
+  `contradiction_verdicts` entries with this `round` and `group` and no
+  `reused_from` — read from state, so a resumed group, or the group's
+  second pass after a same-round follow-up, spends from the same batch);
+  once the batch is spent, a case not in it is asked with
+  `_contradiction_verdict(..., fresh=False)`, which returns the item's own
+  or a reusable verdict and else `None` with no record and no call. A case
+  with no verdict that way on any side is pending: it neither settles nor
+  ends the judging. No `_diff_base`, or no probe in either map and no set
+  side, is `{}` with no call. A raise is logged and is `{}`. The group's `found` is
   `{**held, **that map}`; its `settled` is `found` when it names every
   break, else `{}` (the task-required route is all-or-nothing). When
   `settled` is set, the group records `task_required[{id, item_index?,
@@ -20229,9 +20249,9 @@ and saved as it finishes:
   its licences join `keeps` for `_redrive_break_note`.
   Otherwise, when any pinned case
   remains and the group is to
-  be rolled back (however many: `_redrive_break_judged(pinned) -> bool`, at
-  most `_REDRIVE_CONTEST_TESTS_MAX = 10` pinned cases, base and run-written
-  together, bounds only which breaks `_redrive_task_required` judges),
+  be rolled back (however many: `_REDRIVE_CONTEST_TESTS_MAX = 10` bounds
+  only how many cases one group newly adjudicates, never which breaks are
+  read),
   the keep-both schedule (below) runs over `open_pinned` (the pinned cases
   minus every case of `found`: the run's set and what the group's
   `_redrive_task_required` settled), then the
