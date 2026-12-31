@@ -99,7 +99,8 @@ def test_ci_reading(check_contract):
 def test_check_narrowing(check_contract):
     check_contract(
         "check_narrowing",
-        {"narrowing": [{"path": ".fmtignore",
+        {"narrowing": [{"check": "fmt", "path": ".fmtignore",
+                        "undo": "restore", "text": "", "from": "",
                         "how": "ignores the run's two test files",
                         "task_requires": True,
                         "task_quote": "Exclude the generated files from "

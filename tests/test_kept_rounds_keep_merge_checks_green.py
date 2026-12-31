@@ -99,6 +99,14 @@ def _quiet_ci(leerie, monkeypatch, caps: dict) -> None:
         # workers are the round's own.
         return {}
     monkeypatch.setattr(leerie, "_ci_read", _no_omission_line)
+
+    async def _narrows_nothing(*_a, **_k):
+        # Every measured tree's diff is read for a change that narrows a
+        # merge check (DESIGN §8 *A merge check's coverage on the shipped
+        # tree is never narrower than on the base*); these rounds narrow
+        # none, and the scripted workers are the round's own.
+        return []
+    monkeypatch.setattr(leerie, "_ci_narrowing_changes", _narrows_nothing)
     caps.update({"confirm_pairs": 2, "confirm_pairs_escalated": 2,
                  "confirm_budget_sec": 120, "worker_timeout_sec": 60})
 

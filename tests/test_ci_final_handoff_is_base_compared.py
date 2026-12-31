@@ -265,6 +265,11 @@ def test_a_capped_linters_one_new_error_is_fixed_in_one_round(
                 ln for ln in out.splitlines()
                 if ln.startswith("Diagnostics not shown")),
                 "strict_argv": []}
+        if kw.get("schema_key") == "check_narrowing":
+            # The final tree's diff from the base is read for a change that
+            # narrows a check (DESIGN §8 *A merge check's coverage on the
+            # shipped tree is never narrower than on the base*): none here.
+            return {"narrowing": []}
         # A fixer fixes what it is shown: the error, when it is named.
         prompts.append(kw["user_prompt"])
         if "src/a.txt format" in kw["user_prompt"]:

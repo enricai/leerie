@@ -47,16 +47,6 @@ def test_a_round_that_moved_nothing_runs_no_merge_check(
         _git(env["staging"], "commit", "-qm", "round")
     post = _git(env["staging"], "rev-parse", "HEAD").strip()
     assert (pre != post) is moved
-    # The round's start, its reading kept as a run's final CI-parity pass
-    # keeps it before any round (a start no record holds is measured: DESIGN
-    # §8 *A kept repair never narrows what a merge check examines*).
-    rec, = st.data["ci_parity"]["checks"]
-    leerie._ci_remember(st, _git(env["staging"], "rev-parse",
-                                 f"{pre}^{{tree}}").strip(),
-                        {leerie._ci_result_id(rec): {
-                            "rc": 0, "passed": True, "dirty": False,
-                            "timed_out": False, "duration_sec": 1.0}},
-                        "the final pass")
     ran: list[str] = []
     real = leerie._ci_measure
 

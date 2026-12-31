@@ -264,3 +264,72 @@ def test_what_a_group_was_handed_is_accumulated_by_check(leerie):
     leerie._redrive_ci_record_handed(rec, [
         {"kind": "ci_check", "id": "lint", "diagnostics": [OLD, NEW]}])
     assert rec == {"ci_handed": {"lint": sorted([NEW, OLD])}}
+
+
+HIDDEN = "src/a.ts\tlint/noTodo: a TODO"
+
+
+def test_a_check_both_red_and_narrowed_is_two_open_checks(
+        leerie, tmp_path, monkeypatch):
+    """The final tree's `lint` is red in the run's own test and also
+    narrowed: a change hid a diagnostic in code (DESIGN §8 *A merge check's
+    coverage on the shipped tree is never narrower than on the base*). The
+    two are two open checks: the red one is handed once and settled; the
+    narrowed one, in code, keeps being handed — settling the red one never
+    closes the narrowing — and each has its own handed and settled record."""
+    w = _world(leerie, tmp_path, monkeypatch)
+    start = _git(w.staging, "rev-parse", "HEAD")
+    w.st.data["ci_parity"]["final"]["unmet"].append({
+        "id": "lint", "kind": "lint", "why": "narrowed",
+        "argv": [sys.executable, "lint.py"], "cwd": ".",
+        "paths": [{"path": "lint.cfg", "undo": "restore",
+                   "how": "skips the TODO rule"}],
+        "diagnostics": [HIDDEN],
+        "lines": ["`lint.cfg` stops it reporting: src/a.ts: a TODO"],
+        "since": w.base})
+    w.st.save()
+    w.run()
+    rec = w.st.data["delivery_redrive"]
+    assert rec["ci_handed"] == {"lint": [DIAG], "lint:narrowed": [HIDDEN]}
+    assert rec["ci_unclosable"] == {"lint": {
+        "reason": "diagnostics_only_in_run_added_tests",
+        "diagnostics": [DIAG], "files": [ADDED], "round": 1, "group": 1,
+        "sha": start}}
+    later = [g for _r, g in _groups(w)][1:]
+    assert later and all(g.get("checks_settled") == ["lint"] for g in later)
+    # Every group after the first is still handed the narrowing.
+    narrowed = [c["sid"] for c in w.calls if "lint.cfg" in c["prompt"]]
+    assert len(narrowed) == len([g for g in later if "pre_sha" in g]) + 1
+    assert len(narrowed) >= 2
+    # The outcome names the narrowing as one, never as red, and only the red
+    # check as settled.
+    assert leerie._decide_outcome(w.st, any_commits=True) == "unconverged"
+    reasons = w.st.data["outcome_reasons"]
+    assert any(r.endswith("2 of the repository's own merge check(s) red or "
+                          "narrowed on the final tree: lint, lint (narrowed)")
+               for r in reasons), reasons
+    assert [r for r in reasons if "then settled" in r] == [
+        f"merge check lint is red only in test file(s) this run added "
+        f"({ADDED}), which no change a re-drive round may keep can close: it "
+        "was handed to a re-drive worker once, then settled "
+        "(diagnostics_only_in_run_added_tests)"]
+
+
+def test_a_red_and_a_narrowed_note_of_one_check_write_their_own_files(
+        leerie, tmp_path):
+    many = leerie._CI_DIAG_LIMIT + 1
+    red = [f"src/r{i}.ts\tlint/x: red" for i in range(many)]
+    hid = [f"src/h{i}.ts\tlint/x: hidden" for i in range(many)]
+    notes = [{"kind": "ci_check", "key": "ci-lint", "id": "lint",
+              "why": "red", "diagnostics": red},
+             {"kind": "ci_check", "key": "ci-lint:narrowed", "id": "lint",
+              "why": "narrowed", "diagnostics": hid}]
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    got = leerie._redrive_ci_diag_files(notes, run_dir, run_dir / "notes")
+    assert sorted(got) == ["ci-lint", "ci-lint:narrowed"]
+    assert got["ci-lint"] != got["ci-lint:narrowed"]
+    assert open(got["ci-lint"]).read().splitlines() == [
+        k.replace("\t", ": ") for k in red]
+    assert open(got["ci-lint:narrowed"]).read().splitlines() == [
+        k.replace("\t", ": ") for k in hid]

@@ -95,6 +95,10 @@ class Workers:
                 {"item_index": i, "verifiability":
                  "execution" if i == 2 else "in_tree", "reason": "r"}
                 for i in range(len(ITEMS))]}
+        if key == "check_narrowing":
+            # A measured round's diff, read for a change that narrows a
+            # merge check: these rounds narrow none.
+            return {"narrowing": []}
         assert key == "delivery_ratchet"
         sample = int(kw["sid"].rsplit("-s", 1)[1])
         unmet = self.regress.get(self.round, [[]] * 3)[sample]

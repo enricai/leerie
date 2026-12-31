@@ -48,6 +48,10 @@ def _merge_check_run(repo: SyntheticRepo, breaks_it: bool) -> dict:
                    "step": _LINT},
         "coverage": {"summary_path": "", "config_file": "", "thresholds": []},
         "notes": "", "toolchain": []}]}] * 3
+    # Every measured tree's diff is read for a change that narrows a
+    # merge check (DESIGN §8 *A merge check's coverage on the shipped
+    # tree is never narrower than on the base*); this run narrows none.
+    script["check_narrowing"] = [{"narrowing": []}] * 8
     # The gate's first measured red run is read for a "not shown" line
     # (DESIGN §9 *A check's diagnostics are compared only from a whole
     # reading*); this lint prints none.
