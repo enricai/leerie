@@ -103353,6 +103353,112 @@ def _redrive_flip_pair_contests(pairs: Iterable[tuple[str, str]],
     return [out[i] for i in sorted(out)]
 
 
+def _redrive_base_form_flip_trades(rec: dict, ge: dict, rnd: int, gi: int,
+                                   flipped: dict[int, list[dict]],
+                                   shown_idx: Iterable,
+                                   suite: dict | None) -> list[dict]:
+    """The base-form trades of rolled-back group `(rnd, gi)` (DESIGN §8 *A
+    confirmed probe's reading is the task's to settle*, point 5; #1521):
+    each case it restored (`ge["base_form_fixed"]`) that one of its
+    base-form attempts carried (`rec["base_form_driven"]`, the attempt's
+    round and group), against each probe its commit flipped (`flipped`,
+    item -> samples) whose `_redrive_probe_key` is a `falsifier:` key —
+    `{case, file, item_index, probe_key, case_id, probe, round, group}`,
+    `probe` the flipped sample as a fixer may be shown it
+    (`_falsifier_shown_probe`, None when it may not be), sorted by case,
+    item and key."""
+    restored = set(ge.get("base_form_fixed") or [])
+    cases: dict[str, str] = {}
+    for d in (rec.get("base_form_driven") or {}).values():
+        for a in d.get("attempts") or []:
+            if (a.get("round"), a.get("group")) == (rnd, gi):
+                for c in a.get("cases") or []:
+                    if c in restored:
+                        cases.setdefault(str(c), str(d.get("file") or ""))
+    out: dict[tuple[str, int, str], dict] = {}
+    for i, smps in flipped.items():
+        for smp in smps:
+            k = _redrive_probe_key({"falsifier": {"samples": [smp]}})
+            if not k.startswith("falsifier:"):
+                continue
+            probe = _falsifier_shown_probe({"falsifier": {"samples": [smp]}},
+                                           shown_idx, suite)
+            for c, f in cases.items():
+                out[(c, i, k)] = {
+                    "case": c, "file": f, "item_index": i, "probe_key": k,
+                    "case_id": str(smp.get("case_id") or ""),
+                    "probe": probe, "round": rnd, "group": gi}
+    return [out[t] for t in sorted(out)]
+
+
+def _redrive_base_form_trades_record(rec: dict, trades: Iterable[dict],
+                                     trade_pairs: set) -> list[dict]:
+    """Record base-form trades (`_redrive_base_form_flip_trades`): each
+    joins `rec["base_form_trades"]` unless a trade of the same case, item
+    and probe key is there already, and its pair `("base-form:<case>",
+    "<item_index>:<probe_key>")` joins `trade_pairs` (updated in place, and
+    `rec["trade_pairs"]`). The trades that joined."""
+    have = rec.setdefault("base_form_trades", [])
+    seen = {(t.get("case"), t.get("item_index"), t.get("probe_key"))
+            for t in have}
+    joined: list[dict] = []
+    for t in trades:
+        trade_pairs.add((f"base-form:{t['case']}",
+                         f"{t['item_index']}:{t['probe_key']}"))
+        if (t["case"], t["item_index"], t["probe_key"]) not in seen:
+            seen.add((t["case"], t["item_index"], t["probe_key"]))
+            have.append(dict(t))
+            joined.append(t)
+    rec["trade_pairs"] = [list(p) for p in sorted(trade_pairs)]
+    return joined
+
+
+async def _redrive_judge_base_form_trades(st: "State", caps: dict,
+                                          models: dict, efforts: dict,
+                                          staging: Path, rec: dict
+                                          ) -> list[str]:
+    """Put each recorded base-form trade not yet decided
+    (`rec["base_form_trades"]`, no `status`) to the contradiction judge: its
+    case, as the run's base has it, against the flipped probe
+    (`_contradiction_verdict`, then `_contradiction_intent`), at a round's
+    start, before any base-form note is built (DESIGN §8 *A confirmed
+    probe's reading is the task's to settle*, point 5; #1521). The trade
+    records the verdict's `status` and `rule` (`_contradiction_rule`); the
+    verdict itself joins `contradiction_verdicts`, where a `task_required`
+    one puts the case in the run's one task-required set
+    (`_redrive_task_required_cases`, read by `_task_required_cases`) and any
+    other excuses nothing. A failed call (`error`) leaves the trade to
+    the next round's start; a trade whose probe a fixer may not be shown is
+    not judged. Returns the cases this call settled task-required."""
+    base = _diff_base(st) or ""
+    if not base:
+        return []
+    settled: list[str] = []
+    for t in rec.get("base_form_trades") or []:
+        if (not isinstance(t, dict) or "status" in t
+                or not isinstance(t.get("probe"), dict)):
+            continue
+        rnd, gi = int(t["round"]), int(t["group"])
+        v = await _contradiction_verdict(
+            st, caps, models, efforts, staging, rec, base=base,
+            case={"id": t["case"], "file": t["file"]},
+            item_index=t["item_index"], probe=t["probe"], rnd=rnd, gi=gi)
+        log(f"  delivery re-drive: contradiction judge on {t['case']} "
+            f"(restored by r{rnd}g{gi}) vs item {t['item_index']}'s probe "
+            f"its commit flipped: {v['status']}"
+            + (f" ({'; '.join(v['failures'][:2])})"
+               if v.get("failures") else "")
+            + (f" ({v['error']})" if v.get("error") else ""))
+        if v.get("error"):
+            continue
+        await _contradiction_intent(st, caps, models, efforts, v)
+        t["status"] = v["status"]
+        t["rule"] = _contradiction_rule(v)
+        if t["rule"] == "task_required":
+            settled.append(t["case"])
+    return settled
+
+
 def _redrive_contest_text(c: dict) -> str:
     """A contested probe in words, for the outcome's reasons."""
     if c.get("kind") == "probe_pair":
@@ -118983,6 +119089,18 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 ge["defect_vs_probe"] = dvp
             conflicted_defects = _redrive_defect_conflicts(
                 rec, dvp, trade_pairs, rnd=rnd)
+            # A base-form case it restored, against a watched probe its
+            # commit flipped: a trade the next round's start judges (DESIGN
+            # §8 point 5; #1521).
+            bft = _redrive_base_form_flip_trades(
+                rec, ge, rnd, gi,
+                _ratchet_flipped_samples(rat, _ratchet_watch(st)),
+                basis["shown_idx"], _browser_suite(st))
+            if bft:
+                ge["base_form_vs_probe"] = [
+                    {k: t[k] for k in ("case", "item_index", "probe_key")}
+                    for t in bft]
+                _redrive_base_form_trades_record(rec, bft, trade_pairs)
             # A handed defect's fix that broke a held-out case is a trade
             # between the two, and the same pair twice is a conflict
             # (DESIGN §8 rule 5; #1067).
@@ -120250,6 +120368,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rec.setdefault("rounds", [])
     rec.setdefault("pending_controls", [])
     rec.setdefault("trade_pairs", [])
+    rec.setdefault("base_form_trades", [])
     rec.setdefault("conflicts", [])
     rec.setdefault("contradictions", [])
     rec.setdefault("defects_driven", [])
@@ -120911,6 +121030,16 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             if dvp:
                 ge_["defect_vs_probe"] = dvp
                 _redrive_defect_conflicts(rec, dvp, trade_pairs, rnd=r_)
+            # A base-form case it restored, against a probe its commit
+            # flipped: a trade the next round's start judges (DESIGN §8
+            # point 5; #1521).
+            bft = _redrive_base_form_flip_trades(
+                rec, ge_, r_, g_, flipped_by, shown_idx, _browser_suite(st))
+            if bft:
+                ge_["base_form_vs_probe"] = [
+                    {k: t[k] for k in ("case", "item_index", "probe_key")}
+                    for t in bft]
+                _redrive_base_form_trades_record(rec, bft, trade_pairs)
         _redrive_read_by_detection_bar(st, [c["item_index"]
                                             for c, _s in culprits])
         have = {n["key"] for n in rec["pending_controls"]}
@@ -121125,6 +121254,17 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             # A fixer's `in_run_test` answer, and the earlier groups'
             # commits, are this round's start (#1108, #1471).
             await decide_run_tests()
+            # A base-form case an earlier group restored by flipping a
+            # probe is judged against that probe before any base-form note
+            # is built: an `exclusive` case is no work (DESIGN §8 point 5;
+            # #1521).
+            if rec["base_form_trades"]:
+                if await _redrive_judge_base_form_trades(
+                        st, caps, models, efforts, staging, rec):
+                    log("  delivery re-drive: base-form case(s) settled "
+                        "task-required against a probe their restoring "
+                        "commit flipped — no longer base-form work")
+                _save()
             items_open = await _off_loop(open_items)
             seen_keys.update(f"{n['item_index']}:{k}" for n in items_open
                              for k in n.get("evidence_keys") or ())

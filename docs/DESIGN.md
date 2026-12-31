@@ -20245,6 +20245,41 @@ consulted. So:
    that item's flipped probe (rule 1 *A defect a kept fix wrote is handed
    with that fix*, #1034): the defect is the handed side, and the pair met
    twice is a rule 5 conflict, the defect not handed again.
+   A base-form case a group restored pairs the same way with a confirmed
+   probe its commit flipped (#1521): every side a group carried out that
+   its commit traded for a probe is a trade pair, whatever its kind.
+   Measured on a live run (leerie 0.113.452): a round handed only
+   `base_form_case` notes, an opus base-form escalation, restored seven
+   pinned cases, and its commit turned a required item's confirmed probe
+   from passing to failing; it was rolled back, but no pair formed — the
+   pairing knew only handed probes and defects — so nothing ever asked
+   whether the cases and the probe could both hold. Phase 5 had judged
+   the cases against the task's words alone, and the cases stayed
+   base-form work, driven, escalated and then riding along, until the run
+   ended `unconverged` with the conflict never ruled on. So at the group's
+   rollback — its own, or a flip rollback of it once kept — each case it
+   restored (`base_form_fixed`) that one of its base-form attempts carried
+   is paired with each probe its commit flipped (`base_form_trades`, and
+   the pair in `trade_pairs`), and at the next round's start, before any
+   base-form note is built, each pair not yet decided goes to the
+   contradiction judge, the case against the flipped probe, as a broken
+   pinned case is judged against a probe a round made pass (*Every broken
+   pinned case is judged against the task before anything restores it*):
+   - `exclusive` (or an `unsettled` verdict the intent resolver answers
+     `yes`): the case is task-required — it joins the run's one
+     task-required set (*The run has one task-required set*), so no round
+     puts it back, escalates it or hands it on to ride along, and the tree
+     that ships lists it as the task's change (*A case the task requires
+     to change conflicts with no item*);
+   - `both_can_hold`, or `unsettled` answered `no`: nothing is excused —
+     the case stays base-form work and the probe stays a control of every
+     later group's self-check (the flip's note), so both stay hard targets
+     and no item is narrowed to keep the case;
+   - a call that failed decides nothing and is asked at the next round's
+     start; a probe a fixer may not be shown (*A falsifier reads only what
+     a fixer may read*) is not put to the judge, and the case stays work.
+   The verdict is reused for the same case and probe (`key`), so a pair met
+   again, or a resume, asks no second call.
 6. *A line is settled once per item and kept probe, not once per probe
    file.* Whether the task's words state the line between an item's probes
    and a kept probe, and whose side they state, is a fact about the task,
