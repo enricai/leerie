@@ -20274,8 +20274,8 @@ consulted. So:
    base-form work, driven, escalated and then riding along, until the run
    ended `unconverged` with the conflict never ruled on. So at the group's
    rollback — its own, or a flip rollback of it once kept — each case it
-   restored (`base_form_fixed`) that one of its base-form attempts carried
-   is paired with each probe its commit flipped (`base_form_trades`, and
+   restored (`base_form_fixed`, measured whatever it was handed: *A
+   restore is the group's whoever was handed the case*) is paired with each probe its commit flipped (`base_form_trades`, and
    the pair in `trade_pairs`), and at the next round's start, before any
    base-form note is built — and once more when the re-drive ends, before
    its outcome is decided — each pair not yet decided goes to the
@@ -21853,6 +21853,48 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    follow-up's licence holds against the base-form closure rule too (*A
    round changes what the test is run against, never the test*): a run's
    case often lives in the base case's own file.
+
+   *A restore is the group's whoever was handed the case.* Which notes a
+   group is handed decides what it is told, never what its commit is
+   measured against. Measured on a target repository's run (leerie
+   0.113.461, issue #1528): four pinned cases had had their two base-form
+   attempts, so they rode along with every later group rather than being
+   driven (*A fix that keeps both, on opus when sonnet could not*). Two
+   later groups, each handed only a solution defect, committed a change
+   that made all four pass in their base form (leerie's own self-check of
+   their original forms passed on it) — a keep-both fix. Only a group
+   handed a `base_form_case` note was measured for restores, so neither
+   got credit: the run-case licence asked about the run's own case
+   "against 0 existing case(s) the task keeps", its follow-up's note named
+   no base case, near tests alone decided the group before any base-form
+   measurement, and the follow-up ran `git revert` on its group's own
+   commit to keep the run's test passing. The given-back tree was the one
+   kept, twice, and it shipped; the run ended `unconverged` on exactly
+   those four cases. So every group's commit is measured against every
+   open base-form case of the run — each case of `base_form_open` no kept
+   attempt fixed (or one a later kept group broke again) and not in the
+   run's task-required set, handed, riding along or neither — and its
+   start is measured over the same files. A case is restored only as rule
+   4 always read it: failing in its base form on the group's start and
+   reported passing on its commit, against the run's base; unmeasured on
+   either is not restored, so nothing is excused that was not measured.
+   Its restores are the group's in every decision that reads them: the
+   rule-4 payment, zero progress, the licence's sides (above), the
+   kept-round decision (below), the trade pairs (*A confirmed probe's
+   reading is the task's to settle*, point 5), and the near-first gate
+   (*A round's near tests go before its worker's merge-check gate when
+   they cost less*). A kept group's restores join their file's `fixed`,
+   so no later group is handed a case already passing, without spending
+   the case's attempt budget, which counts only the rounds it was driven
+   on. And a run-written test never outranks a case its own round
+   restored: the same-round follow-up's commit is measured from the start
+   (above), and when a case the group's commit restored is no longer
+   reported restored there — given back, or unmeasured (recorded as
+   unmeasured, never as a failure: §9) — the follow-up is
+   void and the round rolls back, as one that lost a case it was to keep
+   does (*A run-written case the sides keep is handed back, not a veto*).
+   The follow-up's note names those cases to keep passing; the
+   measurement, not the note, decides.
 
    *A solution defect the latest judgment found outranks a test the run
    wrote.* The same rule has a second kind of side: a solution defect the
@@ -24836,9 +24878,11 @@ checks and alone decides the round. Its cost is the recorded durations of
 the files it will run, the merge checks' their recorded wall, as above;
 either unknown, or no near stage (a change whose reach is unknown has none),
 leaves the gate first. It decides alone in an acceptance repair round, and
-in a re-drive group (or its run-test follow-up) that carries no base-form
-case: a group that restored one may be kept with a break, so its near tests
-cannot reject it without that measurement. A near test confirmed new under
+in a re-drive group (or its run-test follow-up) whose commit is measured
+against no open base-form case — handed to it, riding along, or neither
+(*A restore is the group's whoever was handed the case*): a group that
+restored one may be kept with a break, so its near tests cannot reject it
+without that measurement. A near test confirmed new under
 B\* then rejects the round before the gate: no merge check is measured and
 nobody is re-asked, and that near verdict is the round's own (kept with the
 round's record, so its verdict and a resume read it and run neither the
