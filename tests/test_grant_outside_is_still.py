@@ -11,9 +11,12 @@ did when the root lay above it, `SHARED_TMP` for `_reads_outside(tmp=False)`
 (#1517).
 
 `tests/conftest.py::_outside_the_world_is_still` lists every directory above
-the test's temp root once per test, whatever root the listing walks to;
-everything beneath it, which the test makes, is listed live. docs/TESTING.md
-*The directories above a test's temp root are still*.
+the test's temp root once per test, and every grant of the test reads that one
+listing, whatever root it walks to: a snapshot per root instead made two roots
+of one test (the state root, then a tree) see two worlds above it, taken at two
+moments. A link there keeps the target it had when its directory was listed.
+Everything beneath the temp root, which the test makes, is listed live.
+docs/TESTING.md *The directories above a test's temp root are still*.
 
 The test's world itself is read the same wherever its temp root lies: beneath
 `SHARED_TMP` (GitHub's runners, `/tmp`), which no grant names, conftest's
@@ -213,3 +216,50 @@ def test_a_root_beside_the_world_is_still_above_it(leerie, tmp_path_factory,
         root.rmdir()
     assert str(other) not in second
     assert set(second) - set(first) == {str(mine)}
+
+
+def test_two_roots_of_one_test_read_one_world_above_its_temp_root(
+        leerie, tmp_path, tmp_path_factory, monkeypatch, above):
+    """Every grant of a test reads the same directories above its temp root,
+    whatever root each lists to: a directory another process makes there
+    after one root's listing is in no later listing of another root —
+    beneath the temp root (a worktree beside the state root) or above it
+    (`SHARED_TMP`) — and the two agree on every entry above the temp root."""
+    world = Path(os.path.realpath(tmp_path_factory.getbasetemp()))
+    state = tmp_path / "state"
+    tree = tmp_path / "w" / "st"
+    state.mkdir()
+    tree.mkdir(parents=True)
+    first = leerie._beside(Path("/"), state)
+    made = [above(1), above(2)]
+    second = leerie._beside(Path("/"), tree)
+    _unnamed_beneath(leerie, tmp_path_factory, monkeypatch)
+    third = leerie._reads_outside(state, tmp=False)
+    assert not set(map(str, made)) & set(second)
+    assert not set(map(str, made)) & set(third)
+
+    def up(paths: list[str]) -> list[str]:
+        return [p for p in paths if world.is_relative_to(Path(p).parent)
+                and Path(p).parent != world]
+    assert up(second) == up(first)
+
+
+def test_a_link_above_the_temp_root_repointed_during_a_test_is_read_as_it_was(
+        leerie, tmp_path, tmp_path_factory, above):
+    """A link above the temp root that resolves onto a root's path is left
+    out of its grant (pytest's `pytest-current`); another session repointing
+    it during the test (to its own basetemp) changes no later grant."""
+    world = Path(os.path.realpath(tmp_path_factory.getbasetemp()))
+    link = world.parent / f"leerie-current-{uuid.uuid4().hex[:8]}"
+    link.symlink_to(world)
+    try:
+        root = tmp_path / "state"
+        root.mkdir()
+        first = leerie._beside(Path("/"), root)
+        link.unlink()
+        link.symlink_to(above(1))
+        second = leerie._beside(Path("/"), tmp_path / "w")
+    finally:
+        link.unlink()
+    assert str(link) not in first
+    assert str(link) not in second

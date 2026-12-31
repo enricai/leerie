@@ -94,19 +94,30 @@ leerie's; it builds what it asserts about instead:
   red on GitHub where `_reads_outside(tmp=False)` lists down to `SHARED_TMP`,
   a root above it: `/tmp` was listed live, and another worker's
   `mktemp -t leerie-reseed-*` file (`scripts/remote/seed-repo.sh`) made the
-  hook's and the plain measurement grant differ (#1517). Now
-  `tests/conftest.py::_outside_the_world_is_still` takes every level of
-  `_beside(top, root)` that lists a directory above the test's temp root
-  from one real listing per `(top, root)` per test, whatever the root — beneath
-  the temp root, above it or beside it — and lists the levels from the first
-  directory on the path that is not above it live, by the real function:
+  hook's and the plain measurement grant differ (#1517). What is frozen is
+  the directory, not a root's listing: a snapshot per `(top, root)` gave two
+  roots of one test two worlds above the temp root, taken at two moments —
+  `test_grant_scan_never_empty.py` lists the state root when its `world`
+  fixture is built and a tree later, and its still-host loop compared a
+  cached listing with itself, so another file's new basetemp failed up to
+  three of its tests. Now `tests/conftest.py::_outside_the_world_is_still`
+  lists each directory above the test's temp root once per test, by the real
+  function (`_beside(d, d / "\0")`: no entry is named NUL), with each link's
+  target taken at the same moment, and every `_beside(top, root)` of the test —
+  whatever the root: beneath the temp root, above it or beside it — reads
+  those listings, leaving out the entry on the way and a link resolving onto
+  the root's path, as the real one does; from the first directory on the
+  path that is not above the temp root it lists live, by the real function:
   what the test makes is beneath its temp root. It replaces
   `test_measurement_grant_lifetime.py`'s own filter, which dropped every read
   on the root's path from one comparison.
   `tests/test_grant_outside_is_still.py` makes a directory above the world
   between two grants, for each shape of root; with the fixture's earlier
   form (roots beneath the temp root only), the three comparisons whose root
-  is not beneath the temp root fail.
+  is not beneath the temp root fail. Its two-root test (a state root, then a
+  tree and `SHARED_TMP`, with directories made above the temp root between)
+  fails with the per-`(top, root)` form and with the roots-beneath-only form;
+  its repointed-link test fails when a link's target is resolved live.
 - *A test's world is read the same wherever its temp root lies* (#1464).
   Locally the temp root lies under `/home`, where `_reads_outside` lists the
   test's world itself; on GitHub's runners it lies under `/tmp`

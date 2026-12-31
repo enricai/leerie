@@ -1694,45 +1694,53 @@ def _own_temp_dir_restored():
 @pytest.fixture(autouse=True)
 def _outside_the_world_is_still(request, tmp_path_factory, monkeypatch):
     """Every directory above this test's own temp root is listed once per
-    test, whatever path the listing walks (docs/TESTING.md *The
-    directories above a test's temp root are still*, #1464, #1517). A
-    grant names everything outside a root by listing each directory on
-    the root's path (`_beside`); in production that path starts at `/`,
-    which nothing changes during a run, but a test's temp root lies
-    beneath directories (TMPDIR, `/tmp`, pytest's basetemp root, the xdist
-    session) other workers and other suites write into, so two grants of
-    one test differed by another process's file. That holds for a root
-    beneath the temp root (#1464: the state root), for one above it
-    (#1517: `_reads_outside(tmp=False)` lists down to `SHARED_TMP`), and
-    for one beside it. The levels of `_beside(top, root)` that list a
-    directory above the temp root are taken from the real listing once
-    per `(top, root)`; the levels from the first directory on the path
-    that is not above it (`cut`) are listed live, by the real function:
-    everything the test makes is beneath its temp root."""
+    test, and every grant of the test reads that one listing (docs/TESTING.md
+    *The directories above a test's temp root are still*, #1464, #1517). A
+    grant names everything outside a root by listing each directory on the
+    root's path (`_beside`); in production that path starts at `/`, which
+    nothing changes during a run, but a test's temp root lies beneath
+    directories (TMPDIR, `/tmp`, pytest's basetemp root, the xdist session)
+    other workers and other suites write into. What is frozen is the
+    directory, not one root's listing: two grants of a test for two roots
+    (the state root, a worktree, `SHARED_TMP` above the temp root) read the
+    same entries there, as they read the same `/` in production. The
+    directories from the first one on a root's path that is not above the
+    temp root are listed live, by the real function: everything the test
+    makes is beneath its temp root."""
     if "leerie" not in request.fixturenames:
         yield
         return
     leerie = request.getfixturevalue("leerie")
     real = leerie._beside
     world = Path(os.path.realpath(tmp_path_factory.getbasetemp()))
-    above: dict[tuple[Path, Path], list[str]] = {}
+    still: dict[Path, list[tuple[str, Path | None]]] = {}
+
+    def entries(d: Path) -> list[tuple[str, Path | None]]:
+        # The real listing of `d` (its unreadable, missing and failing
+        # directories handled as the real one handles them): no entry is
+        # named NUL, so none is the one on the way. Each link's target is
+        # taken with it, so a link repointed later (`pytest-current`) is still
+        # too; one that resolves to `d` or above it is left out by the real
+        # listing, as it is for every root beneath `d`.
+        if d not in still:
+            still[d] = [(Path(p).name, Path(os.path.realpath(p))
+                         if os.path.islink(p) else None)
+                        for p in real(d, d / "\0")]
+        return still[d]
 
     def beside(top: Path, root: Path) -> list[str]:
         top, root = Path(top), Path(root)
-        cut = top
+        out: list[str] = []
+        cur = top
         for part in root.parts[len(top.parts):]:
-            if cut == world or not world.is_relative_to(cut):
-                break
-            cut = cut / part
-        if cut == top:
-            return real(top, root)
-        # `_beside` lists level by level, so the entries of the directories
-        # above `cut` lead its output; taken from the whole listing, a
-        # symlink is left out against `root` exactly as the real one does.
-        if (top, root) not in above:
-            above[top, root] = [p for p in real(top, root)
-                                if not Path(p).parent.is_relative_to(cut)]
-        return above[top, root] + real(cut, root)
+            if cur == world or not world.is_relative_to(cur):
+                return out + real(cur, root)
+            out += [str(cur / name) for name, link in entries(cur)
+                    if name != part and not (link is not None and (
+                        root.is_relative_to(link)
+                        or link.is_relative_to(root)))]
+            cur = cur / part
+        return out
     monkeypatch.setattr(leerie, "_beside", beside)
     yield
 
