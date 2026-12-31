@@ -130,8 +130,7 @@ def _phase(leerie, w: dict):
 
 def _scoped_only(leerie, w: dict) -> dict:
     """The subtask's scoped tests run alone, as `_measure_axes` gives it."""
-    own = leerie._own_test_files(
-        ["tests/test_against_the_database.py"], w["worktree"], None)
+    own = ["tests/test_against_the_database.py"]
     cmd = f"{PYTEST} tests/test_against_the_database.py"
     return asyncio.run(leerie._measure_axes(
         str(w["worktree"]), {"tests": cmd}, w["st"], w["caps"],
@@ -169,9 +168,7 @@ def test_a_red_run_a_red_base_would_excuse_is_still_no_verdict(
     run is no verdict for the subtask, so nothing excuses it."""
     w = _world(leerie, tmp_path, monkeypatch, extra={
         "tests/test_elsewhere.py": FAILING_ELSEWHERE})
-    own = leerie._own_test_files(
-        ["tests/test_against_the_database.py", "tests/test_elsewhere.py"],
-        w["worktree"], None)
+    own = ["tests/test_against_the_database.py", "tests/test_elsewhere.py"]
     rec = asyncio.run(leerie._measure_axes(
         str(w["worktree"]),
         {"tests": f"{PYTEST} tests/test_against_the_database.py "

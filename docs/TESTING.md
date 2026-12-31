@@ -16841,6 +16841,23 @@ is no `no_base_side`. Mutations: `_known_base_failures` gated back to a
 scoped replacement only fails the first 3; the discovery find's base
 measurement disabled fails the 2 discovery cases.
 
+## The paths a change is read as are the paths its tree holds
+
+#1501 (DESIGN §9 *The paths a change is read as are the paths its tree
+holds*). Two tests:
+- `tests/test_run_conformance_phase.py::test_a_test_file_the_implementer_deleted_is_not_handed_to_the_tests_axis`
+  drives the real `_run_conformance_phase` on the `env` fixture's real git
+  tree (only the conformer and `_measure_axes` stubbed, the latter to
+  capture what it is handed): the run branch holds `tests/test_gone.py`, the
+  implementer deletes it and adds `tests/test_new.py`, and every measurement
+  is handed exactly `pytest tests/test_new.py` with own tests exactly
+  `["tests/test_new.py"]`. On origin/main the command also names
+  `tests/test_gone.py`, which pytest refuses with exit 4.
+- `tests/test_scoped_axes.py::test_changed_files_reads_only_the_paths_the_tree_holds`
+  pins `_changed_files` on a real repository: the kept and added paths by
+  default, the removed one too only with `deleted=True`.
+Mutation: `--diff-filter=d` removed from `_changed_files` fails both.
+
 ## A subtask's own tests that did not run are no evidence for it
 
 `tests/test_own_tests_not_executed.py` (#1135, 7 tests) runs on the real
