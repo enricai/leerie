@@ -55894,8 +55894,13 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
                 # test (DESIGN §8 *What an existing test pins on the base
                 # holds on the tree that ships*). Of the tree that ships, or
                 # `_unmeasured_on_shipping_tree` says it was not measured.
-                text = _base_form_reason(
-                    [r for r in behaviour["changed"] if isinstance(r, dict)])
+                rows_ = [r for r in behaviour["changed"]
+                         if isinstance(r, dict)]
+                # What the re-drive's judge read of a case it traded for a
+                # probe (DESIGN §8 point 5; #1531).
+                text = _base_form_reason(rows_) + _base_form_trade_text(
+                    rows_, (holder.get("delivery_redrive") or {}).get(
+                        "base_form_trades"))
                 reasons.append(
                     where + _keyed(behaviour.get("tree_sha"), text, text))
             if (isinstance(behaviour, dict)
@@ -103528,15 +103533,19 @@ async def _redrive_judge_base_form_trades(st: "State", caps: dict,
     (`rec["base_form_trades"]`, no `status`) to the contradiction judge: its
     case, as the run's base has it, against the flipped probe
     (`_contradiction_verdict`, then `_contradiction_intent`), at a round's
-    start, before any base-form note is built (DESIGN §8 *A confirmed
-    probe's reading is the task's to settle*, point 5; #1521). The trade
+    start, before any base-form note is built, and once at the re-drive's
+    end, before its outcome is decided (DESIGN §8 *A confirmed probe's
+    reading is the task's to settle*, point 5; #1521, #1531). The trade
     records the verdict's `status` and `rule` (`_contradiction_rule`); the
     verdict itself joins `contradiction_verdicts`, where a `task_required`
     one puts the case in the run's one task-required set
     (`_redrive_task_required_cases`, read by `_task_required_cases`) and any
-    other excuses nothing. A failed call (`error`) leaves the trade to
-    the next round's start; a trade whose probe a fixer may not be shown is
-    not judged. Returns the cases this call settled task-required."""
+    other excuses nothing. A case settled so leaves every recorded contest
+    that named it (`_redrive_redecide_contests`; DESIGN §8 *A case the task
+    requires to change conflicts with no item*). A failed call (`error`)
+    leaves the trade undecided — asked at the next round's start, if one
+    follows; a trade whose probe a fixer may not be shown is not judged.
+    Returns the cases this call settled task-required."""
     base = _diff_base(st) or ""
     if not base:
         return []
@@ -103563,6 +103572,9 @@ async def _redrive_judge_base_form_trades(st: "State", caps: dict,
         t["rule"] = _contradiction_rule(v)
         if t["rule"] == "task_required":
             settled.append(t["case"])
+    if settled:
+        await _off_loop(_redrive_redecide_contests, st, rec, rnd=None,
+                        gi=None)
     return settled
 
 
@@ -109409,6 +109421,39 @@ def _base_form_reason(changed: list[dict]) -> str:
     return (f"{len(changed)} case(s) an existing test pinned on the base "
             "fail when the base's own test file is run against this tree "
             "(existing_behaviour_changed): " + "; ".join(shown)
+            + (f" (+{more} more)" if more > 0 else ""))
+
+
+def _base_form_trade_text(changed: list[dict], trades: object) -> str:
+    """What the re-drive's contradiction judge read of each case of
+    `changed` (rows still failing in their base form on a tree) that a
+    group traded for a probe its commit flipped (`delivery_redrive.
+    base_form_trades`, DESIGN §8 point 5; #1531), as words appended to
+    `_base_form_reason`: a decided trade not task-required says the case
+    and the probe can both hold and no change kept both; an undecided one
+    whose probe a fixer may be shown says no verdict read it. A
+    task-required case is not in `changed`. Empty when none applies;
+    at most `_BASE_FORM_SHOWN` cases."""
+    ids = {str(r.get("id")) for r in changed if isinstance(r, dict)}
+    held: dict[str, list[str]] = {}
+    unread: dict[str, list[str]] = {}
+    for t in trades if isinstance(trades, list) else []:
+        if not isinstance(t, dict) or str(t.get("case")) not in ids:
+            continue
+        side = f"item {t.get('item_index')}'s confirmed probe"
+        if "status" in t:
+            if t.get("rule") != "task_required":
+                held.setdefault(str(t["case"]), []).append(side)
+        elif isinstance(t.get("probe"), dict):
+            unread.setdefault(str(t["case"]), []).append(side)
+    parts = ([f"{c} can hold beside {' and '.join(held[c])} (the "
+              "contradiction judge's verdict), and no re-drive change kept "
+              "both" for c in sorted(held)]
+             + [f"no verdict read {c} against {' and '.join(unread[c])} "
+                "its restoring change flipped" for c in sorted(unread)])
+    shown = parts[:_BASE_FORM_SHOWN]
+    more = len(parts) - len(shown)
+    return ("" if not parts else "; of these, " + "; ".join(shown)
             + (f" (+{more} more)" if more > 0 else ""))
 
 
@@ -119335,8 +119380,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             conflicted_defects = _redrive_defect_conflicts(
                 rec, dvp, trade_pairs, rnd=rnd)
             # A base-form case it restored, against a watched probe its
-            # commit flipped: a trade the next round's start judges (DESIGN
-            # §8 point 5; #1521).
+            # commit flipped: a trade the next round's or pass's start, or
+            # the re-drive's end, judges (DESIGN §8 point 5; #1521, #1531).
             bft = _redrive_base_form_flip_trades(
                 rec, ge, rnd, gi,
                 _ratchet_flipped_samples(rat, _ratchet_watch(st)),
@@ -121020,6 +121065,21 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             await _off_loop(read_items))
         _save()
 
+    async def judge_trades() -> None:
+        # Each base-form trade not yet decided, at a pass's start, a
+        # round's start and the re-drive's end, a round's start no group
+        # follows: a pair the last round made is judged before the outcome,
+        # never left to a round that does not come (DESIGN §8 point 5;
+        # #1521, #1531).
+        if not rec["base_form_trades"]:
+            return
+        if await _redrive_judge_base_form_trades(
+                st, caps, models, efforts, staging, rec):
+            log("  delivery re-drive: base-form case(s) settled "
+                "task-required against a probe their restoring "
+                "commit flipped — no longer base-form work")
+        _save()
+
     async def unanswered(notes: list[dict]) -> list[dict]:
         # The notes a next round's group could still be handed.
         done = _redrive_answered(rec, await _branch_head_sha(str(staging)),
@@ -121053,6 +121113,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     # Solution defects are judged on the tree this pass starts from before
     # anything decides there is no work (DESIGN §8 rule 1; #608).
     await judge_defects()
+    # So is a trade an earlier pass or session left undecided: this pass's
+    # start is a round's start, and may be its end (#1531).
+    await judge_trades()
     if not (F or (held and H_known is None) or H_known
             or await _off_loop(open_items) or open_checks()
             or await _off_loop(open_defects) or open_base_forms()
@@ -121276,8 +121339,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 ge_["defect_vs_probe"] = dvp
                 _redrive_defect_conflicts(rec, dvp, trade_pairs, rnd=r_)
             # A base-form case it restored, against a probe its commit
-            # flipped: a trade the next round's start judges (DESIGN §8
-            # point 5; #1521).
+            # flipped: a trade the next round's or pass's start, or the
+            # re-drive's end, judges (DESIGN §8 point 5; #1521, #1531).
             bft = _redrive_base_form_flip_trades(
                 rec, ge_, r_, g_, flipped_by, shown_idx, _browser_suite(st))
             if bft:
@@ -121503,13 +121566,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             # probe is judged against that probe before any base-form note
             # is built: an `exclusive` case is no work (DESIGN §8 point 5;
             # #1521).
-            if rec["base_form_trades"]:
-                if await _redrive_judge_base_form_trades(
-                        st, caps, models, efforts, staging, rec):
-                    log("  delivery re-drive: base-form case(s) settled "
-                        "task-required against a probe their restoring "
-                        "commit flipped — no longer base-form work")
-                _save()
+            await judge_trades()
             items_open = await _off_loop(open_items)
             seen_keys.update(f"{n['item_index']}:{k}" for n in items_open
                              for k in n.get("evidence_keys") or ())
@@ -122199,6 +122256,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             reread = True
             continue
         break
+    # The re-drive's end decides what a next round's start would have: a
+    # trade the last round made — stopped by the budget, the round ceiling
+    # or the last escalation — is judged once here, before `done`, so a
+    # resume of an unfinished re-drive judges it too (DESIGN §8 point 5;
+    # #1531).
+    await judge_trades()
     rec["final_sha"] = await _whole_change_head(st, staging)
     await _off_loop(record_unrouted, await _branch_head_sha(str(staging)))
     rec["done"] = True
