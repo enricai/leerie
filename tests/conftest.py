@@ -1693,34 +1693,54 @@ def _own_temp_dir_restored():
 
 @pytest.fixture(autouse=True)
 def _outside_the_world_is_still(request, tmp_path_factory, monkeypatch):
-    """The directories above this test's own temp root are listed once per
-    test (docs/TESTING.md *A test's world is its own, not the host's*,
-    #1464). A grant names everything outside the state root by listing
-    each directory on its path (`_beside`); in production that path is
-    `/`, which nothing changes during a run, but a test's state root lies
-    beneath its temp root, whose ancestors (TMPDIR, pytest's basetemp
-    root, the xdist session) other workers and other suites write into,
-    so two grants of one test differed by another process's file. The
-    listing is split at the temp root — `_beside(top, root)` is
-    `_beside(top, world) + _beside(world, root)`, level for level — and
-    only the part above the test's world is taken once: everything the
-    test makes is listed live, by the real function."""
+    """Every directory above this test's own temp root is listed once per
+    test, and every grant of the test reads that one listing (docs/TESTING.md
+    *The directories above a test's temp root are still*, #1464, #1517). A
+    grant names everything outside a root by listing each directory on the
+    root's path (`_beside`); in production that path starts at `/`, which
+    nothing changes during a run, but a test's temp root lies beneath
+    directories (TMPDIR, `/tmp`, pytest's basetemp root, the xdist session)
+    other workers and other suites write into. What is frozen is the
+    directory, not one root's listing: two grants of a test for two roots
+    (the state root, a worktree, `SHARED_TMP` above the temp root) read the
+    same entries there, as they read the same `/` in production. The
+    directories from the first one on a root's path that is not above the
+    temp root are listed live, by the real function: everything the test
+    makes is beneath its temp root."""
     if "leerie" not in request.fixturenames:
         yield
         return
     leerie = request.getfixturevalue("leerie")
     real = leerie._beside
     world = Path(os.path.realpath(tmp_path_factory.getbasetemp()))
-    above: dict[Path, list[str]] = {}
+    still: dict[Path, list[tuple[str, Path | None]]] = {}
+
+    def entries(d: Path) -> list[tuple[str, Path | None]]:
+        # The real listing of `d` (its unreadable, missing and failing
+        # directories handled as the real one handles them): no entry is
+        # named NUL, so none is the one on the way. Each link's target is
+        # taken with it, so a link repointed later (`pytest-current`) is still
+        # too; one that resolves to `d` or above it is left out by the real
+        # listing, as it is for every root beneath `d`.
+        if d not in still:
+            still[d] = [(Path(p).name, Path(os.path.realpath(p))
+                         if os.path.islink(p) else None)
+                        for p in real(d, d / "\0")]
+        return still[d]
 
     def beside(top: Path, root: Path) -> list[str]:
         top, root = Path(top), Path(root)
-        if top == world or not (root.is_relative_to(world)
-                                and world.is_relative_to(top)):
-            return real(top, root)
-        if top not in above:
-            above[top] = real(top, world)
-        return above[top] + real(world, root)
+        out: list[str] = []
+        cur = top
+        for part in root.parts[len(top.parts):]:
+            if cur == world or not world.is_relative_to(cur):
+                return out + real(cur, root)
+            out += [str(cur / name) for name, link in entries(cur)
+                    if name != part and not (link is not None and (
+                        root.is_relative_to(link)
+                        or link.is_relative_to(root)))]
+            cur = cur / part
+        return out
     monkeypatch.setattr(leerie, "_beside", beside)
     yield
 

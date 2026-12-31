@@ -81,22 +81,43 @@ leerie's; it builds what it asserts about instead:
   `make_world` draws the world's ID (`w["cid"]`), as containerd's is the
   container's own; `test_another_worlds_shim_never_answers_for_this_one`
   puts another world's empty shim on the host first.
-- *The directories above a test's temp root are still* (#1464). A grant
-  names everything outside the state root by listing each directory on the
-  root's path (`_beside`); in production that path is `/`, which nothing
-  changes during a run, but a test's state root lies beneath its temp root,
-  whose ancestors (TMPDIR, pytest's basetemp root, the xdist session) other
-  workers and other suites write into. Two grants of one test differed by a
-  `leerie-index-*` directory another worker's `_fresh_status` had open, and
-  `test_extra_reads.py` failed the same way under that churn.
-  `tests/conftest.py::_outside_the_world_is_still` splits the listing at the
-  test's temp root (`_beside(top, root)` is `_beside(top, world) +
-  _beside(world, root)`, level for level) and takes the part above it once
-  per test; what the test makes beneath its temp root is listed live, by the
-  real function. It replaces `test_measurement_grant_lifetime.py`'s own
-  filter, which dropped every read on the root's path from one comparison.
+- *The directories above a test's temp root are still* (#1464, #1517). A
+  grant names everything outside a root by listing each directory on the
+  root's path (`_beside`); in production that path starts at `/`, which
+  nothing changes during a run, but a test's temp root lies beneath
+  directories (TMPDIR, `/tmp`, pytest's basetemp root, the xdist session)
+  other workers and other suites write into. Two grants of one test differed
+  by a `leerie-index-*` directory another worker's `_fresh_status` had open
+  (#1464, a root beneath the temp root: the state root), and
+  `test_extra_reads.py` failed the same way under that churn. The first fix
+  froze only a listing whose root lay beneath the temp root, so main stayed
+  red on GitHub where `_reads_outside(tmp=False)` lists down to `SHARED_TMP`,
+  a root above it: `/tmp` was listed live, and another worker's
+  `mktemp -t leerie-reseed-*` file (`scripts/remote/seed-repo.sh`) made the
+  hook's and the plain measurement grant differ (#1517). What is frozen is
+  the directory, not a root's listing: a snapshot per `(top, root)` gave two
+  roots of one test two worlds above the temp root, taken at two moments —
+  `test_grant_scan_never_empty.py` lists the state root when its `world`
+  fixture is built and a tree later, and its still-host loop compared a
+  cached listing with itself, so another file's new basetemp failed up to
+  three of its tests. Now `tests/conftest.py::_outside_the_world_is_still`
+  lists each directory above the test's temp root once per test, by the real
+  function (`_beside(d, d / "\0")`: no entry is named NUL), with each link's
+  target taken at the same moment, and every `_beside(top, root)` of the test —
+  whatever the root: beneath the temp root, above it or beside it — reads
+  those listings, leaving out the entry on the way and a link resolving onto
+  the root's path, as the real one does; from the first directory on the
+  path that is not above the temp root it lists live, by the real function:
+  what the test makes is beneath its temp root. It replaces
+  `test_measurement_grant_lifetime.py`'s own filter, which dropped every read
+  on the root's path from one comparison.
   `tests/test_grant_outside_is_still.py` makes a directory above the world
-  between two grants; with the fixture off, its two comparisons fail.
+  between two grants, for each shape of root; with the fixture's earlier
+  form (roots beneath the temp root only), the three comparisons whose root
+  is not beneath the temp root fail. Its two-root test (a state root, then a
+  tree and `SHARED_TMP`, with directories made above the temp root between)
+  fails with the per-`(top, root)` form and with the roots-beneath-only form;
+  its repointed-link test fails when a link's target is resolved live.
 - *A test's world is read the same wherever its temp root lies* (#1464).
   Locally the temp root lies under `/home`, where `_reads_outside` lists the
   test's world itself; on GitHub's runners it lies under `/tmp`
@@ -11045,15 +11066,23 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   worker imports it, while the hook's pip user base is its checkout's and no
   worker reads it, and the checkout has `core.hooksPath` set and a `.git`
   file (DESIGN §6½ step 1).
-- `tests/test_grant_outside_is_still.py` (9 tests, *A test's world is its
-  own, not the host's*, #1464): a directory another process makes above
+- `tests/test_grant_outside_is_still.py` (12 tests, *A test's world is its
+  own, not the host's*, #1464, #1517): a directory another process makes above
   the test's temp root between two grants is in neither the second
   `_reads_outside` nor the install grant `_measurement_grants` builds after
   a measurement's, so the two compare equal; what was there at the test's
   first read stays in every grant of it, and what the test makes beneath its
   temp root is listed live. Falsified: with
   `conftest.py::_outside_the_world_is_still` off, the two comparisons fail
-  with #1464's diff.
+  with #1464's diff. The same holds for a root above the temp root
+  (`_reads_outside(tmp=False)` and the hook's, toolchain's and plain
+  measurement grants with the temp root beneath `SHARED_TMP`, a directory
+  made two levels above the temp root between them) and for a root beside
+  it, whose own directory is still listed live. Falsified: with the
+  fixture's earlier form, which froze only a root beneath the temp root,
+  those 3 tests fail; under `-n 4` with another process making and removing
+  files above the temp root, 32 of 40 repetitions of #1517's comparison
+  failed before and none after.
   The grant reads what the test made the same whether the temp root lies
   beneath `SHARED_TMP` or not, for each of the four measurement kinds (a
   directory the toolchain kind writes, its `MISE_DATA_DIR`, among the
