@@ -327,7 +327,8 @@ def test_a_rewritten_one_line_row_is_carried_never_put_on_its_first_match(
         48, 48, repeated.c)
     assert leerie._code_placed(repeated.git, A, FLAGGED_NONE, 46, 46,
                                repeated.t, repeated.c,
-                               "\n".join(CHANGED) + "\n") == (48, 48)
+                               "\n".join(CHANGED) + "\n",
+                               standing=False) == (48, 48)
 
 
 def test_a_holds_quoting_the_carried_line_verifies_and_the_defect_stays(
@@ -384,7 +385,7 @@ def test_deleted_lines_are_unplaced_never_put_on_identical_text(
     [placed] = leerie._rows_on(repeated.st, [repeated.row], repeated.c)
     assert leerie._code_placed(repeated.git, A, placed["quote"], 48, 48,
                                repeated.c, gone,
-                               "\n".join(lines) + "\n") is None
+                               "\n".join(lines) + "\n", standing=False) is None
     [at] = leerie._rows_on(repeated.st, [placed], gone)
     assert "line" not in at
 
@@ -444,3 +445,51 @@ def test_line_numbers_are_gits_with_crlf_and_a_lone_cr(
     wide = {**anchored, "line": 2, "line_end": 4, "lines_of": later}
     assert leerie._defect_writers(git, later, wide,
                                   f"{root}..{later}") == {found}
+
+
+def test_a_review_finding_whose_code_was_rewritten_is_no_evidence_for_a_row(
+        leerie, tmp_path, monkeypatch):
+    """A review read R, where a.py:46 is `x = compute(1)` (a verified
+    finding). The next commit T adds two lines above and rewrites that line
+    to `y = other_thing()`; the pass finds an unrelated row at a.py:48 on T.
+    A placement is evidence only where its quote still stands (DESIGN §9
+    *Where a defect is, and whether its code stands, are two readings of
+    that one rule*): the finding's code is not on T, so the row was not
+    found on it, and its quote being gone from the shipped file (T) is no
+    reason for the row to leave — its own code never changed. Read as where
+    a defect is, the finding was carried onto line 48, joined the row, and
+    the code exit took it out: a false done."""
+    body = [f"v{i} = {i}" for i in range(1, 60)]
+    found = list(body)
+    found[45] = "x = compute(1)"
+    repo = init_git_repo(tmp_path / "repo")
+    r = _write(repo, {A: "\n".join(found) + "\n"}, "R", "author")
+    rewritten = ["# one", "# two", *found]
+    rewritten[47] = "y = other_thing()"
+    t = _write(repo, {A: "\n".join(rewritten) + "\n"}, "T", "fixer")
+    monkeypatch.setattr(leerie, "_run_repo", lambda st: repo)
+    st = SimpleNamespace(data={})
+    f = {"path": A, "line_start": 46, "line_end": 46, "verified": True,
+         "quote": "x = compute(1)", "kind": "bug", "explanation": "e"}
+    st.data["pr_review"] = {"head": r, "findings": [f]}
+    row = {"kind": "bug", "where": f"{A}:48", "concrete_case": "c",
+           "why_ships_a_defect": "w", "file": A, "line": 48}
+    [d] = leerie._rows_anchored(st, [row], t)
+    assert (d["quote"], d["lines_of"]) == ("y = other_thing()", t)
+    # Carried, the finding's line is 48 — but its quote is not there.
+    git = leerie._git_at(repo)
+    text = "\n".join(rewritten) + "\n"
+    assert leerie._code_placed(git, A, f["quote"], 46, 46, r, t, text,
+                               standing=False) == (48, 48)
+    assert leerie._code_placed(git, A, f["quote"], 46, 46, r, t, text,
+                               standing=True) is None
+    assert leerie._standing_defect_review_reads(st, d) == []
+    assert leerie._standing_defect_review_quotes(st, d) == []
+    # Not reported again, on the very tree the pass found it on: it stays.
+    assert leerie._standing_defect_cleared(st, 0, d, {}, {}, t, t,
+                                           None) is None
+    # A finding whose quote does stand on the row's lines is still its.
+    kept = {**f, "quote": "y = other_thing()", "line_start": 48,
+            "line_end": 48}
+    st.data["pr_review"] = {"head": t, "findings": [kept]}
+    assert leerie._standing_defect_review_quotes(st, d) == [kept]

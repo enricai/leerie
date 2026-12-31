@@ -3564,7 +3564,18 @@ after it; with no carry, a quote in several places is unplaced and a review
 finding with such a quote is kept (`_quote_placed` returns `"several"`); a
 CRLF file with a lone `\r` is placed and blamed at git's numbers, including
 a span its quote narrows. The round's note shows the row at its placed lines
-without its `quote` or `lines_of`.
+without its `quote` or `lines_of`. #1507's second review is pinned too
+(`test_a_review_finding_whose_code_was_rewritten_is_no_evidence_for_a_row`,
+DESIGN §9 *Where a defect is, and whether its code stands, are two readings
+of that one rule*): a review read R, where a.py:46 is `x = compute(1)`; T adds
+two lines above and rewrites it; an unrelated row is at a.py:48 on T. Carried,
+the finding's line is 48, but its quote is not there: read as evidence
+(`_code_placed(..., standing=True)`) it is placed nowhere, the row was found
+on no review finding, and `_standing_defect_cleared` keeps it on T. On
+8241a915a (where `_standing_defect_review_reads` read it as where a defect
+is) the finding joined the row and the "every review quote … gone" exit took
+the row out. `standing` has no default: every caller of `_code_placed` names
+its reading.
 
 `tests/test_defect_relocation_fields_reach_no_prompt.py` pins DESIGN §9 *A
 relocation field reaches no prompt*: the callers of `_restatement_links`,
@@ -3587,6 +3598,13 @@ identical text stands in a new function is reported "moved or gone", never
 at that text; an unreadable tree names the file alone; an own-defect
 conflict declared on a round's commit is named in the outcome on the tree
 that ships (`_redrive_conflict_text`).
+`tests/test_redrive_own_defect_in_round.py` asserts the own-defect conflict's
+`reason` names the defect at `path:line` on the round's commit, on the real
+re-drive path; `tests/test_incorrect_set_aside_asks_the_code.py`
+(`test_962_a_fix_that_moved_the_code_is_logged_as_moved_or_gone`) has the
+kept fix move the code (EMPTY's line deleted, the fix above BESIDE): the
+defect leaves and its log line names `src/b.ts` and "moved or gone", never
+line 2, which holds BESIDE there.
 
 All three files fail on 4fe6eb133 (#1507's first draft): 8 of 16, 7 of 7
 and 5 of 5. Mutations, each failing its file: quote placed before the carry

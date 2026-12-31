@@ -131,6 +131,37 @@ def test_962_a_defect_a_kept_round_fixed_leaves(
     assert reasons == [] and out == "done", w.st.data["outcome_reasons"]
 
 
+def test_962_a_fix_that_moved_the_code_is_logged_as_moved_or_gone(
+        leerie, tmp_path, monkeypatch, capsys):
+    """The kept round's fix moves the code: it puts the fix above BESIDE
+    and deletes EMPTY's line. The defect leaves as in #962, and its log
+    line names its file and that the code it was found at is not on the
+    shipped tree — never line 2, which now holds BESIDE (DESIGN §9 *A
+    carried defect is reported where its code is on the tree the report is
+    of*; #1481). A line rewritten in place is named on the line that
+    replaced it instead (`test_962_a_defect_a_kept_round_fixed_leaves`)."""
+    w, wk, m, e, _standing = _world(leerie, tmp_path, monkeypatch)
+    _commit(w, "src/b.ts", FIX + "\n" + BESIDE + "\n", "redrive: empty")
+    _restamp(w)
+    wk.reviews.append([])
+    wk.rejudge = lambda cwd, prompt: _clean_result(set_aside=[
+        {"finding_id": "defect-1", "reason_kind": "incorrect",
+         "quote": FIX}])
+    seen = _truthful_resolver(leerie, monkeypatch)
+    rec = _redecide(leerie, w, m, e)
+    qid = _one_question(seen)["qid"]
+    assert leerie._intent_decision(w.st, qid) == "no"
+    assert rec["residual_defects"] == []
+    log = capsys.readouterr().out + capsys.readouterr().err
+    assert ("defect-1 [bug] src/b.ts (the code it was found at is not in it "
+            "on this tree: moved or gone) (where it was found: src/b.ts:2) "
+            "left — set aside as `incorrect`, and the code that ships no "
+            f"longer has it ({qid})") in log
+    assert "defect-1 [bug] src/b.ts:2 " not in log
+    out, reasons = _outcome(leerie, w)
+    assert reasons == [] and out == "done", w.st.data["outcome_reasons"]
+
+
 def test_a_defect_still_in_the_shipped_code_stays(
         leerie, tmp_path, monkeypatch, capsys):
     """The converse: the shipped commit still has EMPTY (an unrelated file

@@ -123248,8 +123248,11 @@ def _defect_on(git: list[str], d: dict, rev: str, text: str | None) -> dict:
     if not _defect_quoted(d):
         return d
     path, lo, hi = _defect_location(d)
+    # Where it is: a line rewritten in place is carried onto the lines
+    # that replaced it, where the defect is looked for.
     at = _code_placed(git, path, d["quote"], lo, hi,
-                      str(d.get("lines_of") or ""), rev, text)
+                      str(d.get("lines_of") or ""), rev, text,
+                      standing=False)
     out = {k: v for k, v in list(d.items())
            if k not in ("line", "line_end")}
     return ({**out, "line": at[0], "line_end": at[1], "lines_of": rev}
@@ -123346,8 +123349,11 @@ def _defect_at(st: "State", d: dict, rev: str) -> str:
                            f"{x}^{{tree}}"],
                           capture_output=True, check=False).returncode:
             return _defect_named(d)
+    # Where it is, as `_defect_on` reads it: one that stands on its
+    # rewritten line is named on that line — "moved or gone" would read as
+    # fixed code.
     at = _code_placed(git, path, d["quote"], lo, hi, of, rev,
-                      _blob_at(st, rev, path))
+                      _blob_at(st, rev, path), standing=False)
     if at == "several":
         return _defect_named(d)
     if at is None:
@@ -123587,13 +123593,15 @@ def _standing_defect_review_reads(st: "State",
     crashed) that are the bound repository's (`_own_repo_finding`), with a
     quote at its typed `file` whose lines overlap its lines on one tree,
     `lines_of`, the tree `d`'s lines are of — each finding placed there by
-    the one rule (`_code_placed`) from the commit its review read (by its
-    quote alone when that commit is unknown) — or whose own typed lines
+    the one rule (`_code_placed`, read as evidence: only where its quote
+    still stands) from the commit its review read (by its quote alone when
+    that commit is unknown) — or whose own typed lines
     overlap `d`'s typed lines, the numbers a conformer shown that finding
     may have copied (of the finding's tree). One is set apart only on
     evidence it is about other code: neither overlap, and placed away from
     `d`'s lines or not on that tree (its file absent, its lines deleted, its
-    quote nowhere); one whose quote stands in several places with no carry
+    quote nowhere or not on the lines it carries to: rewritten there); one
+    whose quote stands in several places with no carry
     is kept — ambiguity never takes evidence from a defect (DESIGN §9 *A
     location is of one tree; on another it is where its code is*;
     #1483). Every such
@@ -123619,8 +123627,12 @@ def _standing_defect_review_reads(st: "State",
                 out.append((f, read))
                 continue
             a, b = _review_finding_lines(f)
+            # Evidence: only where its quote still stands. Carried lines a
+            # rewrite left without it are other code, and a finding placed
+            # there would join a row it is not about — and, its quote gone
+            # from the shipped file, take that row out by the code exit.
             at = _code_placed(_git_at(_run_repo(st)), path, str(f["quote"]),
-                              a, b, read, of, text)
+                              a, b, read, of, text, standing=True)
             # Its own numbers too: a conformer shown the finding may have
             # copied them, so `d`'s typed lines can be of the finding's
             # tree rather than `of` — compared there, they are one tree's.
@@ -123742,7 +123754,7 @@ def _quote_placed(text: str, quote: str, lo: int | None = None,
 
 def _code_placed(git: list[str], path: str, quote: str, lo: int | None,
                  hi: int | None, of: str, rev: str, text: str | None,
-                 *, standing: bool = False) -> tuple[int, int] | str | None:
+                 *, standing: bool) -> tuple[int, int] | str | None:
     """Where code `quote`, on lines `lo..hi` of `path` at tree `of`, is on
     `rev`, whose file at `path` is `text` (None: no such file), in the
     repository `git` names — the one rule every reader of a carried
@@ -123754,9 +123766,13 @@ def _code_placed(git: list[str], path: str, quote: str, lo: int | None,
     no lines, or a diff not read): `quote` at its one place
     (`_quote_placed`), `"several"` when it stands at more than one. None —
     unplaced — when `rev` has no such file or `quote` stands nowhere.
-    `standing`: only where `quote` itself still stands — carried lines that
-    do not hold it give None (a review finding is evidence only while its
-    quoted code is on the tree, DESIGN §9 *One claim, one decision*,
+    `standing`, which every reader names (no default can widen evidence):
+    False reads where a defect is — carried lines that do not hold `quote`
+    are still where it is (a line rewritten in place); True reads evidence
+    — only where `quote` itself still stands, carried lines that do not
+    hold it giving None (a review finding is evidence only while its quoted
+    code is on the tree, DESIGN §9 *Where a defect is, and whether its code
+    stands, are two readings of that one rule*, *One claim, one decision*,
     #1064)."""
     if text is None:
         return None

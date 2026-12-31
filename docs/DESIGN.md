@@ -32549,7 +32549,28 @@ Two further disciplines sit at the §12 axis:
   that quoted the right one, so the defect read as unanswered and left by
   a code exit. Only when no carry can be made (no `lines_of`, or a diff
   that cannot be read) does the quote alone place it, and only at its one
-  place in the file. A row is **unplaced** when its file is not on that
+  place in the file.
+  **Where a defect is, and whether its code stands, are two readings of
+  that one rule, chosen by each reader.** A row's own lines say where the
+  defect is: who wrote it, whether it is in a test the run wrote, the
+  lines the round is shown, the lines a `holds` answer may quote, where a
+  report names it — carried through a rewrite, since the lines that
+  replaced the defective code are where the defect is looked for, and a
+  report of a defect that still stands on its rewritten line names that
+  line, never "moved or gone", which would read as fixed code. A placement
+  that is *evidence* — the review findings a row was found on, which the
+  code exit reads as gone when their quotes leave the shipped file, and
+  the review quotes a `holds` may stand on — counts only lines its quote
+  still stands on: carried lines that no longer hold it are no evidence,
+  and the finding is placed nowhere on that tree. Each reader names its
+  reading; neither is a default (`_code_placed`'s `standing`, required).
+  Read as where a defect is, a review finding whose line was rewritten
+  between the commit its review read and a row's tree was placed on the
+  lines that replaced it, joined an unrelated row found there, and, its
+  quote gone from the shipped file, took that row out by the code exit
+  though the row's own code never changed (PR #1507's review; on the
+  numbers alone the two never overlapped, and the row stayed).
+  A row is **unplaced** when its file is not on that
   tree (moved to another file, or deleted), when every one of its lines was
   deleted (nothing replaced it there; its code is never put onto identical
   text elsewhere), or when no carry can be made and its quote is in several
@@ -32571,7 +32592,7 @@ Two further disciplines sit at the §12 axis:
   apart from the row only on evidence that it is about other code: neither
   overlap, and placed away from the row's lines or its code not on the
   row's tree (its file absent, every line deleted, its quote nowhere in the
-  file). One
+  file or not on the lines it carries to). One
   whose quote stands in several places with no carry is kept — ambiguity
   never takes evidence away from a row, so it never brings a code exit
   nearer. The code a conformer row carries only locates it: one line,
