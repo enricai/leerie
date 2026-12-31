@@ -138,10 +138,10 @@ class TestClobberedOwnedFiles:
         assert r == []
 
     def test_mode_only_change_with_identical_blob_is_skipped(self, leerie, tmp_path):
-        """A file whose executable bit changes but blob content is
-        byte-identical between base and impl_head appears in `git diff
-        --name-only` (the tree entry differs) while `b_impl == b_base` —
-        the `continue` branch treating it as not actually owned."""
+        """A file whose executable bit the implementer changes, with its blob
+        byte-identical, is listed by `git diff --name-only`; the conformer
+        committing nothing leaves it as the implementer left it, so it is
+        never examined, let alone flagged."""
         d, impl = _impl_repo(tmp_path)
         (d / "c.py").chmod(0o755)
         run_git_repo_first(d, "add", "-A")
@@ -161,6 +161,138 @@ class TestBlobSha:
         # the bare-`rev-parse` footgun this helper guards against).
         absent = asyncio.run(leerie._blob_sha(str(d), "HEAD", "nope.py"))
         assert absent is None
+
+
+class TestOnlyTheConformersActIsAClobber:
+    """#1502: a clobber is something the conformer did. A file the
+    implementer deleted is absent at HEAD with or without any conformer act,
+    so judging HEAD alone reported every implementer deletion as a conformer
+    clobber (and under `--strict-conformer` rolled the conformer back)."""
+
+    def _impl_deletes(self, tmp_path):
+        d, _ = _impl_repo(tmp_path)
+        (d / "tests").mkdir()
+        (d / "tests" / "x.test.py").write_text("base test\n")
+        run_git_repo_first(d, "add", "-A")
+        run_git_repo_first(d, "commit", "-qm", "base test")
+        run_git_repo_first(d, "branch", "-f", "run")
+        run_git_repo_first(d, "rm", "-q", "tests/x.test.py")
+        (d / "a.py").write_text("IMPL a again\n")
+        run_git_repo_first(d, "add", "-A")
+        run_git_repo_first(d, "commit", "-qm", "implementer: drop x test")
+        return d, _rev(d)
+
+    def test_implementer_deletion_with_no_conformer_commit(self, leerie, tmp_path):
+        d, impl = self._impl_deletes(tmp_path)
+        assert asyncio.run(
+            leerie._clobbered_owned_files(str(d), "run", impl)) == []
+
+    def test_implementer_deletion_beside_a_conformer_edit(self, leerie, tmp_path):
+        d, impl = self._impl_deletes(tmp_path)
+        (d / "a.py").write_text("IMPL a + conformer fix\n")
+        run_git_repo_first(d, "add", "-A")
+        run_git_repo_first(d, "commit", "-qm", "conformer: fix a")
+        assert asyncio.run(
+            leerie._clobbered_owned_files(str(d), "run", impl)) == []
+
+    def test_conformer_deleting_an_implementer_change_still_flagged(
+            self, leerie, tmp_path):
+        d, impl = self._impl_deletes(tmp_path)
+        run_git_repo_first(d, "rm", "-q", "a.py")
+        run_git_repo_first(d, "commit", "-qm", "conformer: remove a")
+        assert asyncio.run(
+            leerie._clobbered_owned_files(str(d), "run", impl)) == ["a.py (deleted)"]
+
+    def test_conformer_restoring_an_implementer_deletion_is_a_revert(
+            self, leerie, tmp_path):
+        d, impl = self._impl_deletes(tmp_path)
+        run_git_repo_first(d, "checkout", "run", "--", "tests/x.test.py")
+        run_git_repo_first(d, "commit", "-qm", "conformer: restore x")
+        assert asyncio.run(leerie._clobbered_owned_files(str(d), "run", impl)) \
+            == ["tests/x.test.py (reverted-to-base)"]
+
+    def test_conformer_deleting_an_implementer_added_file(self, leerie, tmp_path):
+        d, _ = _impl_repo(tmp_path)
+        (d / "new.py").write_text("implementer added\n")
+        run_git_repo_first(d, "add", "-A")
+        run_git_repo_first(d, "commit", "-qm", "implementer: add new")
+        impl = _rev(d)
+        run_git_repo_first(d, "rm", "-q", "new.py")
+        run_git_repo_first(d, "commit", "-qm", "conformer: remove new")
+        assert asyncio.run(
+            leerie._clobbered_owned_files(str(d), "run", impl)) == ["new.py (deleted)"]
+
+    def test_conformer_reverting_an_implementer_mode_change(self, leerie, tmp_path):
+        d, _ = _impl_repo(tmp_path)
+        (d / "c.py").chmod(0o755)
+        run_git_repo_first(d, "add", "-A")
+        run_git_repo_first(d, "commit", "-qm", "implementer: chmod +x c.py")
+        impl = _rev(d)
+        (d / "c.py").chmod(0o644)
+        run_git_repo_first(d, "add", "-A")
+        run_git_repo_first(d, "commit", "-qm", "conformer: chmod -x c.py")
+        assert asyncio.run(leerie._clobbered_owned_files(str(d), "run", impl)) \
+            == ["c.py (reverted-to-base)"]
+
+    def _impl_edits_and_chmods(self, tmp_path):
+        d, _ = _impl_repo(tmp_path)
+        (d / "c.py").write_text("IMPL c\n")
+        (d / "c.py").chmod(0o755)
+        run_git_repo_first(d, "add", "-A")
+        run_git_repo_first(d, "commit", "-qm", "implementer: edit + chmod c")
+        return d, _rev(d)
+
+    def _conformer_commits(self, d):
+        run_git_repo_first(d, "add", "-A")
+        run_git_repo_first(d, "commit", "-qm", "conformer")
+
+    def test_content_reverted_behind_the_implementers_kept_mode(
+            self, leerie, tmp_path):
+        """c.py still differs from base in mode only, so it stays in
+        `git diff base..HEAD`; its content put back at base is the
+        implementer's edit lost all the same."""
+        d, impl = self._impl_edits_and_chmods(tmp_path)
+        (d / "c.py").write_text("base c.py\n")
+        self._conformer_commits(d)
+        assert asyncio.run(leerie._clobbered_owned_files(str(d), "run", impl)) \
+            == ["c.py (reverted-to-base)"]
+
+    def test_content_reverted_behind_a_mode_the_conformer_flipped(
+            self, leerie, tmp_path):
+        d, _ = _impl_repo(tmp_path)
+        impl = _rev(d)
+        (d / "a.py").write_text("base a.py\n")
+        (d / "a.py").chmod(0o755)
+        self._conformer_commits(d)
+        assert asyncio.run(leerie._clobbered_owned_files(str(d), "run", impl)) \
+            == ["a.py (reverted-to-base)"]
+
+    def test_mode_reverted_beside_the_implementers_kept_content(
+            self, leerie, tmp_path):
+        d, impl = self._impl_edits_and_chmods(tmp_path)
+        (d / "c.py").chmod(0o644)
+        self._conformer_commits(d)
+        assert asyncio.run(leerie._clobbered_owned_files(str(d), "run", impl)) \
+            == ["c.py (reverted-to-base)"]
+
+    def test_an_edit_keeping_the_implementers_mode_is_not_a_clobber(
+            self, leerie, tmp_path):
+        d, impl = self._impl_edits_and_chmods(tmp_path)
+        (d / "c.py").write_text("IMPL c + conformer fix\n")
+        self._conformer_commits(d)
+        assert asyncio.run(
+            leerie._clobbered_owned_files(str(d), "run", impl)) == []
+
+    def test_unusual_path_is_reported_verbatim(self, leerie, tmp_path):
+        d, _ = _impl_repo(tmp_path)
+        (d / "é x.py").write_text("implementer added\n")
+        run_git_repo_first(d, "add", "-A")
+        run_git_repo_first(d, "commit", "-qm", "implementer: add")
+        impl = _rev(d)
+        run_git_repo_first(d, "rm", "-q", "é x.py")
+        run_git_repo_first(d, "commit", "-qm", "conformer: remove")
+        assert asyncio.run(
+            leerie._clobbered_owned_files(str(d), "run", impl)) == ["é x.py (deleted)"]
 
 
 # --- rollback behavior (the strict-mode "restore clobbered work" half) ---
@@ -260,7 +392,7 @@ class TestFinalPassBaseIsASnapshot:
     """The final-tree pass must compare against a snapshot SHA, not a branch.
 
     Staging has the run branch checked out, so a branch-name base and `HEAD`
-    resolve identically and `b_head == b_base` is unconditionally true —
+    resolve identically and nothing differs from base at HEAD —
     reporting every file the conformer touched as reverted-to-base.
     """
 

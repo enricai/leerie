@@ -59282,8 +59282,8 @@ async def _blob_sha(worktree: str, ref: str, path: str) -> str | None:
 
 async def _clobbered_owned_files(worktree: str, base_ref: str,
                                 impl_head: str) -> list[str]:
-    """Return implementer-owned files the conformer reverted-to-base or
-    deleted, i.e. the data-loss signature (DESIGN §9 *No clobbering the
+    """Return implementer-owned files the conformer deleted or put back at
+    base, i.e. the data-loss signature (DESIGN §9 *No clobbering the
     implementer's work*). Empty list when clean or on git failure.
 
     - Owned set = files changed in `base_ref..impl_head` (the reliable
@@ -59293,32 +59293,49 @@ async def _clobbered_owned_files(worktree: str, base_ref: str,
       *before the first conformer round* — a per-round HEAD already folds
       in prior conformer commits, and a round-0 clobber would then read as
       "implementer never changed it" and be missed.
-    - A file is a clobber iff the implementer changed it (blob@impl !=
-      blob@base) AND at HEAD it is absent (deleted) while the implementer's
-      head holds it, OR its blob equals base (reverted). A legitimate conformer edit yields a distinct third
-      blob and is not flagged."""
+    - A clobber is something the conformer did: an owned file changed in
+      `impl_head..HEAD` that is deleted there, or whose content or mode is
+      back at base where the implementer had changed that attribute. Each
+      attribute is judged alone — a mode the implementer changed and the
+      conformer kept must not hide its content put back at base, nor kept
+      content a mode put back. A file the conformer left as the
+      implementer left it is never one, whatever HEAD shows — a file the
+      implementer deleted is absent at HEAD with or without a conformer
+      act. A legitimate conformer edit yields a distinct third state and
+      is not flagged."""
     if not base_ref or not impl_head:
         return []
-    r = await _run_proc(
-        ["git", *_tree_git_args(worktree), "diff", "--name-only", f"{base_ref}..{impl_head}"],
-        cwd=worktree,
-    )
-    if r.returncode != 0:
+
+    async def raw(rng: str) -> dict[str, list[str]] | None:
+        r = await _run_proc(
+            ["git", *_tree_git_args(worktree), "diff", "--raw",
+             "--no-renames", "--no-abbrev", "-z", rng], cwd=worktree)
+        if r.returncode != 0:
+            return None
+        fields = r.stdout.split("\0")
+        # `--raw -z`: ":<mode> <mode> <blob> <blob> <status>", then the path.
+        return {path: meta[1:].split()
+                for meta, path in zip(fields[0::2], fields[1::2]) if meta}
+
+    owned = await raw(f"{base_ref}..{impl_head}")
+    conformer = await raw(f"{impl_head}..HEAD")
+    head = await raw(f"{base_ref}..HEAD")
+    if owned is None or conformer is None or head is None:
         return []
-    owned = [f for f in r.stdout.splitlines() if f]
+    absent = "000000"
     clobbered: list[str] = []
-    for f in owned:
-        b_base = await _blob_sha(worktree, base_ref, f)
-        b_impl = await _blob_sha(worktree, impl_head, f)
-        b_head = await _blob_sha(worktree, "HEAD", f)
-        if b_impl == b_base:
-            continue  # implementer didn't actually change it — not owned
-        if b_head is None:
-            # Absent at the implementer's head too: the implementer's side
-            # removed it (or leerie did for it), nothing the conformer took.
-            if b_impl is not None:
-                clobbered.append(f"{f} (deleted)")
-        elif b_head == b_base:
+    for f, (m_base, m_impl, b_base, b_impl, _) in owned.items():
+        if f not in conformer:
+            continue
+        if conformer[f][4] == "D":
+            clobbered.append(f"{f} (deleted)")
+            continue
+        # Absent from base..HEAD: content and mode are both at base.
+        _, m_head, _, b_head, _ = head.get(f, (m_base, m_base, b_base, b_base, ""))
+        content_back = b_impl != b_base and b_head == b_base
+        mode_back = (absent not in (m_base, m_impl) and m_impl != m_base
+                     and m_head == m_base)
+        if content_back or mode_back:
             clobbered.append(f"{f} (reverted-to-base)")
     return clobbered
 
@@ -122092,12 +122109,11 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     # `working_branch` — and must NOT be the run branch itself. Staging is not
     # merely "cut from" the run branch: `setup-run.sh` does
     # `git worktree add "${STAGING_WT}" "${BRANCH}"`, so staging has that branch
-    # CHECKED OUT. Naming it as `base_ref` therefore makes
-    # `_blob_sha(base_ref, f)` and `_blob_sha("HEAD", f)` resolve the same ref,
-    # `b_head == b_base` is unconditionally true, and every file the final
-    # conformer edits is reported `(reverted-to-base)`. Measured on three real
-    # runs, the flagged set was exactly the file list of the conformer's own tip
-    # commit and none of those files was reverted; the two runs whose final
+    # CHECKED OUT. Naming it as `base_ref` therefore makes `base_ref` and
+    # `HEAD` the same ref, nothing differs from base at HEAD, and every file
+    # the final conformer edits is reported `(reverted-to-base)`. Measured on
+    # three real runs, the flagged set was exactly the file list of the
+    # conformer's own tip commit and none of those files was reverted; the two runs whose final
     # conformer committed nothing reported nothing, which is the control. Under
     # `--strict-conformer` the same false positive drives
     # `_restore_tree`, i.e. it would `git reset --hard` away every
