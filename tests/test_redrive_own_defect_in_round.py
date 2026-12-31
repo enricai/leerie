@@ -133,6 +133,11 @@ def test_a_defect_the_repair_leaves_is_a_conflict_not_another_round(
     [c] = rec["conflicts"]
     assert c["own_defect"] is True and c["pairs"] == [[new_key, late_key]]
     assert (c["round"], c["group"]) == (1, 0)
+    # Named where its code is on the round's commit, by the code at its
+    # lines there (DESIGN §9 *A carried defect is reported where its code
+    # is on the tree the report is of*; #1481) — not by its file alone.
+    assert (f"own lines still carry solution defect(s) [bug] "
+            f"{NEW['path']}:{NEW['line_start']} after") in c["reason"]
     assert new_key in leerie._redrive_conflicted(rec)
     assert w.st.data["redrive_rounds"] == {"s2": 1}
     # the round and its one hand-back, a resume of its session: never
