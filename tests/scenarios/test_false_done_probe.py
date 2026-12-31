@@ -38,6 +38,7 @@ def _probe_run(repo: SyntheticRepo, delivers: bool) -> dict:
         "entry_point": repo.source_path,
         "observed_deviation": "the count rounds down", "untested_scope": [],
         "stated_by": [], "reading_settled": True, "conflicts_with": [],
+        "chosen_limits": [],
         "reason": "7 items at 3 per crate give 2"},
         files={_PROBE_PATH: _PROBE})] * 12
     return {"repo": repo, "script": script, "args": ()}

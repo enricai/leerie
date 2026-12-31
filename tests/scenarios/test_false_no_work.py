@@ -60,6 +60,7 @@ def probe_fails(repo) -> Answer:
         "entry_point": repo.source_path,
         "observed_deviation": "the count rounds down", "untested_scope": [],
         "stated_by": [], "reading_settled": True, "conflicts_with": [],
+        "chosen_limits": [],
         "reason": "7 items at 3 per crate give 2"},
         files={_PROBE_PATH: _PROBE_SOURCE})
 

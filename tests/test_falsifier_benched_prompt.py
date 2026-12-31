@@ -73,6 +73,22 @@ READING_OUTPUT_LINES = """- `stated_by`: each OTHER REQUIRED ITEM whose words st
   `item_quote`, the span of that item copied verbatim ([] if none)
 """
 
+# DESIGN §8 *What ships is what was measured*, item 11 (#1506): the Output
+# line naming each limit the probe chose for words the item leaves open.
+# Not benched.
+CHOSEN_LIMITS_OUTPUT_LINES = """- `chosen_limits`: each limit your probe asserts that the item's words do
+  not state — a number, size, count or duration you picked for words such
+  as "within seconds", "quickly" or "small" — as `line_quote`, the probe
+  line that sets it, copied verbatim (it must occur once in your probe);
+  `limit_quote`, the limit exactly as written in that line; `item_quote`,
+  the item's words it reads, copied verbatim; and `stricter_limit`, a
+  stricter value of the same kind, written as it would replace
+  `limit_quote` in that line, that the same words still plainly allow — one
+  a change that removes the cause of the deviation would still meet, while
+  a value moved only just across your limit would not. A limit the item
+  states, in any unit, is not chosen: leave it out ([] if none)
+"""
+
 # DESIGN §8 *What ships is what was measured*, item 10 (#929): step 2's
 # discard sentence describes the coupling rule as code applies it. Not
 # benched.
@@ -96,7 +112,8 @@ COUPLING_DISCARD_BULLET = """   - Do NOT read source or documentation files as t
 def test_system_prompt_is_the_frozen_one_but_for_the_listed_edits(leerie):
     """The frozen F+ text but for the leads sentence (#1384), bench SW's step-1
     sentence on the item's parts, the concession Output lines, the
-    reading Output lines and the coupling discard sentence (#929) — each
+    reading Output lines, the chosen-limits Output line (#1506) and the
+    coupling discard sentence (#929) — each
     edit present exactly once."""
     shipped = (ROOT / "prompts" / "falsifier.md").read_text()
     assert shipped.count(SELFCHECK_LEADS) == 1
@@ -104,10 +121,12 @@ def test_system_prompt_is_the_frozen_one_but_for_the_listed_edits(leerie):
     assert shipped.count(CONCESSION_OUTPUT_LINES) == 1
     assert shipped.count(READING_OUTPUT_LINES) == 1
     assert shipped.count(COUPLING_DISCARD_BULLET) == 1
+    assert shipped.count(CHOSEN_LIMITS_OUTPUT_LINES) == 1
     frozen = (shipped.replace(SELFCHECK_LEADS, F_PLUS_LEADS)
               .replace(SW_STEP_1_TAIL, F_PLUS_STEP_1_TAIL)
               .replace(CONCESSION_OUTPUT_LINES, "")
               .replace(READING_OUTPUT_LINES, "")
+              .replace(CHOSEN_LIMITS_OUTPUT_LINES, "")
               .replace(COUPLING_DISCARD_BULLET, F_PLUS_DISCARD_BULLET))
     assert hashlib.sha256(frozen.encode()).hexdigest() == FROZEN_SHA256
 

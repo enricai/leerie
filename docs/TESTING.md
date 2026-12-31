@@ -20343,3 +20343,55 @@ pins that a file absent at the implementer's head as well as at `HEAD` — the
 owner-side removal precedes the owner's conformance — is no conformer
 deletion, while a deletion after the snapshot still is; before it, every
 removal read as a clobber and `--strict-conformer` blocked the owner.
+
+## A limit the item does not state is the falsifier's reading, and clearing it by moving a number is no fix (#1506)
+
+A falsifier probe picked 30000 ms for "within seconds"; the fixer was handed
+it as a hard target and one re-drive commit moved a production constant from
+30 000 to 26 000 beside a structural change, and the tuned value shipped.
+`tests/test_falsifier_chosen_limit.py` (40 tests) pins DESIGN §8 *A limit the
+item does not state is the falsifier's reading* on real git repositories and
+the real tree-sitter parse, with only `_evaluate_acceptance_sets` (a fake
+that measures the committed `src/bound.ts` against the probe's
+`toBeLessThan(N)`) and `_redrive_falsify_met` stubbed in the real
+`_redrive_recheck_items`. The three guards the issue names: a pass that rests
+only on a moved number across a chosen limit is unmet, typed
+`limit_crossing`, its evidence naming the moved number and the limit as the
+falsifier's reading (also when one round wrote the number and a later one
+moved it); a structural fix settles with no extra measurement, and so does
+one beside an unrelated moved number or one that passes the stricter reading;
+a limit the item states — any item whose words hold a digit, whatever span
+the falsifier quotes ("within" of "within 30 seconds") — is never a chosen
+one. A probe with no chosen limit, a put-back with no verdict and a probe
+still failing are read as before; a stricter probe that gives no verdict or
+cannot be written decides nothing, so the pass stands and no put-back runs.
+Both runs are read by the one verdict (`_saved_probe_rerun_verdict`, its
+`_probe_case_facts_placed` stubbed to the probe's `expect(` lines): a
+stricter run that fails with no case (a stricter value that does not
+compile) or at its import line settles the item with no put-back run, and so
+does a put-back that fails with no case; a stricter run failing at its own
+assertion line — the quoted assertion with the stricter value in it,
+`_stricter_quote` (7 cases: the line, a line inside, the limit inside or
+outside a fragment, another line, a straddle) — is a fail. The rest pin the parts:
+`_falsifier_chosen_limits`, `_falsifier_saved_limits`, the schema, the shown
+probe and note (never the stricter value), `_falsifier_stricter_probe`,
+`_numeric_put_back` (TypeScript, Python, a number an edit put beside, a file
+no grammar reads), `_numeric_literal_moves` and `_numeric_token`. On
+origin/main 46 of the 51 fail (the 5 that pass assert behaviour that holds on
+both); making `_chosen_limit_crossing` return None fails 5, dropping the
+item-digit rule fails 1, and letting a stricter side with no verdict fall
+through to the put-back fails 2. On the branch's first commit (7178e9082)
+the two stricter runs failing with no case or outside the assertion come
+back unmet (`limit_crossing`); reading the stricter run by `passed` /
+`unmeasured` again fails those 2, and reading it with the unreplaced quote
+fails the test of a stricter run failing at its own assertion.
+`tests/scenarios/test_false_done_chosen_limit.py` (1 test) is the producer
+side on a real run: a scripted falsifier's confirmed sample records only its
+checked entry as `chosen_limits`, with `limits_on` a commit the run's
+repository holds; it fails on origin/main (the schema refuses the field) and
+with the sample's recording undone. The falsifier fixtures of
+`tests/test_worker_schema_validation_delivery.py`, `tests/scenarios/harness.py`,
+`tests/scenarios/test_false_done_probe.py` and
+`tests/scenarios/test_false_no_work.py` gained `"chosen_limits": []`, and
+`tests/test_falsifier_benched_prompt.py` strips the new Output line before its
+frozen hash.

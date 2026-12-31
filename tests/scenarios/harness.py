@@ -62,7 +62,8 @@ _NOT_DEMONSTRATED = {
     "assertion_quote": "", "item_span_quote": "", "item_part": "",
     "entry_point": "",
     "observed_deviation": "", "untested_scope": [], "stated_by": [],
-    "reading_settled": True, "conflicts_with": [], "reason": "scripted"}
+    "reading_settled": True, "conflicts_with": [], "chosen_limits": [],
+    "reason": "scripted"}
 
 # The held-out sets are left out of a harness run unless a scenario asks for
 # them (`args=()`): writing and measuring them takes a script of their own.

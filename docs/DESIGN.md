@@ -18998,6 +18998,13 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
      telling the worker to use the existing mocking harness, which no
      probe could follow where that harness is a `vm`-backed fake. Not
      benched; the Q2 numbers do not describe it.
+  11. its output carries `chosen_limits`, each limit its probe asserts
+     that the item's words do not state, with the probe line that sets it,
+     the limit as written there, a stricter value the same words still
+     allow and the item's words it reads, and the prompt's Output section
+     names it (*A limit the item does not state is the falsifier's
+     reading* below says what code does with it, #1506). Not benched; the
+     Q2 numbers do not describe it.
   The first shipped prompt also told the worker what the orchestrator
   checks and offered the executed-commands record as a lead, and its
   input carried that record: none of it was benched, so the Q2 numbers
@@ -19918,7 +19925,9 @@ consulted. So:
    together with what the probe asserts. Code checks each `stated_by` and
    conflict quote verbatim (whitespace collapsed) against the named item's
    sentence or one of its parts, and drops one that fails or names the
-   probed item itself.
+   probed item itself. It also carries `chosen_limits[]`, each limit its
+   probe asserts that the item's words do not state (*A limit the item does
+   not state is the falsifier's reading*, below).
 2. *A contested reading is the intent resolver's question.* A sample the
    gates confirmed (and, for a "no regressions" item, whose probe passed
    on the run's start), that does not pull against a kept probe (rule 4),
@@ -20041,6 +20050,79 @@ consulted. So:
    This holds on final detection and on the re-drive's re-check alike, and
    a sample carried this way is never itself a source for another item.
    Code reads the typed, quote-checked `stated_by` only, never the sample's
+   prose (§12).
+
+   *A limit the item does not state is the falsifier's reading, and
+   clearing it by moving a number is no fix* (#1506). Measured on one
+   measurement run of a TypeScript repository (leerie 0.113.448): an item
+   asked that a wait "finish within seconds"; the falsifier's probe
+   asserted under 30 000 ms, said only in its prose that 30 s was its own
+   reading, and the resolver confirmed it, the base missing by a wide
+   margin. One re-drive commit both changed what the bound measures and
+   moved the production constant from 30 000 to 26 000 to clear the
+   probe's number; a later round changed what the bound measures again and
+   the tuned value shipped. Nothing typed that the number was the
+   falsifier's, so the fixer was handed it as a hard target, and nothing
+   asked where a number in the fix came from. So:
+   - The falsifier types `chosen_limits[]`, one entry per limit its probe
+     asserts that the item's words do not state: `line_quote`, the probe
+     line that sets it; `limit_quote`, the limit as written in that line;
+     `stricter_limit`, a stricter value the same words still plainly allow;
+     and `item_quote`, the item's words it reads. Code keeps an entry only
+     when `line_quote` occurs once in the saved probe, `limit_quote` once in
+     that line, `stricter_limit` is another non-empty value, `item_quote` is
+     verbatim (whitespace collapsed) in the probed item, and only when the
+     item's words hold no digit at all: an item that writes a number may
+     state the limit in whatever unit, and the span the falsifier quotes
+     ("within" of "within 30 seconds") cannot say it does not, so every
+     limit of such an item is a hard target as before. The kept
+     entries are recorded on the confirmed sample with the commit it was
+     confirmed on.
+   - The fixer handed the probe is shown each such limit, the line and the
+     words it reads, as the falsifier's reading and not a requirement. The
+     stricter value is never shown: it is a measure, not a target.
+   - A re-check that reads such a probe passing reads the item met unless
+     the pass rests on moved numbers and the stricter reading fails. A
+     moved number is a numeric token (its text begins with a digit, or a
+     `.` and a digit) of the re-checked commit whose value differs from the
+     first value it had at that place in any form the file took since the
+     commit the probe was confirmed on — in the measured run the constant
+     did not exist there: one round wrote it and a later one moved it. It
+     is found by aligning the file's changed lines, then their parse-tree
+     leaves, a number keyed by its node type alone, so a changed value
+     lines up with the value it replaced while every structural edit stays
+     where it is; a number counts only when the leaves on either side of it
+     are the same on both sides, since a number an edit put beside the old
+     one (`30` becoming `BUDGET / 2`) lines up with it too. It is the parse
+     leerie already reads for any language; a file no grammar reads cleanly
+     has none. With no
+     moved number, the pass stands: a structural fix settles the item.
+     Otherwise the probe with `limit_quote` replaced by `stricter_limit` on
+     its line runs on the re-checked commit, and passing settles the item;
+     a stricter probe that gives no verdict, or cannot be written, decides
+     nothing, and the pass stands. Only after a measured stricter fail is
+     the re-checked commit with every moved number put back
+     measured with the probe, and only a measured fail there makes the pass
+     a crossing: the item stays unmet by `falsifier`, its evidence naming
+     the moved numbers and the limit as the falsifier's reading. A side
+     that gives no verdict decides nothing (§9), and the pass stands.
+     Both runs are read by the one verdict a saved probe has (*A probe has
+     one verdict*): a fail is a fail at the quoted assertion — on the
+     stricter run, the quoted assertion with the same value replaced in it.
+     A run that fails anywhere else — a stricter value its language does
+     not compile, a setup step that throws, a file that fails with no case
+     — is no verdict, never a fail: it says nothing about the limit, and
+     reading it as one would keep a correct fix unmet every round.
+     Putting the numbers back, not applying them alone, is the test: in
+     the measured run the structural change and the moved constant were
+     both needed for the pass, and that is exactly the pass this rule
+     refuses. A structural fix that also needs an unrelated number and
+     lands between the stricter value and the falsifier's is therefore
+     reported unmet, for a person — never done.
+   The falsifier's number reaches a fixer only as a shown probe, a saved
+   confirmed sample, and every read after it was shown re-runs that probe
+   before any fresh sample, so the rule is the re-check's. Code reads the
+   typed, quote-checked entries and git's blobs only, never the sample's
    prose (§12).
 3. *An item's two probes that cannot both pass are a trade.* A group
    handed one of an item's confirmed probes that makes it pass and turns
