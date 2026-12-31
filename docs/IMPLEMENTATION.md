@@ -17590,7 +17590,14 @@ round's own result back; at most one hand-back per call (`back`):
   entries as `regressed_unmet_item`, its set cases as `broke_heldout_case`,
   each "its hand-back's commit no longer passes what the commit it was
   given back had made pass: <entries>".
-- **Own defects.** Else, when not `void` and not `worse`: the
+- **Kept, decided once.** After discovery, `kept = _redrive_round_kept(v,
+  void)` (`not (v["worse"] or void)`): the own-defect step below runs only
+  when `kept`, and the rollback only when not `kept` and no hand-back was
+  given — a commit is never both judged and rolled back (DESIGN §8 *A defect
+  the group's own lines introduce is judged, and given back, in the round*;
+  #1509). A worse commit whose passing probe broke pinned cases (`pinned`),
+  which no broken-case hand-back reaches, is rolled back unjudged.
+- **Own defects.** Else, when `kept`: the
   `_redrive_step` `own_defects@<post_sha>` runs `_own_defect_judge`; its
   worker time is added to `w0` (never the group's charge). A result sets
   `ge["judged_in_round"] = {sha: post_sha, reported}`; own rows replace
@@ -17605,6 +17612,8 @@ round's own result back; at most one hand-back per call (`back`):
 
 Functions:
 
+- `_redrive_round_kept(v: dict, void: bool) -> bool`: whether every check of
+  the round's verdict keeps its commit — not `v["worse"]`, not `void`.
 - `_redrive_open_breaks(newv, pinned, decided, weighed=None) ->
   list[dict]`: `{id, file, form, base_form, message, weighed}` for each id
   of `newv["new"]` and `newv["base_form_changed"]` not in `decided`; `form`

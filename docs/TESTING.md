@@ -4148,6 +4148,24 @@ dropped, 1; probe-contested breaks handed back, 2 of
 `tests/test_withheld_probe_reasked.py`; a case shown twice, 1 and the
 scenario; no cap, 1; the hand-back not put on record as the drive, 3.
 
+### A commit its verdict rolls back is never judged (#1509)
+
+`tests/test_redrive_rejected_commit_never_judged.py` (5 tests) pins DESIGN §8
+*A defect the group's own lines introduce is judged, and given back, in the
+round*: whether the round is rolled back is one decision
+(`_redrive_round_kept`), read by both the in-round judgment and the rollback.
+Real `_run_delivery_redrive` on `tests/test_shown_probe_contest.py`'s World
+and `tests/test_redrive_restored_regressions.py`'s RealWorld (real git, real
+pytest); stubbed `claude_p` and the contradiction verdict, `_own_defect_judge`
+wrapped to record the commit it judges. A passing probe that broke a pinned
+case: with a keep-both swing scheduled, or contested, the round is rolled
+back and its commit never judged; the kept swing is judged once, on its own
+commit; a judgment that would report own defects never hands the rejected
+commit back (the next call is the keep-both swing); a group its restored
+regressions keep beside a pinned break is still judged. On origin/main 4 of
+the 5 fail (the kept-beside-a-break test passes). Mutation: the judgment gate
+back to `not void`, the 3 rejected-round tests fail.
+
 ### A break is given back only beside sides a check measures, and a hand-back keeps what the round fixed (#1336)
 
 `tests/test_redrive_hand_back_measured_sides.py` (11 tests) pins DESIGN §8

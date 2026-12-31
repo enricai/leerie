@@ -28165,7 +28165,19 @@ suite on the shipping tree). Measured (a target repository, TypeScript,
 leerie 0.113.282, #1314): 32 of 34 whole-suite runs of the large-suite runs
 were these in-round judgments, and 16 of them (8.3 of 18.5 h) were of
 commits the group then rolled back, 8 of the 10 for a pinned case its own
-tests found in minutes. Its *own defects* are the rows of its residual
+tests found in minutes. Whether the round is rolled back is one decision,
+taken once every other check has read the commit and before the judgment,
+and both read it: the judgment runs only on a commit it keeps, and the
+rollback only on one it does not — never one, then the other. Every route
+into a rollback counts, a break no hand-back reaches as much as the rest:
+pinned cases a passing probe broke that no verdict settles as task-required
+go to the keep-both swing or the contest, both of which roll the round back,
+so they too leave its commit unjudged — and no judgment can turn a commit
+the verdict rejected into a hand-back of its own defects. Measured (a target
+repository, TypeScript, leerie 0.113.450, #1509): two rounds of one run,
+each rolled back for such pinned cases, were each judged first (a whole-PR
+review on opus and the final conformance over about 317 test files, about
+17 min each), the result unused. Its *own defects* are the rows of its residual
 defects that the latest judgment before the round did not report and that a
 commit of the round's (`pre_sha`..HEAD) wrote — the one mechanical
 attribution rule 1 uses (*A defect a kept fix wrote is handed with that
