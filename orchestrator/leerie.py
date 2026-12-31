@@ -55357,8 +55357,10 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
     the failing-test-ID diff is of that tree (and every failing test it
     names was rerun on the base and settled within the B* budget, the base
     IDs known or not, #532); the merge checks CI parity's final confirm
-    left unsettled within the budget, and its diagnostic ratchets whose
-    strict run gave no measurement there (#815); the held-out sets the final tree left
+    left unsettled within the budget, and every gating check it gave no
+    verdict there (#815, #1520) — every one when no record of the final
+    pass is of that tree or the record predates the list of no verdicts;
+    the held-out sets the final tree left
     unmeasured (`_acceptance_unmeasured_lines`); the existing tests' base
     forms the base-form check did not measure there, or whose cases its
     budget left unsettled; the required items final delivery detection
@@ -55474,6 +55476,23 @@ def _repo_tests_ci_unmeasured(st: State, data: dict) -> list[str]:
     ci = data.get("ci_parity")
     final = ci.get("final") if isinstance(ci, dict) else None
     final = final if isinstance(final, dict) else {}
+    # With gating checks, `done` rests on a record of the final pass of the
+    # tree that ships, by a version that lists every no verdict: else each
+    # gating check gave none there, and nothing else of the record is read
+    # (DESIGN §9 *A merge check's run that gives no measurement is no
+    # verdict*).
+    gating = [str(r.get("id")) for r in _ci_gating_of(ci)]
+    of_ship = (_of_shipping(_commit_tree(st, final.get("sha")),
+                            _shipping_tree(st)) if final else False)
+
+    def no_verdict(ids_whys: list[tuple[str, str]]) -> str:
+        return (f"{len(ids_whys)} of the repository's own merge check(s) "
+                "gave no verdict on the tree that ships: " + ", ".join(
+                    f"{i} ({w})" for i, w in ids_whys))
+    if gating and (of_ship is False or not final.get("lists_no_verdict")):
+        why = ("no record of the tree that ships" if of_ship is False
+               else "the record predates its verdict list")
+        return out + [no_verdict([(i, why) for i in gating])]
     # A red merge check CI parity's final confirm left unsettled is the same
     # gap (DESIGN §9 step 4, #532). A record of another tree is not of the
     # tree that ships, and `_decide_outcome` keys its red checks to that tree.
@@ -55489,17 +55508,14 @@ def _repo_tests_ci_unmeasured(st: State, data: dict) -> list[str]:
             + _budget_unsettled_why(
                 {**b_star, "sized_out": final.get("sized_out") or [],
                  "budget_sec": final.get("budget_sec")}, checks) + ")")
-    # A diagnostic ratchet that read nothing on the tree that ships: "no new
-    # diagnostic" was never measured there (DESIGN §9 *A merge check's run
-    # that gives no measurement is no verdict*).
+    # A merge check given no verdict on the tree that ships, whatever
+    # stopped it (DESIGN §9 *A merge check's run that gives no measurement
+    # is no verdict*).
     blind = [u for u in final.get("unmeasured") or [] if isinstance(u, dict)]
     if blind and _of_shipping(_commit_tree(st, final.get("sha")),
                               _shipping_tree(st)) is not False:
-        out.append(
-            f"{len(blind)} of the repository's own merge check(s) gave no "
-            "measurement on the tree that ships, so whether the run added a "
-            "diagnostic is unknown: " + ", ".join(
-                f"{u.get('id')} ({u.get('why')})" for u in blind))
+        out.append(no_verdict([(str(u.get("id")), str(u.get("why")))
+                               for u in blind]))
     # A narrowing of a check nobody read — a kept round's whose commit
     # ships, or the final tree's against the base: the check reads green
     # there because nothing compared what it examines (DESIGN §8 *No verdict
@@ -72472,7 +72488,11 @@ def _ci_gate_argv(rec: dict) -> list[str]:
 def _ci_gating_recs(st: "State") -> list[dict]:
     """The checks the baseline made gates or ratchets — the ones every
     measurement of a later tree runs, in their recorded order."""
-    ci = _repo_record(st.data).get("ci_parity")
+    return _ci_gating_of(_repo_record(st.data).get("ci_parity"))
+
+
+def _ci_gating_of(ci: object) -> list[dict]:
+    """`_ci_gating_recs` of one repository's `ci_parity` record."""
     if not isinstance(ci, dict):
         return []
     return [r for r in ci.get("checks") or []
@@ -72486,8 +72506,10 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
     one tree, since a check may read what an earlier one built (barnacle's
     `smoke-load-dist` loads the `dist/` its `build` wrote). Per check id the
     raw result, read against nothing: a gate's `{rc, passed, dirty,
-    timed_out, killed, duration_sec, log}` (with `gate_diagnostics`, the
-    diagnostic keys its log prints, when it did not pass: where the check
+    timed_out, killed, duration_sec, log}` (with `skipped`, why, when its
+    run was not started, and nothing read of it; else with
+    `gate_diagnostics`, the diagnostic keys its log prints, when it did not
+    pass: where the check
     says the fault is), a diagnostic ratchet's `strict_rc` and its
     `diagnostics` keys — each with `gate_partial`/`partial`, why, when that
     reading is not whole (`_ci_reading_partial`: the gate's against the
@@ -72511,7 +72533,11 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
                         "killed": run.get("killed"),
                         "duration_sec": round(time.monotonic() - t_gate, 3),
                         "log": run.get("log")})
-            if not run["passed"]:
+            if run.get("skipped"):
+                # Not started: no verdict in any role (DESIGN §9 *A merge
+                # check's run that gives no measurement is no verdict*).
+                res["skipped"] = run["skipped"]
+            elif not run["passed"]:
                 text = _ci_log_text(run)
                 res["gate_diagnostics"] = _ci_diagnostic_keys(
                     text, wt, r.get("cwd") or ".")
@@ -72763,7 +72789,15 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
     check was not read and whose commit ships
     (`_ci_narrowing_unread_shipping`), and the final tree's own when its
     narrowing against the base was not read (DESIGN §8 *No verdict is never
-    a pass*), which `_repo_tests_ci_unmeasured` reads.
+    a pass*), which `_repo_tests_ci_unmeasured` reads, as it reads
+    `unmeasured`: every gating check given no verdict on the final tree,
+    with why — not started (no tree of the final commit among the reasons),
+    a strict form or a reading that gave none, a red B* left with no verdict
+    (DESIGN §9 *A merge check's run that gives no measurement is no
+    verdict*). A pass that raises (`_ci_final_pass`) before it kept its
+    record lists every gating check it settled nothing of as "the final
+    pass raised <type> before it gave a verdict", records `raised`, saves,
+    and re-raises; one that raises after leaves the whole record as it is.
     Persists `ci_parity.final` and returns the unmet list. Advisory;
     idempotent per final commit."""
     ci = _repo_record(st.data).get("ci_parity")
@@ -72777,14 +72811,50 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
     prior = ci.get("final")
     if isinstance(prior, dict) and prior.get("sha") == sha:
         return list(prior.get("unmet") or [])
+    # `lists_no_verdict`: this record lists every gating check given no
+    # verdict; one without it predates that list and is read as no record
+    # (`_repo_tests_ci_unmeasured`).
+    final: dict = {"sha": sha, "results": {}, "unmet": [],
+                   "resource_affected": [], "pre_existing": [],
+                   "unmeasured": [], "lists_no_verdict": True}
+    try:
+        return await _ci_final_pass(st, caps, ci, recs, staging, sha, prior,
+                                    final)
+    except Exception as e:
+        if ci.get("final") is final:
+            # Raised after its whole record was kept: every check in it has
+            # its verdict.
+            raise
+        # A pass that raised gave no verdict on the checks it had not
+        # settled: recorded for `sha` before the exception goes on, so the
+        # outcome reads them and the pass is not run again there (DESIGN §9
+        # *A merge check's run that gives no measurement is no verdict*).
+        # The type, never the message: the reason is the record's, not a
+        # log line's.
+        why = (f"the final pass raised {type(e).__name__} before it gave a "
+               "verdict")
+        listed = {u.get("id") for u in final["unmet"] + final["unmeasured"]}
+        for r in recs:
+            if r["id"] not in listed:
+                final["unmeasured"].append({"id": r["id"], "why": why})
+        final["raised"] = type(e).__name__
+        ci["final"] = final
+        _set_ci_unmeasured_gap(st, final["unmeasured"])
+        st.save()
+        raise
+
+
+async def _ci_final_pass(st: State, caps: dict, ci: dict, recs: list[dict],
+                         staging: Path, sha: str, prior: object,
+                         final: dict) -> list[dict]:
+    """`_run_ci_parity_final`'s pass on the final commit `sha`, filling
+    `final` (made by the caller, so a pass that raises still leaves the
+    record of what it settled) and returning its `unmet`."""
     log(f"phase 5: CI parity — {len(recs)} merge check(s) on the final tree")
     base_sha = ci.get("base_sha") or ""
     touched = await _ci_touched(staging, base_sha, sha)
     eps = float(caps.get("ci_coverage_epsilon_pct",
                          DEFAULT_CAPS["ci_coverage_epsilon_pct"]))
-    final: dict = {"sha": sha, "results": {}, "unmet": [],
-                   "resource_affected": [], "pre_existing": [],
-                   "no_verdict": [], "unmeasured": []}
     # A kept round's narrowing nobody read (DESIGN §8 *No verdict is never a
     # pass*), listed whether or not anything below can be measured.
     unread = await _ci_narrowing_unread_shipping(st, staging, sha)
@@ -72798,10 +72868,17 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
     # held through the checks and their B* confirm, which reruns them in it.
     lease = await _ci_worktree(st, "ci-final", sha) if run_recs else None
     if run_recs and lease is None:
-        final["skipped"] = "no final worktree"
-        ci["final"] = final
-        st.save()
-        return []
+        # No tree to run them in: what the tree's record holds is read, and
+        # every other check was not started there (DESIGN §9 *A merge
+        # check's run that gives no measurement is no verdict*, #1520).
+        for r in run_recs:
+            got = (_ci_remembered(st, tree, [r]) or {}).get(r["id"])
+            if got and (got.get("passed") or not r.get("gate")):
+                raw[r["id"]] = got
+                final["read"][r["id"]] = got.get("by")
+            else:
+                raw[r["id"]] = {"skipped": "no tree of the final commit "
+                                f"{sha[:12]} could be made"}
     wt = lease["path"] if lease is not None else None
     try:
         red: list[str] = []
@@ -72814,6 +72891,14 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
             raw.update(ran)
         for r in recs:
             got = (raw or {}).get(r["id"]) or {}
+            if got.get("skipped"):
+                # Not started on the final tree: no verdict in any role —
+                # never a failing run B* would compare (DESIGN §9 *A merge
+                # check's run that gives no measurement is no verdict*).
+                final["results"][r["id"]] = {"skipped": got["skipped"]}
+                final["unmeasured"].append(
+                    {"id": r["id"], "why": str(got["skipped"])})
+                continue
             res: dict = {}
             if r.get("gate"):
                 res.update({k: got.get(k) for k in ("rc", "dirty",
@@ -72875,7 +72960,10 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
                 verdict.get("resource_affected") or [])
             final["pre_existing"] = list(
                 verdict.get("pre_existing") or [])
-            final["no_verdict"] = list(verdict.get("no_verdict") or [])
+            final["unmeasured"] += [
+                {"id": c, "why": "red on the final tree, and no B* rerun "
+                                 "gave a verdict"}
+                for c in verdict.get("no_verdict") or []]
             if final["budget_short_unsettled"]:
                 # Named in the shipping tree's unmeasured reason (#532).
                 final["budget_sec"] = float(caps.get(
@@ -78343,15 +78431,14 @@ CI_UNMEASURED_GAP_SOURCE = "ci_unmeasured"
 
 def _set_ci_unmeasured_gap(st: "State", unmeasured: list[dict]) -> None:
     """Keep at most one "Not verified by this run" entry naming the
-    diagnostic ratchets whose strict run gave no measurement on the final
-    tree (`ci_parity.final.unmeasured`, DESIGN §9 *A merge check's run that
+    merge checks the final pass gave no verdict on the final tree
+    (`ci_parity.final.unmeasured`, DESIGN §9 *A merge check's run that
     gives no measurement is no verdict*); cleared when there are none — at
     several repositories one per repository, the bound one's
     (`_replace_repo_gap`). Saved by the caller."""
     _replace_repo_gap(st, CI_UNMEASURED_GAP_SOURCE, (
-        "CI parity: run these merge checks on the PR branch by hand — their "
-        "strict form gave no measurement on the final tree, so whether the "
-        "run added a diagnostic is unknown: " + "; ".join(
+        "CI parity: run these merge checks on the PR branch by hand — they "
+        "gave no verdict on the final tree: " + "; ".join(
             f"{u.get('id')} ({u.get('why')})" for u in unmeasured))
         if unmeasured else None, save="none")
 
@@ -135429,7 +135516,8 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                 await _run_ci_parity_final(leerie_dir, st, caps)
             except Exception as e:
                 log(f"CI parity (final) raised {type(e).__name__}: {e} — "
-                    "surfaced as advisory, finalize proceeds")
+                    "its merge checks are listed unmeasured on the final "
+                    "tree, finalize proceeds")
     # The existing tests the run changed, in their base form, on the tree
     # the re-drive starts from: each file failing there is a note it drives
     # once (DESIGN §8 *A fix that keeps both, else a conflict the task

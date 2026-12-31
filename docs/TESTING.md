@@ -17759,6 +17759,66 @@ the deleted-script run decides `done`. With each part undone alone: the
 baseline's drop, 1 fails; `_ci_measure`'s, 3; the final pass's, 2; the
 shipping-tree reason, 1; the round's, 1.
 
+## Every merge check the final pass gives no verdict is unmeasured (#1520)
+
+`tests/test_ci_final_no_verdict_is_unmeasured.py` (DESIGN §9 *A merge
+check's run that gives no measurement is no verdict*; §6 *`done` rests on
+measurements that ran*) drives the real `_run_ci_parity_final`,
+`_unmeasured_on_shipping_tree` and `_decide_outcome` with
+`tests/test_ci_parity.py`'s fixture (real git, real check runs); only the
+tree creation (`_ci_worktree`) or the check's launch (`_ci_run`) is
+refused. Each case is a build check the run's change makes red. Pinned:
+no tree of the final commit lists the check in `final.unmeasured` with
+"no tree of the final commit <sha12> could be made", writes neither
+`skipped` nor `no_verdict`, still runs the narrowing comparison against the
+base, and decides `unconverged` with the "gave no verdict on the tree that
+ships" reason and the `ci_unmeasured` entry
+(`test_no_tree_of_the_final_commit_is_never_done`); the converse, a check
+green in the record of the final commit's tree (an earlier pass on a commit
+with the same tree), is read, not listed, and the run stays `done`
+(`test_no_tree_reads_what_the_trees_record_holds`); no base tree for the
+B\* confirm lists the red check as "red on the final tree, and no B* rerun
+gave a verdict" (`test_a_red_b_star_left_with_no_verdict_is_never_done`);
+and a gate whose final run was not started is listed with its `skipped`
+reason, never sent to B\* and never `pre_existing`
+(`test_a_run_not_started_is_never_a_failing_run`). On origin/main the three
+cases decide `done` with no reason (3 fail; the converse passes). With each
+part undone alone, each fails at least one test: the no-tree early return
+restored, 1; the B\* `no_verdict` fold dropped, 1; the final pass's
+not-started branch dropped, 2; `_ci_measure`'s `skipped` carry dropped, 1.
+
+`done` also rests on the record itself (DESIGN §9, the #1520 invariant on
+the record of the tree that ships). Pinned in the same file: a pass in which
+`_ci_measure` or `_ci_confirm_red` raises still lets the exception reach the
+caller, records the final commit with the check in `final.unmeasured` as
+"the final pass raised RuntimeError before it gave a verdict" (the type,
+never the message) and `raised`, decides `unconverged` with that one reason
+and the `ci_unmeasured` entry, and is not run again on the same commit
+(`test_a_pass_that_raises_lists_every_check_it_left`, two cases); a pass
+whose `_ci_narrowed` raises after B\* confirmed the red keeps that red in
+`unmet` (`test_a_pass_that_raises_keeps_the_red_it_confirmed`); a step that
+raises after the pass kept its whole record (`_set_confirm_budget_gap`)
+leaves that record as it is, the green run `done`
+(`test_a_raise_after_the_whole_record_keeps_it`); no record,
+and a record of an earlier commit whose build was green, list the check as
+"no record of the tree that ships"
+(`test_no_record_of_the_tree_that_ships_is_never_done`,
+`test_a_record_of_another_commit_is_never_done`); a record an older leerie
+wrote of the final commit (`skipped: "no final worktree"`, no
+`lists_no_verdict`) is reused, never run again, and lists the check as "the
+record predates its verdict list"
+(`test_an_older_record_is_reused_but_never_done`); the converses, a green
+record of the tree that ships and a repository with no gating check and no
+record, stay `done`. On origin/main 10 of the file's 13 fail (the three
+converses `test_no_tree_reads_what_the_trees_record_holds`,
+`test_a_raise_after_the_whole_record_keeps_it` and
+`test_no_gating_check_needs_no_record` pass); on the PR's first commit 7
+fail. Undone alone: the reader's record rule, 3 fail; the raised pass's
+record, 3; the `lists_no_verdict` stamp, 9; the whole-record check, 1.
+`tests/test_budget_unsettled_is_never_done.py::test_a_merge_check_record_of_another_tree_is_not_this_trees`
+now asserts that line for the tree that ships, and still that the earlier
+record's budget-unsettled check is not named as its.
+
 ## A strict form runs where its plain check runs (#931)
 
 `tests/test_ci_strict_launch_context.py` (DESIGN §9 *A strict form runs

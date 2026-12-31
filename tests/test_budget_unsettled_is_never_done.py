@@ -156,7 +156,8 @@ def test_a_merge_check_the_budget_cuts_is_never_done(leerie, env):
 def test_a_merge_check_record_of_another_tree_is_not_this_trees(leerie, env):
     """A CI parity record whose commit is not of the tree that ships says
     nothing about that tree's checks: its unsettled checks are not named as
-    the shipping tree's."""
+    the shipping tree's — the tree that ships has no record, so each of its
+    gating checks gave no verdict there (#1520)."""
     env["checks"][:] = [_check("build", [PY, "build.py"], kind="build")]
     _baseline(env)
     _commit(env, {"build.py": "import sys, time\ntime.sleep(4)\nsys.exit(1)\n"})
@@ -165,4 +166,6 @@ def test_a_merge_check_record_of_another_tree_is_not_this_trees(leerie, env):
     _commit(env, {"build.py": "import sys\nsys.exit(0)\n"})
     st = env["st"]
     assert st.data["ci_parity"]["final"]["budget_short_unsettled"] == ["build"]
-    assert leerie._unmeasured_on_shipping_tree(st) == []
+    assert leerie._unmeasured_on_shipping_tree(st) == [
+        "1 of the repository's own merge check(s) gave no verdict on the "
+        "tree that ships: build (no record of the tree that ships)"]

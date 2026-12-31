@@ -11332,13 +11332,18 @@ the PR's "Needs human verification" listing it as before:
   not one of these (below).
 - *The merge checks:* a red check CI parity's final confirm left
   `budget_short_unsettled` on the tree that ships, for the same reason;
-  and a diagnostic ratchet whose strict run on the tree that ships gave no
-  measurement (§9 *A merge check's run that gives no measurement is no
-  verdict*): it read no diagnostics, so "no new diagnostic" was never
-  measured; and a narrowing of a check nobody read — a kept round's whose
-  commit is in the history of the one that ships, or the final tree's
-  against the base (§8 *No verdict is never a pass*): the check reads green
-  there because nothing compared what it examines.
+  and every gating check the final pass gave no verdict on that tree (§9
+  *A merge check's run that gives no measurement is no verdict*): no tree
+  of it could be made, its run was not started, its strict form gave no
+  measurement (so "no new diagnostic" was never measured), its reading is
+  not whole, or B\* left its red with no verdict, or the final pass
+  raised; and every gating check, when no record of that pass is of the
+  tree that ships or the record predates the list of no verdicts; and a
+  narrowing of a
+  check nobody read — a kept round's whose commit is in the history of
+  the one that ships, or the final tree's against the base (§8 *No
+  verdict is never a pass*): the check reads green there because nothing
+  compared what it examines.
   None of these, nor a base-form case the budget left unsettled (below),
   is a new check whose verdict vetoes `done` (R1, §6 *The run
   outcome is decided once*): no verdict is read from it. It is this
@@ -38136,9 +38141,13 @@ on the final tree:
    commit's record and runs nothing; a
    gate red there is confirmed under B\* (interleaved base/final reruns) and
    only a confirmed one counts — anything else is typed as B\* types it
-   (`resource_affected`, `pre_existing`, `no_verdict`, or
+   and is never red: `resource_affected` or `pre_existing`, reported;
    `budget_short_unsettled` when the budget left it unsettled, which is
-   listed under "Needs human verification"), reported, never red. A
+   listed under "Needs human verification"; `no_verdict`, listed as
+   unmeasured with the checks not started there (no tree of the final
+   commit among them), and the run is not `done` on any of these last
+   three (§9 *A merge
+   check's run that gives no measurement is no verdict*). A
    confirmed red gate carries what its run printed and the base's passing
    run did not, read whole (§8 *The lines a check's fixer is handed are the
    commit's own*): the new lines, and the located diagnostics counted more
@@ -38502,6 +38511,53 @@ unmeasured side breaks nothing on that ratchet and records it unmeasured.
 One helper (`_ci_run_unmeasured`) decides it for every CI-parity reader,
 the item commands' read included; it reads an exit code and the kill
 counters, so it is the same for every language and tool.
+
+*Built 2026-12-31 (#1520).* **Root cause.** The final pass recorded each
+way a check could end without a verdict in a field of its own, and the
+outcome read only some of them. A tree of the final commit that could not
+be made was `skipped: "no final worktree"` and the pass returned with
+nothing listed; a gate red on the final tree whose B\* reruns gave no
+verdict was `no_verdict`; a gate whose final run was not started read as a
+failing run, and B\*, its reruns not started either, typed it
+`pre_existing`. Nothing read the first two, and the third is a verdict the
+tree never gave, so a run whose merge checks were never measured on the
+tree that ships ended `done` on all three. **Invariant:** the final pass
+has one list of the gating checks it gave no verdict on the tree that ships
+— `unmeasured`, each with why — and every way a check can end there goes
+into it: no tree of the final commit (a check the tree's kept record holds,
+green when a gate, is read; every other is not started), a run not started,
+a strict form that gave no measurement, a reading that is not whole, a red
+gate B\* left with no verdict. A run not started is never a failing run:
+it is listed, never sent to B\* and never compared. What the final pass
+records about the tree that ships is either a verdict or in a list the
+outcome reads (`unmeasured`, `budget_short_unsettled`, `narrowing_unread`);
+nothing is recorded where the outcome does not read it. The narrowing
+comparison against the base runs whether or not the tree could be made; a
+check with no reading of the tree is a narrowing not read (§8 *No verdict
+is never a pass*). The run is not `done` while the list holds a check
+(§6 *`done` rests on measurements that ran*), and "Not verified by this
+run" names each with why.
+
+That list is only as good as the record that holds it, and the outcome
+first read the merge checks through whatever record there was. A final
+pass that raised (in a check's run, its B\* confirm or its narrowing
+comparison) was logged as advisory and left no record, or the last one, of
+another commit, which the outcome skips as not of the tree that ships; and
+a record an older leerie wrote, with none of the reasons above in
+`unmeasured`, was reused unchanged on resume. Each ended `done` with a
+merge check the run made red. **Invariant:** with gating checks, `done`
+rests on a record of the final pass of the tree that ships, written by the
+version that lists every no verdict (`lists_no_verdict`). No record, or a
+record of another commit, makes every gating check one with no verdict
+there ("no record of the tree that ships"), and so does a record without
+that stamp ("the record predates its verdict list"). A pass that raises
+records its commit before the exception goes on: every gating check it
+gave no verdict is in
+`unmeasured` as "the final pass raised `<exception type>` before it gave a
+verdict", a check it already confirmed red stays red, and the pass is not
+run again on that commit; one that raises after it kept its whole record
+leaves the record as it is, every check in it with its verdict. None of these is a failure; each is a reason the
+outcome names and the pull request lists.
 
 **A strict form runs where its plain check runs.** *Built 2026-12-09
 (#931).* **Root cause.** #815 made a strict form that cannot launch no
