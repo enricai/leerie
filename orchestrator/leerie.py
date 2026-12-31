@@ -11496,8 +11496,17 @@ def _format_pr_end_state_section(state: dict) -> str:
     lines = []
     for sid, rec in sorted(_dict("coverage_redrive").items()):
         if (not in_pr(sid) or not isinstance(rec, dict)
-                or rec.get("final") != "untested"):
+                or rec.get("final") not in ("untested", "deferred")):
             continue
+        # A gap deferred to planned test owners that never settled it is
+        # listed with them, never dropped (DESIGN §9 *A producer's measured
+        # gap is settled by its planned test owner*).
+        deferred = rec.get("deferred") if rec.get("final") == "deferred" \
+            else None
+        owners = [o for o in (deferred.get("owners") or [])
+                  if isinstance(o, str)] if isinstance(deferred, dict) else []
+        why = (f" — deferred to {', '.join(owners)}, which did not settle it"
+               if owners else "")
         unc = rec.get("uncovered")
         for f, ls in sorted(unc.items()) if isinstance(unc, dict) else []:
             nums = [str(n) for n in ls if isinstance(n, int)] \
@@ -11508,18 +11517,20 @@ def _format_pr_end_state_section(state: dict) -> str:
             shown = _shown_path(f, _planned_repo(state, sid))
             lines.append(f"- **{sid}**: {_pr_code(shown)} lines "
                          + ", ".join(nums[:_PR_LINES_SHOWN])
-                         + (f" (and {more} more)" if more > 0 else ""))
+                         + (f" (and {more} more)" if more > 0 else "")
+                         + why)
         gaps = rec.get("open_gaps")
         for g in gaps if isinstance(gaps, list) else []:
             if isinstance(g, dict) and _pr_entry(g.get("detail")):
                 lines.append(f"- **{sid}**: [{_pr_entry(g.get('gap'))}] "
                              f"{_pr_entry(g.get('detail'))}"
                              + _pr_paths(g.get("where_paths"),
-                                         _planned_repo(state, sid)))
+                                         _planned_repo(state, sid)) + why)
     if lines:
         sections.append(("## Untested after re-drive", [
             "Changed lines no test executes, and reported test gaps still "
-            "open, after the coverage re-drive spent its rounds.", "",
+            "open, after the coverage re-drive spent its rounds or after "
+            "the planned test owners they were deferred to.", "",
             *lines]))
 
     lines = []
@@ -126197,14 +126208,15 @@ def _vitest_case_pattern(case_ids: list[str]) -> str:
 
 async def _measure_subtask_coverage(sid: str, tree: Path, base_ref: str,
                                     st: "State", caps: dict, *,
-                                    measured: dict | None = None) -> dict:
+                                    measured: dict | None = None,
+                                    scope: set[str] | None = None) -> dict:
     """`_measure_subtask_lines`, unmeasured with its typed reason when the
     gate refuses one of its vitest runs (DESIGN §9 *Changed lines no test
     executes are re-driven*: a refused run is never read as every test
     failing and no line executed)."""
     try:
         return await _measure_subtask_lines(sid, tree, base_ref, st, caps,
-                                            measured=measured)
+                                            measured=measured, scope=scope)
     except ForbiddenByTask as e:
         return {"measured": False, "why": f"not run — {e}",
                 "skip_kind": "forbidden_by_task"}
@@ -126213,7 +126225,8 @@ async def _measure_subtask_coverage(sid: str, tree: Path, base_ref: str,
 @_view_leases()
 async def _measure_subtask_lines(sid: str, tree: Path, base_ref: str,
                                  st: "State", caps: dict, *,
-                                 measured: dict | None = None) -> dict:
+                                 measured: dict | None = None,
+                                 scope: set[str] | None = None) -> dict:
     """The coverage detector (bench Q7/G v7 + v8) for one subtask's
     worktree: which changed executable lines of its changed production files
     its own tests execute, then which of the rest another importing test
@@ -126222,7 +126235,11 @@ async def _measure_subtask_lines(sid: str, tree: Path, base_ref: str,
     settle_failed_twice, share, base_status, own_uncounted}`; `share` is
     unexecuted / executable over the subtask's changed files. Never raises.
     `measured` is the evaluation's record of what it measured
-    (`_vitest_cover`), shared with `_settle_typed_gaps`.
+    (`_vitest_cover`), shared with `_settle_typed_gaps`. `scope`, when
+    given, keeps only those changed production files: a planned test
+    owner's tree measured for a producer deferred to it, against the
+    producer's base, counts the producer's files only (DESIGN §9 *A
+    producer's measured gap is settled by its planned test owner*).
     Measured in the subtask's committed view, installed there
     (`_measured_tree`; DESIGN §8 *Every measurement reads the committed
     view*).
@@ -126251,7 +126268,8 @@ async def _measure_subtask_lines(sid: str, tree: Path, base_ref: str,
     changed = await _changed_files(str(tree), base_ref)
     prods = sorted(f for f in changed
                    if f.endswith(_COV_SRC_EXT)
-                   and not _is_test_file(f, globs) and (tree / f).is_file())
+                   and not _is_test_file(f, globs) and (tree / f).is_file()
+                   and (scope is None or f in scope))
     own = sorted(f for f in changed
                  if f.endswith(_COV_SRC_EXT) and _is_test_case_file(f, globs)
                  and (tree / f).is_file())
@@ -126575,9 +126593,11 @@ async def _settle_gap_scoped(row: dict, i: int, cands: list[str],
 def _coverage_note(rec: dict, round_no: int, cap: int,
                    previous: dict | None) -> str:
     """The re-drive note: the unexecuted `file:line`s and the unsettled
-    typed gaps; from round 2 on, also why the previous round was not
-    enough — its own lines still unexecuted, its tests that failed twice,
-    its gaps still open."""
+    typed gaps; then, for each producer whose tests the plan gives this
+    subtask (`rec["owned"]`, DESIGN §9 *A producer's measured gap is settled
+    by its planned test owner*), the same for that producer's change; from
+    round 2 on, also why the previous round was not enough — the lines
+    still unexecuted, its tests that failed twice, its gaps still open."""
     def lines_of(unc: dict) -> str:
         return ", ".join(f"{f}:{ln}" for f, ls in sorted(unc.items())
                          for ln in ls)
@@ -126618,23 +126638,66 @@ def _coverage_note(rec: dict, round_no: int, cap: int,
                                      for f, v in sorted(
                                          (g.get("uncounted") or {}).items()))
                                  for g in open_gaps))
+    owned = rec.get("owned") or {}
+    for p, prec in sorted(owned.items()):
+        part = [f"TESTS THE PLAN GIVES YOU for {p}: the plan gives the "
+                f"tests of subtask {p}'s change to this subtask, so its gap "
+                "is yours to close. It was measured on your tree."]
+        if prec.get("uncovered"):
+            part.append(f"These lines {p} changed are executed by no test: "
+                        + lines_of(prec["uncovered"]) + ". Write or extend a "
+                        "test that executes them through their real call "
+                        "path and asserts their behaviour; run it and commit "
+                        "it.")
+        p_uncounted = prec.get("own_uncounted") or {}
+        if p_uncounted:
+            part.append(f"These test files count for nothing against {p}'s "
+                        "change: no case in them fails on the code before "
+                        "it — " + "; ".join(
+                            f"{f} ({', '.join(v)})"
+                            for f, v in sorted(p_uncounted.items())) + ".")
+        p_gaps = [g for g in prec.get("gaps") or []
+                  if g.get("checkable") and not g.get("settled")]
+        if p_gaps:
+            part.append(f"These risks {p} reported are not settled — for "
+                        "each, write or strengthen a test that exercises "
+                        "these files through their real call path, run it, "
+                        "and commit it:\n" + "\n".join(
+                            f"- [{g['gap']}] {g['detail']} (where: "
+                            f"{', '.join(g['where_paths'])})"
+                            for g in p_gaps))
+        parts.append(" ".join(part[:1]) + ("\n\n" + "\n\n".join(part[1:])
+                                           if part[1:] else ""))
     if previous is not None:
         why: list[str] = []
-        prev_unc = previous.get("uncovered") or {}
-        still = {f: [ln for ln in ls
-                     if ln in (rec.get("uncovered") or {}).get(f, [])]
-                 for f, ls in prev_unc.items()}
+        unc_now = dict(rec.get("uncovered") or {})
+        unc_was = dict(previous.get("uncovered") or {})
+        for p, prec in owned.items():
+            was = ((previous.get("owned") or {}).get(p) or {}).get(
+                "uncovered") or {}
+            for f, ls in (prec.get("uncovered") or {}).items():
+                unc_now[f] = sorted(set(unc_now.get(f, [])) | set(ls))
+            for f, ls in was.items():
+                unc_was[f] = sorted(set(unc_was.get(f, [])) | set(ls))
+        still = {f: [ln for ln in ls if ln in unc_now.get(f, [])]
+                 for f, ls in unc_was.items()}
         still = {f: ls for f, ls in still.items() if ls}
         if still:
             why.append("lines it was asked to cover are still executed by "
                        "no test: " + lines_of(still))
         failed = sorted(set(rec.get("own_failed_twice") or [])
-                        | set(rec.get("settle_failed_twice") or []))
+                        | set(rec.get("settle_failed_twice") or [])
+                        | {t for prec in owned.values()
+                           for t in (prec.get("own_failed_twice") or [])
+                           + (prec.get("settle_failed_twice") or [])})
         if failed:
             why.append("these test files failed twice, so they count for "
                        "nothing: " + ", ".join(failed))
-        if open_gaps:
-            why.append(f"{len(open_gaps)} reported risk(s) still unsettled")
+        n_gaps = len(open_gaps) + sum(
+            1 for prec in owned.values() for g in prec.get("gaps") or []
+            if g.get("checkable") and not g.get("settled"))
+        if n_gaps:
+            why.append(f"{n_gaps} reported risk(s) still unsettled")
         if why:
             parts.append(f"NOT ADDRESSED by round {round_no - 1}: "
                          + "; ".join(why) + ".")
@@ -126670,6 +126733,43 @@ async def _coverage_redrive_changed(st: "State", sid: str) -> set[str]:
     return changed
 
 
+def _coverage_owners(leerie_dir: Path, st: "State", sid: str) -> list[str]:
+    """The planned test owners (`_planned_test_owners`) a coverage gap of
+    `sid` is deferred to (DESIGN §9 *A producer's measured gap is settled by
+    its planned test owner*): those not yet settled, not yet measured for
+    coverage, and in `sid`'s repository — an owner's tree holds only its
+    own repository's files. Sorted."""
+    graph = _plan_graph_holding(leerie_dir, sid)
+    if graph is None:
+        return []
+    subtasks = graph[0]
+    status = st.data.get("subtask_status") or {}
+    recs = st.data.get("coverage_redrive") or {}
+    repo = _subtask_repo(subtasks[sid])
+    return [o["id"] for o in _planned_test_owners(leerie_dir, sid, st)
+            if status.get(o["id"]) not in _SETTLED_STATUSES
+            and not (recs.get(o["id"]) or {}).get("final")
+            and _subtask_repo(subtasks[o["id"]]) == repo]
+
+
+def _deferred_to(st: "State", owner: str) -> list[str]:
+    """The producers whose coverage record is deferred to `owner`, sorted."""
+    return sorted(
+        p for p, r in (st.data.get("coverage_redrive") or {}).items()
+        if isinstance(r, dict) and r.get("final") == "deferred"
+        and owner in ((r.get("deferred") or {}).get("owners") or []))
+
+
+def _owner_still_to_measure(st: "State", owner: str) -> bool:
+    """Whether a planned test owner may still measure a producer deferred to
+    it: its coverage record has no `final` and it did not settle for good
+    without delivering (failed and blocked are retried on resume)."""
+    return (not ((st.data.get("coverage_redrive") or {}).get(owner)
+                 or {}).get("final")
+            and (st.data.get("subtask_status") or {}).get(owner)
+            not in ("unconverged", "accepted_external"))
+
+
 @_view_leases()
 async def _evaluate_subtask_coverage(sid: str, st: "State", caps: dict,
                                     leerie_dir: Path) -> dict:
@@ -126680,6 +126780,11 @@ async def _evaluate_subtask_coverage(sid: str, st: "State", caps: dict,
     subtask's trees go when it settles*). Both steps are one measurement:
     they hold one view, given back to the pool when the evaluation ends
     (DESIGN §8 *A view is held only by the measurement that asks for it*).
+    Each producer deferred to `sid` (`_deferred_to`) is measured on the
+    same view against the producer's recorded base, scoped to its
+    production files, its typed gaps settled there, into `owned{producer:
+    record}` (DESIGN §9 *A producer's measured gap is settled by its planned
+    test owner*).
     Never raises: an advisory measurement never kills a wave."""
     with _bound_subtask(leerie_dir, sid):
         tree = _subtask_worktree_path(leerie_dir, sid)
@@ -126699,6 +126804,25 @@ async def _evaluate_subtask_coverage(sid: str, st: "State", caps: dict,
                 sid, tree, st, caps, base_ref=base,
                 redrive_changed=await _coverage_redrive_changed(st, sid),
                 measured=measured)
+            producers = _deferred_to(st, sid)
+            if producers:
+                # Every file the owner changed is its answer to the gaps the
+                # plan gives it, so a `test_weak` gap settles on any of them.
+                diff = await _run_proc([
+                    "git", *_git_at(_run_repo(st)), "diff", "--name-only",
+                    f"refs/heads/{base}..refs/heads/"
+                    f"{_compute_subtask_branch(st.run_id, sid)}"])
+                changed = set(diff.stdout.split())
+                rec["owned"] = {}
+                for p in producers:
+                    d = st.data["coverage_redrive"][p]["deferred"]
+                    owned = await _measure_subtask_coverage(
+                        sid, tree, d["base"], st, caps, measured=measured,
+                        scope=set(d.get("prods") or []))
+                    owned["gaps"] = await _settle_typed_gaps(
+                        p, tree, st, caps, base_ref=d["base"],
+                        redrive_changed=changed, measured=measured)
+                    rec["owned"][p] = owned
             return rec
         except Exception as e:  # advisory measurement: never kills a wave
             return {"measured": False,
@@ -126725,7 +126849,13 @@ async def _redrive_uncovered_subtasks(
     `{rounds[], drawn, final, unmeasured_gaps}`; `final` is `covered`
     (nothing fires, and the lines were measured or a gap was checkable),
     `untested` (still firing when the budget is spent — listed in the PR,
-    never `unconverged`), `rolled_back`, or `unmeasured`. Mutates
+    never `unconverged`), `rolled_back`, `unmeasured`, or `deferred`: a
+    firing subtask with a planned test owner still to run
+    (`_coverage_owners`) is not re-driven; its gap is measured on that
+    owner's tree when the owner settles, the owner re-driven for it, and
+    the producer's record decided when the owner's is
+    (`deferred{owners, base, prods}`; DESIGN §9 *A producer's measured gap
+    is settled by its planned test owner*). Mutates
     `results`. `evaluated` holds the evaluations `settle` made as a
     subtask's settle ended `complete` (`_evaluate_subtask_coverage`, while
     its view stood) — the wave's own dict, which the re-drives' settles fill
@@ -126752,6 +126882,35 @@ async def _redrive_uncovered_subtasks(
                      and float(rec.get("share") or 0.0) >= share_min)
                     or open_gaps(rec))
 
+    def settled_final(rec: dict) -> str:
+        return ("covered" if rec.get("measured")
+                or any(g.get("checkable") for g in rec.get("gaps") or [])
+                else "unmeasured")
+
+    def decide_deferred(owner: str, rec: dict) -> None:
+        # The owner's record is final: each producer it measured is decided
+        # by that measurement, unless another of its owners may still
+        # settle it (DESIGN §9 *A producer's measured gap is settled by its
+        # planned test owner*).
+        for p, prec in sorted((rec.get("owned") or {}).items()):
+            pe = records.get(p) or {}
+            if pe.get("final") != "deferred":
+                continue
+            if not fires(prec):
+                pe["final"] = settled_final(prec)
+            elif any(_owner_still_to_measure(st, o)
+                     for o in pe["deferred"].get("owners") or []
+                     if o != owner):
+                continue
+            else:
+                pe["final"] = "untested"
+                pe["open_gaps"] = open_gaps(prec)
+                log(f"  {p}: coverage — still firing on its planned test "
+                    f"owner {owner}'s tree after the owner's rounds; listed "
+                    "in the PR as untested")
+            pe["uncovered"] = prec.get("uncovered") or {}
+            pe["settled_by"] = owner
+
     pending = sorted(s for s, r in results.items()
                      if r.get("status") == "complete"
                      and not (records.get(s) or {}).get("final"))
@@ -126759,6 +126918,19 @@ async def _redrive_uncovered_subtasks(
     while pending:
         recs = dict(zip(pending, await _gather_or_cancel(
             *(evaluate(s) for s in pending))))
+        # A producer's gap is one owner's per pass: the lowest id measuring
+        # it, and nobody's when any of them finds it settled.
+        holder: dict[str, str | None] = {}
+        for s in pending:
+            for p, prec in sorted((recs[s].get("owned") or {}).items()):
+                if not fires(prec):
+                    holder[p] = None
+                elif p not in holder:
+                    holder[p] = s
+        mine = {s: {p: prec for p, prec in (recs[s].get("owned")
+                                             or {}).items()
+                    if holder.get(p) == s}
+                for s in pending}
         due: list[str] = []
         for s in pending:
             rec = recs[s]
@@ -126768,12 +126940,23 @@ async def _redrive_uncovered_subtasks(
             # lines no test executes are re-driven*).
             entry["unmeasured_gaps"] = [g for g in rec.get("gaps") or []
                                         if not g.get("checkable")]
-            if not fires(rec):
-                entry["final"] = ("covered" if rec.get("measured")
-                                  or any(g.get("checkable")
-                                         for g in rec.get("gaps") or [])
-                                  else "unmeasured")
+            owners = ([] if mine[s] or not fires(rec)
+                      else _coverage_owners(leerie_dir, st, s))
+            if not fires(rec) and not mine[s]:
+                entry["final"] = settled_final(rec)
                 entry["uncovered"] = rec.get("uncovered") or {}
+            elif owners:
+                with _bound_subtask(leerie_dir, s):
+                    base = await _ref_sha(_run_repo(st),
+                                          _compute_run_branch(st.run_id))
+                entry["final"] = "deferred"
+                entry["deferred"] = {"owners": owners, "base": base,
+                                     "prods": list(rec.get("prods") or [])}
+                entry["uncovered"] = rec.get("uncovered") or {}
+                entry["open_gaps"] = open_gaps(rec)
+                log(f"  {s}: coverage — not re-driven: its tests are planned "
+                    f"for {', '.join(owners)}, measured on that tree when it "
+                    "settles")
             elif _coverage_redrive_allowed(st, caps, s):
                 due.append(s)
                 continue
@@ -126784,6 +126967,7 @@ async def _redrive_uncovered_subtasks(
                 log(f"  {s}: coverage — {sum(len(v) for v in (rec.get('uncovered') or {}).values())} "
                     "changed line(s) still unexecuted and the re-drive "
                     "budget is spent; listed in the PR as untested")
+            decide_deferred(s, rec)
         st.save()
         if not due:
             return
@@ -126792,7 +126976,8 @@ async def _redrive_uncovered_subtasks(
         pre: dict[str, str] = {}
         for s in due:
             n = _consume_coverage_redrive(st, s)
-            notes[s] = _coverage_note(recs[s], n, cap, previous.get(s))
+            notes[s] = _coverage_note({**recs[s], "owned": mine[s]}, n, cap,
+                                      previous.get(s))
             # Read in the run repository, where leerie took the branch: the
             # tree went when the subtask settled.
             with _bound_subtask(leerie_dir, s):
@@ -126802,7 +126987,10 @@ async def _redrive_uncovered_subtasks(
                 {"round": n, "share": recs[s].get("share"),
                  "uncovered": recs[s].get("uncovered") or {},
                  "gaps_open": len(open_gaps(recs[s])),
-                 "pre_sha": pre[s]})
+                 "pre_sha": pre[s],
+                 **({"owned": {p: r.get("uncovered") or {}
+                               for p, r in sorted(mine[s].items())}}
+                    if mine[s] else {})})
             # The status stays `complete` through the session: without
             # this, a crash in it merged its commits unverified on resume.
             rids[s] = _mark_redrive_in_flight(
@@ -126856,6 +127044,7 @@ async def _redrive_uncovered_subtasks(
                                          "reason": _pr_entry(
                                              r.get("blocker")
                                              or r.get("summary"))}
+            decide_deferred(s, recs[s])
             log(f"  {s}: coverage re-drive ended {r.get('status')} — "
                 f"rolled back to {pre[s][:12] or '?'}; the subtask stays "
                 "complete")

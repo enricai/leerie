@@ -7824,6 +7824,35 @@ install` gap under one forbidding the recipe's install, unmeasured
 (`forbidden_by_task`) with the command never launched; both come back
 checkable, so open, on the code before the fix.
 
+**A producer's coverage gap goes to its planned test owner** (DESIGN §9 *A
+producer's measured gap is settled by its planned test owner*, #1484), in
+`tests/test_coverage_owner_settles.py` (14), on `test_coverage_redrive`'s
+harness (its `env`: real git, the run's repository, trees made by
+`scripts/new-worktree.sh`, the stand-in vitest, the broker cgroup stubbed),
+with only the re-drive's worker session stubbed besides. A producer whose
+lines fire while a `change_kind: "test"` successor is still to run is
+deferred, not re-driven, with the run-branch
+commit it was measured against; the owner's tree, cut after the producer
+integrated, is measured for the producer against that commit and scoped to
+its files (the owner's own production file is not counted for it), and the
+owner is re-driven with a note naming the producer's lines; an owner whose
+tests already cover them settles it with no round; an owner that spends its
+rounds, or is rolled back, leaves the producer `untested`, listed in the PR;
+of two owners only the lowest id is re-driven for it; a second owner still
+to run keeps it deferred; a deferral no owner settled is listed in the PR
+with the owners; an open `test_weak` risk of a producer whose lines are
+covered is deferred too and settles on the owner's tree, on the owner's
+importing test; and an owner in another repository of a multi-repository
+run takes no deferral. Three pin unchanged behaviour: a successor that is not
+a test owner, an owner that already settled, and a producer whose own lines
+are covered. On the code before the change 11 fail and those 3 pass.
+Mutations, each failing tests: no deferral (10), the owner's measurement of
+the producer removed (8), the base recorded as the run branch's name rather
+than its commit (7), every owner holding the gap (4), the PR's deferred
+listing removed (1), the producer not decided when the owner's record is
+final (5), the measurement's `scope` ignored (1), an owner in another
+repository taken (1).
+
 **The gating robustness kinds**, in `tests/test_solution_defects.py`:
 `external_contract_assumption` / `unrevalidated_precondition` pass the
 anti-gaming filter, render in the retry feedback, and the schema enum

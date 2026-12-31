@@ -32312,7 +32312,11 @@ test the change broke or left underspecified, and adds what such a repair
 needs. The implementer adds no test the owners' specs plan: a test its own
 spec asks for stays its own, an existing test the change broke is still
 updated, and a test an orchestrator coverage note asks for is still
-written: a measured gap is not deferred to a promise.
+written. A measured gap is not deferred to a promise either: a change with
+a planned test owner still to run is handed no coverage note, and its gap
+is measured on that owner's tree once it settles, the owner re-driven when
+it stays open (§9 *A producer's measured gap is settled by its planned test
+owner*).
 
 Code removes a duplicate only by what it is, only where the owner says its
 own tests replace it, and only on a tree that is measured afterwards.
@@ -33133,6 +33137,42 @@ Two further disciplines sit at the §12 axis:
   tree — the same 30 test files, 166 s then 135 s, in a wave of one
   subtask, so the run's critical path waited the second — and a second
   subtask did the same with the same arguments in another order.
+
+  **A producer's measured gap is settled by its planned test owner.** The
+  plan can give a change's tests to another subtask: a direct successor in
+  the scheduler's graph (a `depends_on` or an in-plan `requires` it
+  `provides`) whose `change_kind` is `test` — the change's planned test
+  owner (*A change's new tests have one planned owner*). That owner runs in
+  a later wave, so the producer is measured first; re-driving the producer
+  then writes a test, and the owner writes its own. So a producer whose
+  evaluation fires while it has an owner that has not yet settled, in its
+  own repository (its tree must hold the producer's files), is not
+  re-driven: its record is *deferred* to those owners, with the run-branch
+  commit it was measured against and its measured production files. That
+  commit is recorded then because it cannot be recovered later: once the
+  producer is integrated, its branch's merge-base with the run branch is its
+  own tip. When an owner settles `complete`, its evaluation also measures
+  each producer deferred to it — on the owner's tree, against the
+  producer's recorded commit, the line coverage restricted to the
+  producer's production files, and the producer's own `test_missing` /
+  `test_weak` risks settled there (a `test_weak` one on a test the owner
+  changed) — and the owner is re-driven, from its own coverage counter,
+  when that measurement fires as the producer's own would, its note naming
+  the producer's lines and risks as the tests the plan gives it. In one
+  pass a producer's gap goes to one owner, the lowest id whose measurement
+  of it fires — and to none when any owner's measurement finds it settled —
+  so two owners never write the same test. When an owner's record is final,
+  the producer is `covered` if the owner's last measurement of it no longer
+  fires; otherwise it stays deferred while another of its owners is still
+  to be measured, and is `untested` once none is. A producer whose owners
+  never settle it (they end unconverged, accepted external, or the run
+  stops first) stays deferred, and the PR lists its own measured lines
+  under "Untested after re-drive" with the owners that did not settle them:
+  never dropped. A producer with no such owner is re-driven as before.
+  *Measured (#1484):* over 21 saved measurement runs, 53 subtasks had a
+  planned test owner and the coverage re-drive fired on 19 of them; on one,
+  a fix subtask's re-drive added a component test file and its test
+  owner, a wave later, changed that same file.
 
 - **A stale finding is not a bug.** The evidence contract above asks whether
   a fix fires; this asks whether the failure it fixes still happens. On one
