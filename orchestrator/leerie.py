@@ -118219,6 +118219,14 @@ def _redrive_rollback_why(ge: dict) -> list[tuple[str, str]]:
                     "held-back case or broke a control")]
 
 
+def _redrive_round_kept(v: dict, void: bool) -> bool:
+    """Whether every check of a re-drive round's verdict keeps its commit:
+    the one decision its in-round judgment and its rollback both read, so no
+    commit is judged and then rolled back (DESIGN §8 *A defect the group's
+    own lines introduce is judged, and given back, in the round*; #1509)."""
+    return not (v["worse"] or void)
+
+
 def _redrive_rollback_reason(ge: dict) -> str:
     """Why a group was rolled back, in words (`_redrive_rollback_why`)."""
     return "; ".join(t for _c, t in _redrive_rollback_why(ge))
@@ -119322,6 +119330,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 + (["test ids"] if newv["unmeasured"] else []))
             v = await audited(sets_verdict(), "break_audit_discovered")
             void = void or ge["zero_progress"]
+        # Whether the round is rolled back is decided here, once, and both
+        # the judgment and the rollback read it: a commit is never judged
+        # and then rolled back, nor a rejected one handed back its own
+        # defects (DESIGN §8 *A defect the group's own lines introduce is
+        # judged, and given back, in the round*; #1509).
+        kept = _redrive_round_kept(v, void)
         back: dict | None = None
         if v["worse"] and not void and not pinned:
             # Rejected only for cases its commit broke: its worker sees each
@@ -119363,7 +119377,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                         "why": f"its commit broke {len(ids)} test case(s)",
                         "note": _broken_case_reask_note(
                             rows, pre_sha, _diff_base(st) or "")}
-        elif not void:
+        elif kept:
             # Every other check keeps the commit: now, and only now, it is
             # judged (DESIGN §8 *A defect the group's own lines introduce is
             # judged, and given back, in the round*). The judgment is
@@ -119400,7 +119414,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                  "merge_checks": (rat.get("merge_checks")
                                   or vrec.get("merge_checks") or {})},
                 back, w0=w0, basis=basis, prints=prints)
-        if v["worse"] or void:
+        if not kept:
             contested: list[dict] = []
             withdrawn: set[int] = set()
             if pinned:
