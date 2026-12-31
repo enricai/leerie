@@ -1290,8 +1290,9 @@ STATE_FIELDS = (
     # command's, on the host that measured it*). Re-applied on resume there.
     "blt_peak",
     # Coverage re-drive (DESIGN §9 *Changed lines no test executes are
-    # re-driven*): per-sid {rounds[], last, final, uncovered, open_gaps?,
-    # rolled_back?}; `final` covered / untested / rolled_back / unmeasured.
+    # re-driven*): per-sid {rounds[], last, measured_lines?, final,
+    # uncovered, open_gaps?, unmeasured_why?, rolled_back?}; `final`
+    # covered / untested / rolled_back / unmeasured / deferred.
     "coverage_redrive",
     # Existing tests the run changed (DESIGN §8 *Existing tests the run
     # changed are listed in the PR*): {files: [...], files_omitted: n}, stored
@@ -10611,6 +10612,32 @@ def _pr_not_verified(state: dict, in_pr: Callable[[str], bool]
     return groups
 
 
+def _coverage_open_why(rec: dict) -> str:
+    """Why a `coverage_redrive` record's measured gap is still open, as the
+    suffix of its "Untested after re-drive" lines (DESIGN §9 *A measured gap
+    stays open until a measurement closes it*): nothing for `untested`
+    (the rounds were spent), the owners for `deferred` (*A producer's
+    measured gap is settled by its planned test owner*), the reason it could
+    not be measured again for `unmeasured`, the round's end for
+    `rolled_back`."""
+    final = rec.get("final")
+    if final == "deferred":
+        deferred = rec.get("deferred")
+        owners = [o for o in (deferred.get("owners") or [])
+                  if isinstance(o, str)] if isinstance(deferred, dict) else []
+        return (f" — deferred to {', '.join(owners)}, which did not settle "
+                "it" if owners else "")
+    if final == "unmeasured":
+        return f" — unmeasured: {_pr_entry(rec.get('unmeasured_why'))}"
+    if final == "rolled_back":
+        rb = rec.get("rolled_back")
+        rb = rb if isinstance(rb, dict) else {}
+        reason = _pr_entry(rb.get("reason"))
+        return (f" — its re-drive round ended {_pr_entry(rb.get('status'))} "
+                "and was rolled back" + (f": {reason}" if reason else ""))
+    return ""
+
+
 def _unmeasured_gap_lines(state: dict, in_pr: Callable[[str], bool]
                           ) -> list[str]:
     """The "Not verified by this run" lines for the `test_missing` /
@@ -11495,18 +11522,19 @@ def _format_pr_end_state_section(state: dict) -> str:
 
     lines = []
     for sid, rec in sorted(_dict("coverage_redrive").items()):
+        # Every measured gap the run did not close, with why it is open
+        # (DESIGN §9 *A measured gap stays open until a measurement closes
+        # it*): only `covered` closes one.
         if (not in_pr(sid) or not isinstance(rec, dict)
-                or rec.get("final") not in ("untested", "deferred")):
+                or rec.get("final") in (None, "covered")):
             continue
-        # A gap deferred to planned test owners that never settled it is
-        # listed with them, never dropped (DESIGN §9 *A producer's measured
-        # gap is settled by its planned test owner*).
-        deferred = rec.get("deferred") if rec.get("final") == "deferred" \
-            else None
-        owners = [o for o in (deferred.get("owners") or [])
-                  if isinstance(o, str)] if isinstance(deferred, dict) else []
-        why = (f" — deferred to {', '.join(owners)}, which did not settle it"
-               if owners else "")
+        why = _coverage_open_why(rec)
+        # Lines this record kept from an earlier measurement, the latest
+        # one having measured none, say so under any other verdict.
+        lines_why = why + (
+            f" — unmeasured: {_pr_entry(rec.get('unmeasured_why'))}"
+            if rec.get("unmeasured_why") and rec.get("final") != "unmeasured"
+            else "")
         unc = rec.get("uncovered")
         for f, ls in sorted(unc.items()) if isinstance(unc, dict) else []:
             nums = [str(n) for n in ls if isinstance(n, int)] \
@@ -11518,7 +11546,7 @@ def _format_pr_end_state_section(state: dict) -> str:
             lines.append(f"- **{sid}**: {_pr_code(shown)} lines "
                          + ", ".join(nums[:_PR_LINES_SHOWN])
                          + (f" (and {more} more)" if more > 0 else "")
-                         + why)
+                         + lines_why)
         gaps = rec.get("open_gaps")
         for g in gaps if isinstance(gaps, list) else []:
             if isinstance(g, dict) and _pr_entry(g.get("detail")):
@@ -11529,8 +11557,10 @@ def _format_pr_end_state_section(state: dict) -> str:
     if lines:
         sections.append(("## Untested after re-drive", [
             "Changed lines no test executes, and reported test gaps still "
-            "open, after the coverage re-drive spent its rounds or after "
-            "the planned test owners they were deferred to.", "",
+            "open, that a coverage measurement found and no later one "
+            "closed: the re-drive spent its rounds, the planned test owners "
+            "they were deferred to did not settle them, they could not be "
+            "measured again, or the round was rolled back.", "",
             *lines]))
 
     lines = []
@@ -127620,10 +127650,14 @@ async def _redrive_uncovered_subtasks(
     started (`_restore_round_risks`); one a crash interrupts is rolled back
     on resume (`_mark_redrive_in_flight`), each subtask's marker clearing
     as its own round is decided. Persists `coverage_redrive[sid]`
-    `{rounds[], drawn, final, unmeasured_gaps}`; `final` is `covered`
-    (nothing fires, and the lines were measured or a gap was checkable),
-    `untested` (still firing when the budget is spent — listed in the PR,
-    never `unconverged`), `rolled_back`, `unmeasured`, or `deferred`: a
+    `{rounds[], drawn, last, measured_lines?, final, unmeasured_gaps,
+    unmeasured_why?}`; `final`
+    is `covered` (nothing fires, and the lines were measured or a gap was
+    checkable), `untested` (still firing when the budget is spent — listed
+    in the PR, never `unconverged`), `rolled_back`, `unmeasured` (keeping
+    the gap last measured when this evaluation could not measure it again,
+    with why; DESIGN §9 *A measured gap stays open until a measurement
+    closes it*), or `deferred`: a
     firing subtask with a planned test owner still to run
     (`_coverage_owners`) is not re-driven; its gap is measured on that
     owner's tree when the owner settles, the owner re-driven for it, and
@@ -127651,15 +127685,67 @@ async def _redrive_uncovered_subtasks(
         return [g for g in rec.get("gaps") or []
                 if g.get("checkable") and not g.get("settled")]
 
-    def fires(rec: dict) -> bool:
-        return bool((rec.get("measured") and rec.get("uncovered")
-                     and float(rec.get("share") or 0.0) >= share_min)
-                    or open_gaps(rec))
+    def lines_fire(rec: dict) -> bool:
+        return bool(rec.get("measured") and rec.get("uncovered")
+                    and float(rec.get("share") or 0.0) >= share_min)
 
-    def settled_final(rec: dict) -> str:
-        return ("covered" if rec.get("measured")
-                or any(g.get("checkable") for g in rec.get("gaps") or [])
-                else "unmeasured")
+    def fires(rec: dict) -> bool:
+        return lines_fire(rec) or bool(open_gaps(rec))
+
+    def note_unmeasured_gaps(entry: dict, rec: dict) -> None:
+        # Listed in the PR as not verified, with why (DESIGN §9 *Changed
+        # lines no test executes are re-driven*). An evaluation that failed
+        # before settling its gaps measured none of them again.
+        if "gaps" in rec:
+            entry["unmeasured_gaps"] = [g for g in rec["gaps"]
+                                        if not g.get("checkable")]
+
+    def note_measured_lines(entry: dict, rec: dict) -> None:
+        # The latest evaluation that measured lines, kept apart from `last`:
+        # an evaluation that measured none closes none (DESIGN §9 *A
+        # measured gap stays open until a measurement closes it*).
+        if rec.get("measured"):
+            entry["measured_lines"] = {
+                "measured": True, "uncovered": rec.get("uncovered") or {},
+                "share": rec.get("share"),
+                "prods": list(rec.get("prods") or [])}
+
+    def lines_source(entry: dict, rec: dict) -> dict:
+        # Where `entry`'s open lines are read after `rec`: `rec` when it
+        # measured lines, else the latest evaluation that did.
+        return rec if rec.get("measured") else entry.get("measured_lines") \
+            or {}
+
+    def open_lines(entry: dict, rec: dict) -> dict:
+        # The changed lines still open after `rec`: its own when it measured
+        # lines, else those the latest measurement fired on.
+        src = lines_source(entry, rec)
+        return ((src.get("uncovered") or {})
+                if src is rec or lines_fire(src) else {})
+
+    def keep_lines(entry: dict, rec: dict) -> None:
+        entry["uncovered"] = open_lines(entry, rec)
+        if entry["uncovered"] and not rec.get("measured"):
+            entry["unmeasured_why"] = rec.get("why")
+        else:
+            entry.pop("unmeasured_why", None)
+
+    def decide_quiet(entry: dict, rec: dict, prior: dict | None) -> None:
+        # `rec` does not fire. What was measured open and `rec` did not
+        # measure again is still open: the lines when `rec` measured no
+        # lines, `prior`'s typed gaps when it settled none.
+        lines = {} if rec.get("measured") else open_lines(entry, rec)
+        gaps = open_gaps(prior) if prior and "gaps" not in rec else []
+        if lines or gaps:
+            entry.update(final="unmeasured", uncovered=lines,
+                         open_gaps=gaps, unmeasured_why=rec.get("why"))
+            return
+        entry["final"] = ("covered" if rec.get("measured") or any(
+            g.get("checkable") for g in rec.get("gaps") or [])
+            else "unmeasured")
+        entry["uncovered"] = rec.get("uncovered") or {}
+        entry.pop("open_gaps", None)
+        entry.pop("unmeasured_why", None)
 
     def decide_deferred(owner: str, rec: dict) -> None:
         # The owner's record is final: each producer it measured is decided
@@ -127671,18 +127757,19 @@ async def _redrive_uncovered_subtasks(
             if pe.get("final") != "deferred":
                 continue
             if not fires(prec):
-                pe["final"] = settled_final(prec)
+                decide_quiet(pe, prec, pe.get("last"))
             elif any(_owner_still_to_measure(st, o)
                      for o in pe["deferred"].get("owners") or []
                      if o != owner):
                 continue
             else:
                 pe["final"] = "untested"
+                keep_lines(pe, prec)
                 pe["open_gaps"] = open_gaps(prec)
                 log(f"  {p}: coverage — still firing on its planned test "
                     f"owner {owner}'s tree after the owner's rounds; listed "
                     "in the PR as untested")
-            pe["uncovered"] = prec.get("uncovered") or {}
+            note_unmeasured_gaps(pe, prec)
             pe["settled_by"] = owner
 
     pending = sorted(s for s, r in results.items()
@@ -127709,24 +127796,32 @@ async def _redrive_uncovered_subtasks(
         for s in pending:
             rec = recs[s]
             entry = records.setdefault(s, {"rounds": []})
+            # The evaluation this one replaces, as state holds it, so a
+            # resume decides against it too.
+            prior = entry.get("last")
             entry["last"] = rec
-            # Listed in the PR as not verified, with why (DESIGN §9 *Changed
-            # lines no test executes are re-driven*).
-            entry["unmeasured_gaps"] = [g for g in rec.get("gaps") or []
-                                        if not g.get("checkable")]
+            note_measured_lines(entry, rec)
+            note_unmeasured_gaps(entry, rec)
             owners = ([] if mine[s] or not fires(rec)
                       else _coverage_owners(leerie_dir, st, s))
             if not fires(rec) and not mine[s]:
-                entry["final"] = settled_final(rec)
-                entry["uncovered"] = rec.get("uncovered") or {}
+                decide_quiet(entry, rec, prior)
+                if "unmeasured_why" in entry:
+                    log(f"  {s}: coverage — could not be measured again "
+                        f"({_pr_entry(rec.get('why'))}); the gap last "
+                        "measured is listed in the PR")
             elif owners:
                 with _bound_subtask(leerie_dir, s):
                     base = await _ref_sha(_run_repo(st),
                                           _compute_run_branch(st.run_id))
                 entry["final"] = "deferred"
-                entry["deferred"] = {"owners": owners, "base": base,
-                                     "prods": list(rec.get("prods") or [])}
-                entry["uncovered"] = rec.get("uncovered") or {}
+                # The production files of the measurement its lines are
+                # from: the owner measures the producer's gap on them.
+                entry["deferred"] = {
+                    "owners": owners, "base": base,
+                    "prods": list(lines_source(entry, rec).get("prods")
+                                  or [])}
+                keep_lines(entry, rec)
                 entry["open_gaps"] = open_gaps(rec)
                 log(f"  {s}: coverage — not re-driven: its tests are planned "
                     f"for {', '.join(owners)}, measured on that tree when it "
@@ -127736,9 +127831,9 @@ async def _redrive_uncovered_subtasks(
                 continue
             else:
                 entry["final"] = "untested"
-                entry["uncovered"] = rec.get("uncovered") or {}
+                keep_lines(entry, rec)
                 entry["open_gaps"] = open_gaps(rec)
-                log(f"  {s}: coverage — {sum(len(v) for v in (rec.get('uncovered') or {}).values())} "
+                log(f"  {s}: coverage — {sum(len(v) for v in entry['uncovered'].values())} "
                     "changed line(s) still unexecuted and the re-drive "
                     "budget is spent; listed in the PR as untested")
             decide_deferred(s, rec)
@@ -127813,7 +127908,8 @@ async def _redrive_uncovered_subtasks(
                 if not reg:
                     st.data.pop("blocked", None)
             records[s]["final"] = "rolled_back"
-            records[s]["uncovered"] = recs[s].get("uncovered") or {}
+            keep_lines(records[s], recs[s])
+            records[s]["open_gaps"] = open_gaps(recs[s])
             records[s]["rolled_back"] = {"status": r.get("status"),
                                          "reason": _pr_entry(
                                              r.get("blocker")

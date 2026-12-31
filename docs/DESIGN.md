@@ -10589,9 +10589,13 @@ each present only when it has an entry:
   run rolled back, with why (§8 *A rollback says why*). Each is a limit on what the
   run measured, stated with its reason; the reviewer may check it, but
   nothing outside the repository is needed to.
-- `## Untested after re-drive` — changed lines that no test executes after
-  the coverage re-drive spent its rounds (§9 *Changed lines no test
-  executes are re-driven*). Listed, never a reason to draft.
+- `## Untested after re-drive` — every measured coverage gap the run did
+  not close: changed lines no test executes and reported test gaps still
+  open, after the coverage re-drive spent its rounds, after the planned
+  test owners it was deferred to, when it could not be measured again, or
+  when its round was rolled back, each with why (§9 *Changed lines no test
+  executes are re-driven*, *A measured gap stays open until a measurement
+  closes it*). Listed, never a reason to draft.
 - `## Integration content loss` — work a merge dropped (§6 *When
   integration cannot succeed*).
 - `## Repository merge checks still red` — the CI-parity checks confirmed
@@ -33380,6 +33384,30 @@ Two further disciplines sit at the §12 axis:
   kept but reverted) it fired on 1, and the typed gap on none of 16
   emissions.
 
+  **A measured gap stays open until a measurement closes it.** Unexecuted
+  lines a measurement found are closed only by a later measurement that
+  reads the lines again and no longer fires. A later measurement that is
+  unmeasured — no coverage tool in the view, a run the task forbids, a
+  measurement that failed — closes nothing, whatever else that evaluation
+  settled (a typed gap its scoped runner settled says nothing about the
+  lines). The subtask's coverage is then `unmeasured`, never `covered`,
+  and keeps the lines last measured with the typed reason the new
+  measurement gave; when the same evaluation still finds a typed gap open,
+  whatever it decides — another round, the spent budget, a deferral —
+  keeps those lines too, listed with that reason. A round that is rolled
+  back leaves the tree at the commit its firing measurement read, so its
+  gap stands too. So the PR's
+  "Untested after re-drive" lists every subtask whose coverage is not
+  `covered` and still holds a measured gap, each with why it is still
+  open: the rounds were spent, it was deferred to owners that did not
+  settle it, it could not be measured again ("unmeasured: <reason>"), or
+  its round was rolled back. A subtask that was never measured has no
+  measured gap here; its typed gaps are listed under "Not verified by this
+  run" as above. *Found 2026-12-31 (#1523):* a gap measured in round 1 whose
+  re-measurement the task forbade was recorded `unmeasured` with no lines,
+  and its subtask was listed nowhere in the PR; with a scoped runner
+  settling its typed gap it was recorded `covered`.
+
   Within one evaluation of a subtask's commit, a measurement the detector
   makes is identified by what it measures — the commit's tree, the test
   files as a set, the coverage scope as a set and the case filter — never
@@ -33426,7 +33454,10 @@ Two further disciplines sit at the §12 axis:
   so two owners never write the same test. When an owner's record is final,
   the producer is `covered` if the owner's last measurement of it no longer
   fires; otherwise it stays deferred while another of its owners is still
-  to be measured, and is `untested` once none is. A producer whose owners
+  to be measured, and is `untested` once none is; an owner's measurement
+  of it that is unmeasured closes nothing, and the producer keeps its own
+  measured lines, `unmeasured` with that reason (*A measured gap stays
+  open until a measurement closes it*). A producer whose owners
   never settle it (they end unconverged, accepted external, or the run
   stops first) stays deferred, and the PR lists its own measured lines
   under "Untested after re-drive" with the owners that did not settle them:

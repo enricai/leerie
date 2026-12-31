@@ -13310,16 +13310,39 @@ with no round or no branch):
   `unconverged_subtasks` entry dropped (`final: "rolled_back"`). Each
   round's worker time is charged to `redrive_spent_sec`.
 - `coverage_redrive[sid]` = `{rounds[{round, share, uncovered, gaps_open,
-  pre_sha}], drawn, last, final, uncovered, open_gaps?, unmeasured_gaps?,
-  rolled_back?}`
+  pre_sha}], drawn, last, measured_lines?, final, uncovered, open_gaps?,
+  unmeasured_gaps?, unmeasured_why?, rolled_back?}`
   (`drawn` the subtask's coverage counter; `unmeasured_gaps` the
-  evaluation's `checkable: false` gaps, listed by `_pr_not_verified` under
-  "Reported test gaps the run could not measure"); `final`
+  latest evaluation's `checkable: false` gaps — kept as they were when an
+  evaluation carries no `gaps` (it failed before settling them) — listed by
+  `_pr_not_verified` under "Reported test gaps the run could not
+  measure"); `final`
   is `covered` (nothing fires, and the lines were measured or a gap was
   checkable), `untested` (still firing with the budget
   spent — rendered under "Untested after re-drive", never `unconverged`),
-  `rolled_back`, `unmeasured`, or `deferred` (below). A set `final` skips
-  the subtask on resume.
+  `rolled_back` (with `open_gaps` the round's), `unmeasured`, or
+  `deferred` (below). A set `final` skips the subtask on resume.
+- A measured gap stays open until a measurement closes it (DESIGN §9 *A
+  measured gap stays open until a measurement closes it*).
+  `measured_lines` = `{measured, uncovered, share, prods}` of the latest
+  evaluation that was `measured`, kept beside `last` (an evaluation that
+  measured no lines does not replace it; in state, so a resume has it). A
+  record that does not fire is decided against it and against `prior`,
+  the record's `last` before this evaluation replaced it (for a deferred
+  producer, its own `measured_lines` and `last`): the lines
+  `measured_lines` fired on (`uncovered`, `share >=
+  coverage_uncovered_share`) when the new record is not `measured`, and
+  `prior`'s open checkable gaps when the new record carries no `gaps`, are
+  still open. If either is, `final` is
+  `unmeasured` — never `covered`, whatever gap the new record settled —
+  with `uncovered` / `open_gaps` those still open and `unmeasured_why` the
+  new record's `why`; otherwise `covered` / `unmeasured` as above, with the
+  new record's `uncovered`. Every other decision (`untested`, `deferred`,
+  `rolled_back`, and a deferred producer's `untested`) stores as
+  `uncovered` the lines still open after the new record — its own when
+  `measured`, else those `measured_lines` fired on — with `unmeasured_why`
+  the new record's `why` when they are `measured_lines`'; a `deferred`
+  record's `deferred.prods` comes from the same record as its lines.
 - A producer's gap goes to its planned test owner (DESIGN §9 *A producer's
   measured gap is settled by its planned test owner*).
   `_coverage_owners(leerie_dir, st, sid) -> list[str]` (sorted): the
@@ -13349,15 +13372,23 @@ with no round or no branch):
   files that count for nothing against its base, open gaps, and from round
   2 those in `NOT ADDRESSED`), and the round records `owned{producer:
   uncovered}`. When an owner's record gets a `final` (`rolled_back`
-  included), each `deferred` producer in its `owned` is decided: `covered`
-  / `unmeasured` as a record that does not fire; when it fires, left
+  included), each `deferred` producer in its `owned` is decided: as a
+  record that does not fire, against its own `last` (above); when it fires, left
   deferred while another of its `deferred.owners` may still measure it
   (`_owner_still_to_measure(st, o)`: no coverage `final`, status not
   `unconverged` / `accepted_external`), else `untested` with that record's
-  open gaps; `uncovered` the record's, `settled_by` the owner.
-  `_format_pr_end_state_section`'s "Untested after re-drive" lists a record
-  still `deferred` with its own `uncovered` / `open_gaps`, each line ending
-  " — deferred to <owners>, which did not settle it".
+  open gaps and `uncovered`; `unmeasured_gaps` the record's, `settled_by`
+  the owner.
+  `_format_pr_end_state_section`'s "Untested after re-drive" lists every
+  record whose `final` is set and is not `covered`, by its `uncovered` and
+  `open_gaps`, each line ending with why it is open
+  (`_coverage_open_why(rec)`): nothing for `untested`; " — deferred to
+  <owners>, which did not settle it" for one still `deferred` (its own
+  measured gap); " — unmeasured: <unmeasured_why>" for `unmeasured`;
+  " — its re-drive round ended <status> and was rolled back[: <reason>]"
+  for `rolled_back`; a line of `uncovered` under any other `final` whose
+  record has `unmeasured_why` adds " — unmeasured: <unmeasured_why>". A
+  record never measured holds no lines or open gaps and lists nothing.
 
 ### Typed blocker kinds — `_route_blocker_kind`
 
@@ -24553,7 +24584,7 @@ command line overrides it.
 | `symptom_findings` | dict[str, list[str]] | subtask id -> `check_symptom_evidence` findings, for subtasks whose plan entry declares `fixes_reported_symptom: true` (NOT those whose id begins `bugfix-`: ids are re-homed by plan merges and synthesised for verification-only work, so the prefix is not evidence a symptom exists) (DESIGN §9 *A stale finding is not a bug*). |
 | `added_tests` | dict[str, dict[str, dict]] | subtask id -> `{path: {blob, owners}}`: the test case files a subtask with planned test owners added, recorded as it settles complete (`_record_added_tests`) and read by those owners' `_superseded_candidates` (DESIGN §9 *A change's new tests have one planned owner*). |
 | `risk_register` | dict[str, list[dict]] | subtask id -> `_collect_subtask_risks` entries after `_verify_risk_paths` (`{kind, detail, where?, source, gap, where_paths[], where_paths_unverified?, settle_by?, resource?, simulated_interleaving?, evidence?, disposition?, addressed}`): every worker self-reported risk (typed `self_reported_risks`, `process_note` excluded, plus the `production_evidence.exercised == false` tier, typed `unverified_external` with its `resource` only when it names `unexercisable_resource`, else `test_missing`); entries the conformer's `risk_dispositions` cleared through a verifiable act carry `addressed: true` and the rest stay unaddressed (DESIGN §9 *Self-reported risk is routed, not read*). Accumulated over the subtask's passes by `_settle_subtask`, each pass's result carrying the disclosures of every earlier call on the branch in that settle — re-asks, continuations, retries in place (`_fold_risks`) — (earlier entries keep their place, open ones re-answered by each later conformer, an `evidence` entry replaced by the same source's next `production_evidence` report), restored with a rolled-back or undone re-drive round (`redrive_in_flight[sid].risks`) and popped by a fresh-subtask reset (DESIGN §9 *A subtask's risks outlive the pass that disclosed them*). Routed by `gap`: `unverified_external` with a non-empty `resource` (or `simulated_interleaving`) to the PR's "Needs human verification", grouped by that resource (an `unverified_external` entry stored with none, by an older leerie, is not rendered); `test_missing` / `test_weak` to the coverage re-drive. Also carries `integration_content_loss` entries (`_record_integration_loss`), rendered under the PR's "Integration content loss". |
-| `coverage_redrive` | dict[str, dict] | per-sid coverage re-drive record (`_redrive_uncovered_subtasks`, DESIGN §9 *Changed lines no test executes are re-driven*): `{rounds[{round, share, uncovered, gaps_open, pre_sha, owned?}], drawn, last, final, uncovered, open_gaps?, rolled_back?{status, reason}, deferred?{owners, base, prods}, settled_by?}` (`drawn`: the subtask's own coverage re-drive counter, capped by `coverage_redrive_rounds`, never the shared `redrive_rounds`); `last` is the latest `_measure_subtask_coverage` record plus its `gaps`, and on a planned test owner `owned{producer: record}`; `final` `covered` / `untested` / `rolled_back` / `unmeasured` / `deferred` (to planned test owners, DESIGN §9 *A producer's measured gap is settled by its planned test owner*; decided again when an owner's record is final), set once (the resume skip). |
+| `coverage_redrive` | dict[str, dict] | per-sid coverage re-drive record (`_redrive_uncovered_subtasks`, DESIGN §9 *Changed lines no test executes are re-driven*): `{rounds[{round, share, uncovered, gaps_open, pre_sha, owned?}], drawn, last, measured_lines?{measured, uncovered, share, prods}, final, uncovered, open_gaps?, unmeasured_gaps?, unmeasured_why?, rolled_back?{status, reason}, deferred?{owners, base, prods}, settled_by?}` (`drawn`: the subtask's own coverage re-drive counter, capped by `coverage_redrive_rounds`, never the shared `redrive_rounds`); `last` is the latest `_measure_subtask_coverage` record plus its `gaps`, and on a planned test owner `owned{producer: record}`; `final` `covered` / `untested` / `rolled_back` / `unmeasured` / `deferred` (to planned test owners, DESIGN §9 *A producer's measured gap is settled by its planned test owner*; decided again when an owner's record is final), set once (the resume skip); an `unmeasured` record keeps the gap last measured with `unmeasured_why` (DESIGN §9 *A measured gap stays open until a measurement closes it*). |
 | `existing_behaviour` | dict | the existing tests the run changed, run in their base form on the tree that ships, and on each tree a final-conformer round reads (`_check_existing_behaviour`, DESIGN §8 *What an existing test pins on the base holds on the tree that ships*): `{tree_sha, also[], base, before, after, files[], unsupported[], changed: [{id, file, message, line}], moved_literal?{id: [{literal, kind, ci, file, message_file, key}]}, causes?{id: [cause]}, run_form?{id: "" \| why}, cause_open?{id: [qid]}, cause_unkept?{id: why}, literal_restored?[{literal, file, qid}], task_required?[{id, file, message, line, item_index, probe_test_file, quote} \| {id, file, message, line, cause[], qids[]} \| {id, file, message, line, task_quote, term, item_index?, evidence_rounds?[]}], unmeasured[], unsettled[], verdict, unmeasured_reason?, error?, classify_pending?}`. `also`: the unchanged test-case files it ran as their own base form (`_unchanged_new_failure_files`), the record's reuse key beside `tree_sha`. `classify_pending`: True from the save that follows the measurement until `_base_form_classify` and `_base_form_questions` have run on it (DESIGN §8 *The record is saved before anything consumes it*); absent otherwise. `line`: the line of the base form the runner's failure names (`_evidence_line`), None when it names none. A `task_quote` row is moved by `_task_required_broken_cases` (DESIGN §8 *Every broken pinned case is judged against the task before anything restores it*) and listed by `_pr_tracked_test_lines` as "- existing test changed because the task asks for what it contradicts: `<id>` — line <n> fails, and the task says `<task_quote>`", followed, for a row with `evidence_rounds`, by " — re-drive round(s) <r1g0, …> kept it passing and were rolled back on required item <item_index>". `task_required`: the `changed` rows, and the `unsettled` ids, whose case `_redrive_task_required_cases(delivery_redrive)` names, moved there by `_existing_behaviour_task_required(st, rec) -> bool` (after the record is stored, on a fresh measurement and on a reused one alike; true when either list lost a case), `quote` the verdict's `quotes.independent`; a moved `unsettled` id becomes `{id, file, message: "", item_index, probe_test_file, quote}`, `file` the verdict's `file` (the task's change whichever way B* would settle it, so it is neither unmeasured nor "Not verified"; DESIGN §8 *What an existing test pins on the base holds on the tree that ships*, #532); `_pr_tracked_test_lines` lists each first under its file as "- existing test changed because required item <i> contradicts it: `<id>` — the item's probe `<file>` asserts `<quote>`", and nothing counts it. `changed` makes the run `unconverged` (`_decide_outcome`); `error`, `unmeasured` or another tree is a reason of `_unmeasured_on_shipping_tree`, and so is `unsettled` (after the task-required ids left it) on the tree that ships: "<n> case(s) of the existing tests the run changed were not settled against the base in their base form on the tree that ships within the B* budget: <ids> (<k> never rerun within the budget; <k> cut short by the budget; B* budget <s>s)", `<ids>` the first 5 then "(+<m> more)" (`_budget_unsettled_why` over `verdict` and `budget_sec`; DESIGN §9 step 4, #532). |
 | `task_contradiction_verdicts` | list | one `task_contradiction_judge` verdict per broken pinned case and evidence (`_task_contradiction_verdict`): `{case, file, status: exclusive\|both_can_hold\|unsettled, form?: "heldout", repo? (the bound alias, at several repositories), line, line_text, key, model, effort, code_files, evidence_items?[], evidence_rounds?[], evidence_defects?, item_index?, same_behaviour?, mutually_exclusive?, task_quote?, term?, explanation?, failures[]?, error?}`; reused by `key` (the case, its failing line, the base, the task, the evidence of rolled-back keep-both rounds, `_task_contradiction_evidence`, and the solution defects whose fix broke the case, `_task_contradiction_defect_evidence`), one with `error` asked again |
 | `probe_tradeoffs` | list | one `probe_tradeoff_judge` verdict per falsifier sample the gates confirmed while the ratchet's watched set was not empty (`_probe_tradeoff_verdict`, DESIGN §8 *A new probe that pulls against a kept probe is a trade-off, not unmet evidence*): `{key, item_index, item_text, case_name, assertion_quote, probe_test_file, status: pulls\|yields\|holds\|unsettled, model, effort, pairs[] (each with `line_side`, `probe_dir` and `withdraws_kept`), explanation?, error?}`; a `holds` verdict's `withdraws_kept` pairs withdrew the kept probe they name (`_probe_tradeoff_withdraw_kept`, DESIGN §8 point 5), whose items it lists as `withdrew[]` (each pair with its `id`, `kept_src_sha`, `same_line_as`, the agreed facts of `PROBE_TRADEOFF_SAMPLES` draws and each draw's own as `draws[]` (DESIGN §8 point 7) and, on a line already found the task's requirement, `line_settled_by` and `drawn_status`: DESIGN §8 *A line is settled once per item and kept probe, not once per probe file*); reused by `key` (the task, the probed item and both sides' probes), one with `error` asked again; rendered under the PR's `## Trade-offs between required items` |

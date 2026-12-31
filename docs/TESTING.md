@@ -7962,6 +7962,27 @@ listing removed (1), the producer not decided when the owner's record is
 final (5), the measurement's `scope` ignored (1), an owner in another
 repository taken (1).
 
+**A measured coverage gap stays open until a measurement closes it**
+(DESIGN §9 *A measured gap stays open until a measurement closes it*,
+#1523), in `tests/test_coverage_gap_stays_until_measured.py` (9), on the
+same harness, the re-measurement made unmeasured through the real
+forbidden-command gate (the task forbids `vitest run` once the round
+ends), and the PR text read from the real `_format_pr_end_state_section`.
+Lines measured in round 1 and not measured again stay on the PR, with
+"unmeasured: <reason>": when nothing else fires (`unmeasured`, never
+`covered`, even with a scoped runner settling the typed gap), when an open
+`test_weak` gap still fires and the budget is spent (`untested`, the gap's
+own line carrying no such note), on a deferred producer its owner could not
+measure, and after a resume (read from `measured_lines` in state); an
+evaluation that failed before settling its gaps keeps the open gap; a
+rolled-back round's lines are listed with the round's end. Two pin
+unchanged behaviour: a covered re-measurement lists nothing, and neither
+does a subtask never measured. On the code before the change 7 fail and
+those 2 pass. Mutations, each failing tests: `measured_lines` never kept
+(6), the prior evaluation ignored in the quiet decision (5), the old
+`untested` / `deferred` filter on the PR section (6), no unmeasured note on
+lines kept under another verdict (1).
+
 **The gating robustness kinds**, in `tests/test_solution_defects.py`:
 `external_contract_assumption` / `unrevalidated_precondition` pass the
 anti-gaming filter, render in the retry feedback, and the schema enum
