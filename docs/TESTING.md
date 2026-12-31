@@ -10368,7 +10368,8 @@ still carrying its probe. Resume, State reloaded from disk: a trade with no
 decision but a recorded verdict is decided with no call, a decided trade is
 not asked again, and one with no verdict at all is judged. A failing judge
 decides nothing and the case stays work. The pair builder on its own (a case
-not restored, or carried by another group's attempt, pairs nothing; a probe
+not restored pairs nothing, and one restored by a group no attempt handed it
+to pairs, #1528; a probe
 no fixer may see pairs but is never judged; an unreadable saved probe pairs
 nothing) and the recorder (once per case, item and key). All 9 fail on
 origin/main; with the round-start judging removed, or the pairing at the
@@ -10393,6 +10394,34 @@ undecided trades, sorted, items joined; a case not in `changed`, a
 task-required trade and a probe no fixer may see named nowhere). The 6 fail
 on origin/main; with the end-of-loop judging removed 5 fail, with the
 contest re-decision removed 1, with the pass-start judging removed 1.
+
+`tests/test_redrive_unhanded_base_form_restore.py` (6 tests; DESIGN §8 *A
+restore is the group's whoever was handed the case*, #1528, the #750 class),
+through the real `_run_delivery_redrive` on the base-form World with a test
+the run wrote (`_keeping_world`), the case past its two base-form attempts
+(`_spent`: it rides along) and a residual solution defect open, so the one
+group is handed the defect only; stubbed `claude_p`, `_base_form_regressions`
+and the ratchet's IDs. A commit that restores the riding case: the group's
+`base_form_fixed` is `[CASE_A]`, the licence question and the follow-up's note
+name it, `run_test_change.base_cases` is `[CASE_A]`, the round is kept with
+the base restored and the run's test agreeing, the file's `fixed` gains it
+through an attempt `{round 1, group 0, handed: false, cases: [], kept}` while
+`_redrive_base_form_tries` stays 2 and nothing rides any more, and
+`_near_before_gate` is never called. A follow-up that `git revert`s its
+group's commit (the live shape): `base_form_given_back` `[CASE_A]`,
+`run_test_change.void` "gave back existing test case(s)…", rolled back to the
+start, nothing fixed. A commit that leaves the case failing, and one whose
+start already passed it, restore nothing (mode 1 not narrowed). A
+follow-up whose base-form check gives no verdict on its commit is void too,
+recorded `base_form_unmeasured_on_follow_up` with a "could not be measured"
+reason, never as a case given back. Plus
+`_redrive_base_form_measured_notes` on its own. All 6 fail on origin/main;
+with the base-form step gated on `bf_live` again, 5 fail; with the void
+removed, 2; with the near-first gate on `bf_live`, the credit attempt
+dropped, or the start measured only for handed notes, 1 each.
+`tests/test_base_form_flip_trade.py`'s pair builder now pairs a case a group
+restored whatever it was handed (its third case, rolled back by a group no
+attempt handed it to, pairs).
 
 `tests/test_probe_tradeoff_settled.py` (5 tests; DESIGN §8 *A line is
 settled once per item and kept probe, not once per probe file*, #925),
