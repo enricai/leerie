@@ -231,18 +231,6 @@ def test_a_strict_gate_a_round_measured_is_read_by_the_final_pass(
     w = _world(leerie, tmp_path, monkeypatch, checks=[STRICT_GATE])
     w["st"].data["ci_parity"]["prepare_sec"] = 7.0
     assert leerie._ci_recorded_sec(w["st"]) == 1006.0
-    # The round's start, its reading kept by the round before (a start no
-    # record holds is measured: DESIGN §8 *A kept repair never narrows what
-    # a merge check examines*).
-    real_tree = leerie._ci_tree
-
-    async def tree_of(st, sha, where=None):
-        return "f" * 40 if sha == "0" * 40 else await real_tree(st, sha, where)
-    monkeypatch.setattr(leerie, "_ci_tree", tree_of)
-    leerie._ci_remember(w["st"], "f" * 40, {leerie._ci_result_id(
-            STRICT_GATE): {
-        "rc": 0, "passed": True, "dirty": False, "timed_out": False,
-        "duration_sec": 1.0}}, "repair r0")
     out = asyncio.run(leerie._ci_round_regressions(
         w["st"], w["caps"], tmp_path, "0" * 40, w["head"], label="r1"))
     assert out["broke"] == []

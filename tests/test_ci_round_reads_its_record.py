@@ -33,12 +33,6 @@ def _st(leerie, tmp_path, held: dict[str, bool]):
     st = leerie.State(tmp_path / "s", "r", repo_root=tmp_path)
     st.data["ci_parity"] = {"base_sha": "0" * 40,
                             "checks": [dict(BUILD), dict(SMOKE), dict(LINT)]}
-    # The round's start, read from its record as the round before kept it
-    # (DESIGN §8 *A kept repair never narrows what a merge check examines*
-    # measures a start no record holds).
-    leerie._ci_remember(st, TREE[PRE], {
-        i: {"rc": 0, "passed": True, "dirty": False, "duration_sec": 2.0}
-        for i in ("build", "smoke", "lint")}, "repair r1g0")
     if held:
         leerie._ci_remember(st, TREE[POST], {
             i: {"rc": 0 if ok else 1, "passed": ok, "dirty": False,

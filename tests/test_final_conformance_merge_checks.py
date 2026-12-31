@@ -56,6 +56,10 @@ def _drive(leerie, env, monkeypatch, fixes: list[bool]) -> list[str]:
     prompts: list[str] = []
 
     async def conformer(**kw):
+        if kw["schema_key"] == "check_narrowing":
+            # The final tree's diff, read for a change that narrows a merge
+            # check: these rounds narrow none.
+            return {"narrowing": []}
         prompts.append(kw["user_prompt"])
         if fixes[len(prompts) - 1]:
             _commit(env, {"src/a.txt": "fine\n"})

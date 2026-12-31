@@ -83,9 +83,9 @@ DEFAULTS = {
     # §9 *A check's diagnostics are compared only from a whole reading*):
     # MODEL_DEFAULT.
     "ci_reading": "sonnet",
-    # Reads a round's diff for the changes that narrow a merge check (DESIGN
-    # §8 *A kept repair never narrows what a merge check examines*):
-    # MODEL_DEFAULT.
+    # Reads a change's diff for the changes that narrow a merge check
+    # (DESIGN §8 *A merge check's coverage on the shipped tree is never
+    # narrower than on the base*): MODEL_DEFAULT.
     "check_narrowing": "sonnet",
     # The report-bounded scope judge (DESIGN §8 *A task that points at a
     # report is bounded by the report's own scenarios*): MODEL_DEFAULT.

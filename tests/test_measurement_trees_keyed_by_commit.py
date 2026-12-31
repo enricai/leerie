@@ -138,13 +138,6 @@ def test_a_commit_is_installed_from_nothing_once_whoever_measures_it(
     _commit(pool, {"src/b.txt": "fine\n"})
     c1 = _head(pool)
     c1_tree = _git(pool["staging"], "rev-parse", "HEAD^{tree}")
-    # The round's start, its reading kept as a run's final CI-parity pass
-    # keeps it before any round (a start no record holds is measured: DESIGN
-    # §8 *A kept repair never narrows what a merge check examines*).
-    rec, = pool["st"].data["ci_parity"]["checks"]
-    leerie._ci_remember(pool["st"], base_tree, {leerie._ci_result_id(rec): {
-        "rc": 0, "passed": True, "dirty": False, "timed_out": False,
-        "duration_sec": 1.0}}, "the final pass")
     out = _run(leerie._ci_round_regressions(
         pool["st"], pool["caps"], pool["staging"], base, c1, label="r1"))
     assert out["broke"] == [], out

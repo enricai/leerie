@@ -82,6 +82,10 @@ def _with_merge_check(tmp_path, ci_command: str):
                    "step": ""},
         "coverage": {"summary_path": "", "config_file": "",
                      "thresholds": []}}]}] * 4
+    # Every measured tree's diff is read for a change that narrows a
+    # merge check (DESIGN §8 *A merge check's coverage on the shipped
+    # tree is never narrower than on the base*); this run narrows none.
+    script["check_narrowing"] = [{"narrowing": []}] * 8
     return repo, script
 
 
