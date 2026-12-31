@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,6 +28,12 @@ PIN = "src/a.test.ts"
 CASE_A = "src/a.test.ts :: pins the budget"
 CASE_B = "src/a.test.ts :: pins the ceiling"
 CASE_C = "src/a.test.ts :: pins the floor"
+
+
+def _in_run(rec: dict) -> tuple:
+    """`(st, rec)` for a re-drive record outside a world: a run whose state
+    holds `rec` as its `delivery_redrive` and nothing else."""
+    return SimpleNamespace(data={"delivery_redrive": rec}), rec
 
 
 def _world(leerie, tmp_path, monkeypatch, cases=(CASE_A,)):
@@ -150,7 +157,7 @@ def test_a_case_neither_round_keeps_stays_a_change(leerie, tmp_path,
                                                      "rolled_back"]
     assert d["fixed"] == [] and _git(w.staging, "rev-parse", "HEAD") == start
     assert leerie._redrive_base_form_open(
-        w.st.data["delivery_redrive"]) == []
+        w.st, w.st.data["delivery_redrive"]) == []
     leerie._decide_outcome(w.st, any_commits=True)
     assert any("existing_behaviour_changed" in r and CASE_A in r
                for r in w.st.data["outcome_reasons"])
@@ -212,13 +219,13 @@ def test_an_interrupted_attempt_is_replaced_not_counted(leerie):
     leerie._redrive_base_form_attempt(rec, rec["base_form_open"], rnd=1,
                                       group=0, model="sonnet", effort="low")
     # Cut short: the same first attempt is offered again, not an escalation.
-    (n,) = leerie._redrive_base_form_open(rec)
+    (n,) = leerie._redrive_base_form_open(*_in_run(rec))
     assert not n.get("escalation")
     leerie._redrive_base_form_attempt(rec, [n], rnd=2, group=0,
                                       model="sonnet", effort="low")
     assert len(rec["base_form_driven"]["k"]["attempts"]) == 1
     leerie._redrive_base_form_settled(rec, [n], {"no_change": True})
-    (e,) = leerie._redrive_base_form_open(rec)
+    (e,) = leerie._redrive_base_form_open(*_in_run(rec))
     assert e["escalation"] and e["cases"] == [CASE_A]
 
 
@@ -877,7 +884,7 @@ def test_a_flip_rollback_unkeeps_the_groups_base_form_attempt(leerie):
     leerie._redrive_base_form_attempt(rec, [n], rnd=1, group=0,
                                       model="sonnet", effort="low")
     leerie._redrive_base_form_settled(rec, [n], {"base_form_fixed": [CASE_A]})
-    (e,) = leerie._redrive_base_form_open(rec)
+    (e,) = leerie._redrive_base_form_open(*_in_run(rec))
     leerie._redrive_base_form_attempt(rec, [e], rnd=2, group=1,
                                       model="opus", effort="high")
     leerie._redrive_base_form_settled(rec, [e], {"base_form_fixed": [CASE_B]})
@@ -1027,20 +1034,22 @@ def test_what_rides_along_is_what_two_attempts_left_failing(leerie,
                           "reopened": list(reopened)}}}
     # Not spent: no attempt, one attempt, or one finished and one cut off.
     for a in ([], done[:1], [*done[:1], {"outcome": "interrupted"}]):
-        assert leerie._redrive_base_form_riding(rec(a)) == []
+        assert leerie._redrive_base_form_riding(*_in_run(rec(a))) == []
     # Spent: a fixed case stays fixed, unless a later group broke it again.
-    (n,) = leerie._redrive_base_form_riding(rec(done, fixed=[CASE_A]))
+    (n,) = leerie._redrive_base_form_riding(
+        *_in_run(rec(done, fixed=[CASE_A])))
     assert (n["cases"], n["messages"]) == (
         [CASE_B, case_c], [f"m-{CASE_B[-5:]}", f"m-{case_c[-5:]}"])
     assert "escalation" not in n and n["key"] == note["key"]
     (n,) = leerie._redrive_base_form_riding(
-        rec(done, fixed=[CASE_A, CASE_B], reopened=[CASE_A]))
+        *_in_run(rec(done, fixed=[CASE_A, CASE_B], reopened=[CASE_A])))
     assert n["cases"] == [CASE_A, case_c]
     # A case a required item's probe contradicts is task-required: it is
     # changed, never kept, so it does not ride along.
     monkeypatch.setattr(leerie, "_redrive_task_required_cases",
                         lambda r: {case_c: {}})
-    (n,) = leerie._redrive_base_form_riding(rec(done, fixed=[CASE_A]))
+    (n,) = leerie._redrive_base_form_riding(
+        *_in_run(rec(done, fixed=[CASE_A])))
     assert n["cases"] == [CASE_B]
     assert leerie._redrive_base_form_riding(
-        rec(done, fixed=[CASE_A, CASE_B])) == []
+        *_in_run(rec(done, fixed=[CASE_A, CASE_B]))) == []

@@ -597,7 +597,7 @@ def test_a_break_past_its_files_budget_is_what_the_outcome_reads(
         (sorted([CASE_B, PIN_C]), True), ([CASE_A], True)]
     assert d["attempts"][2]["fixed"] == [] and not g3.get("base_form_fixed")
     assert d["reopened"] == [CASE_A]
-    assert leerie._redrive_base_form_open(rec) == []
+    assert leerie._redrive_base_form_open(w.st, rec) == []
     # Phase 5's last measurement before the outcome.
 
     async def no_classify(*a, **kw):

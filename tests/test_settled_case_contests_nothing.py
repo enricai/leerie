@@ -18,6 +18,7 @@ when the run settles one of its cases, and lifted when none is left.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 from tests.conftest import run_git_out as _git
 from tests.test_shown_probe_contest import (  # noqa: F401  (fixture import)
@@ -189,6 +190,11 @@ def _repo(tmp_path):
     return repo, revs
 
 
+def _in_run(rec: dict) -> SimpleNamespace:
+    """A run whose state holds `rec` as its `delivery_redrive`."""
+    return SimpleNamespace(data={"delivery_redrive": rec})
+
+
 def _run_contest(rev: str, *extra: dict) -> dict:
     return {"item_index": 4, "probe_test_file": "p.py",
             "tests": [{"id": "t.py::c", "file": "t.py", "rev": rev,
@@ -209,7 +215,8 @@ def test_redecide_matches_a_run_written_case_on_its_text(
     # Settled at r1, contested at r2: the same text — lifted.
     rec = {"contested_probes": [_run_contest(r2)],
            "contradiction_verdicts": [_run_verdict(r1)]}
-    assert leerie._redrive_redecide_contests(None, rec, rnd=3, gi=1) == [4]
+    assert leerie._redrive_redecide_contests(
+        _in_run(rec), rec, rnd=3, gi=1) == [4]
     assert rec["contested_probes"] == []
     assert rec["contests_lifted"] == [{
         "item_index": 4, "probe_test_file": "p.py", "cases": ["t.py::c"],
@@ -217,12 +224,14 @@ def test_redecide_matches_a_run_written_case_on_its_text(
     # Contested at r3, whose text differs: that verdict says nothing of it.
     rec = {"contested_probes": [_run_contest(r3)],
            "contradiction_verdicts": [_run_verdict(r1)]}
-    assert leerie._redrive_redecide_contests(None, rec, rnd=3, gi=1) == []
+    assert leerie._redrive_redecide_contests(
+        _in_run(rec), rec, rnd=3, gi=1) == []
     assert [t["rev"] for t in rec["contested_probes"][0]["tests"]] == [r3]
     # Not task-required (the resolver said no): nothing changes.
     rec = {"contested_probes": [_run_contest(r2)],
            "contradiction_verdicts": [_run_verdict(r1, "no")]}
-    assert leerie._redrive_redecide_contests(None, rec, rnd=3, gi=1) == []
+    assert leerie._redrive_redecide_contests(
+        _in_run(rec), rec, rnd=3, gi=1) == []
     assert len(rec["contested_probes"]) == 1
 
 
@@ -244,7 +253,8 @@ def test_redecide_keeps_a_contest_over_the_cases_still_in_question(leerie):
                # A run-written verdict never settles a base form.
                {"case": "a.py::open", "item_index": 0, "status": "exclusive",
                 "form": "run", "rev": "r", "intent_decision": "yes"}]}
-    assert leerie._redrive_redecide_contests(None, rec, rnd=2, gi=0) == []
+    assert leerie._redrive_redecide_contests(
+        _in_run(rec), rec, rnd=2, gi=0) == []
     first, second, third = rec["contested_probes"]
     assert first["tests"] == [base_open]
     assert second is own

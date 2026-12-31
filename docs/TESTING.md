@@ -16366,6 +16366,39 @@ passes on both). Mutation-checked, each undone alone (tests turned red): the
 every-pass merge put back to the first pass only (1), the round's
 `pre_existing` cases never measured (1), the budget counted per file (2), and riding notes filtered by a live key again (1).
 
+## The run has one task-required set (#1518)
+
+`tests/test_one_task_required_set.py` pins DESIGN §8 *The run has one
+task-required set* through the real `_run_delivery_redrive` on the base-form
+World (`tests/test_base_form_redrive.py`), only the base-form measurement and
+`claude_p` stubbed. Each test settles the case by one route alone, so a reader
+that skips that route is caught:
+- a case phase 5's task-contradiction judge ruled `exclusive`
+  (`task_contradiction_verdicts` only), which a round's base-form check reads
+  `pre_existing` and the base passes, is not readmitted: one group, no note
+  names it, no `base_form_joined`;
+- the converse, as strictly: `both_can_hold`, an unverified answer, and an
+  `exclusive` on a held-out control file (`form: "heldout"`) leave it
+  base-form work, joined and handed to the next group;
+- a base-form cause's ruling (an `existing_behaviour.task_required` row with
+  `qids`, no verdict) keeps it out the same way;
+- open work an earlier pass left, carried once: `exclusive` gets no opus
+  escalation, `both_can_hold` does; carried twice: `exclusive` rides with no
+  group, `both_can_hold` with every one;
+- the set read back alone from the saved `state.json` (resume) gives the same
+  offers, escalation and riding notes;
+- `_task_required_cases` names each route's case and no run-written or
+  held-out form's; a recorded contest over a phase-5 `exclusive` case is
+  lifted, a `both_can_hold` one is not;
+- at several repositories a verdict records its bound alias, and another
+  repository's verdict settles nothing.
+
+Fail on origin/main 9a7f50698 before the fix (9 of 14; the 5 controls pass on
+both). Mutation-checked, each undone alone (tests turned red): the base-form
+readers back to the re-drive's own verdicts (5), the held-out exclusion
+dropped (2), the contest re-decision back to the re-drive's own verdicts (1),
+the repository filter dropped (1), the verdict's `repo` not recorded (1).
+
 ## A test run whose report records no test is no verdict
 
 `tests/test_a_run_that_ran_no_test.py` (#559) runs on the same real path

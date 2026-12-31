@@ -19,7 +19,8 @@ from __future__ import annotations
 import json
 
 from tests.conftest import run_git_cwd_first_stdout as _git
-from tests.test_base_form_redrive import CASE_A, CASE_B, PIN, _note, _world
+from tests.test_base_form_redrive import (CASE_A, CASE_B, PIN, _in_run,
+                                         _note, _world)
 
 OTHER = "src/other.test.ts"
 CASE_O = "src/other.test.ts :: pins the floor"
@@ -156,21 +157,21 @@ def test_the_attempt_budget_is_counted_per_case(leerie):
     def rec(attempts):
         return {"base_form_open": [note], "base_form_driven": {
             note["key"]: {"attempts": attempts, "fixed": []}}}
-    (n,) = leerie._redrive_base_form_open(rec(spent))
+    (n,) = leerie._redrive_base_form_open(*_in_run(rec(spent)))
     assert n["cases"] == [case_c] and "escalation" not in n
     assert n["messages"] == [f"m-{case_c[-5:]}"]
-    (r,) = leerie._redrive_base_form_riding(rec(spent))
+    (r,) = leerie._redrive_base_form_riding(*_in_run(rec(spent)))
     assert r["cases"] == [CASE_A, CASE_B]
     once = [*spent, {"cases": [case_c], "outcome": "no_change"}]
-    (n,) = leerie._redrive_base_form_open(rec(once))
+    (n,) = leerie._redrive_base_form_open(*_in_run(rec(once)))
     assert n["cases"] == [case_c] and n["escalation"] is True
     # An interrupted attempt does not count.
     cut = [*spent, {"cases": [case_c], "outcome": "interrupted"}]
-    (n,) = leerie._redrive_base_form_open(rec(cut))
+    (n,) = leerie._redrive_base_form_open(*_in_run(rec(cut)))
     assert n["cases"] == [case_c] and "escalation" not in n
     twice = [*once, {"cases": [case_c], "outcome": "rolled_back"}]
-    assert leerie._redrive_base_form_open(rec(twice)) == []
-    (r,) = leerie._redrive_base_form_riding(rec(twice))
+    assert leerie._redrive_base_form_open(*_in_run(rec(twice))) == []
+    (r,) = leerie._redrive_base_form_riding(*_in_run(rec(twice)))
     assert r["cases"] == [CASE_A, CASE_B, case_c]
 
 
@@ -183,11 +184,11 @@ def test_a_pass_merge_reopens_a_fixed_case_its_check_finds_failing(leerie):
            "base_form_driven": {note["key"]: {
                "fixed": [CASE_A],
                "attempts": [{"cases": [CASE_A], "outcome": "kept"}]}}}
-    assert leerie._redrive_base_form_open(rec) == []
+    assert leerie._redrive_base_form_open(*_in_run(rec)) == []
     joined = leerie._redrive_base_form_merge(rec, [note])
     assert joined == []
     assert rec["base_form_driven"][note["key"]]["reopened"] == [CASE_A]
-    (n,) = leerie._redrive_base_form_open(rec)
+    (n,) = leerie._redrive_base_form_open(*_in_run(rec))
     assert n["cases"] == [CASE_A] and n["escalation"] is True
 
 
