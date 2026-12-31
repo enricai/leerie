@@ -111522,35 +111522,61 @@ def _own_defect_hand_back(rec: dict, vrec: dict, head: str, own: list[dict],
                                            str(vrec["pre_sha"]))}
 
 
+def _own_defects_rewritten(st: "State", ge: dict, own: list[dict],
+                           head: str) -> list[str]:
+    """The keys of the own defects `own`, judged on `head`, that a commit of
+    the group's repair wrote (DESIGN §8 *Written anew means written by the
+    repair*; #1534): the repair's commits are those after the commit its
+    first own-defect hand-back was judged on (`own_defect_reasks[0]`'s
+    `post_sha`..`head`), and a defect is theirs by `_defect_writers`, the
+    attribution rule 1 uses. Read from git each time: a resume decides the
+    same."""
+    rng = f"{ge['own_defect_reasks'][0]['post_sha']}..{head}"
+    git_args = _git_at(_run_repo(st))
+    return [_solution_defect_key(d) for d in own
+            if _defect_writers(git_args, head, d, rng)]
+
+
 def _own_defect_settle(rec: dict, ge: dict, vrec: dict,
                        own: list[dict],
-                       at: Mapping[str, str] | None = None) -> None:
-    """The own defects `own` the judgment of a round given them back once
-    still reports: each the round attempted is a conflict for a person (rule
-    5), paired with each note the round was handed, never handed again
+                       at: Mapping[str, str] | None = None, *,
+                       rewritten: Collection[str]) -> list[dict]:
+    """The own defects `own` the judgment of a round given its own defects
+    back still reports: each the round attempted is a conflict for a person
+    (rule 5), paired with each note the round was handed, never handed again
     (DESIGN §8 *A defect the group's own lines introduce is judged, and
     given back, in the round*: *A repeat is a conflict, not another round —
     and only an attempt repeats*; #1121, #1144) — with the group itself
-    (`r<n>g<i>`) when it was handed no note. An own defect is attempted when
-    the group's answer to it (`defect_answers`) is `fixed`, or when the
-    hand-back never named it (the repair wrote it anew); any other answer is
-    no attempt — `in_run_test` is `_redrive_run_test_decisions`'
-    question, a claim the adjudication's, `not_attempted` leaves it open.
-    A hand-back that failed showed the worker nothing: no attempt. `at`
-    names each where its code is on the round's commit (`_defects_at`); the
-    conflict keeps its defects' rows and the keys it was handed, so the
-    outcome names each on the tree that ships (`_redrive_conflict_text`;
-    #1481)."""
-    entry = ge["own_defect_reasks"][-1]
-    if entry.get("error"):
-        return
+    (`r<n>g<i>`) when it was handed no note. A handed own defect is
+    attempted when the group's answer to it (`defect_answers`) is `fixed`;
+    any other answer is no attempt — `in_run_test` is
+    `_redrive_run_test_decisions`' question, a claim the adjudication's,
+    `not_attempted` leaves it open. One no hand-back named is attempted when
+    a commit of the repair wrote it (its key in `rewritten`,
+    `_own_defects_rewritten`); else no worker was shown it and no repair
+    wrote it — a judgment missed lines the round's drive wrote — and it is
+    returned, owed its first hand-back (*Written anew means written by the
+    repair*; #1534). A last hand-back that failed showed the worker nothing:
+    no attempt, nothing owed (`[]`). `at` names each where its code is on
+    the round's commit (`_defects_at`); the conflict keeps its defects' rows
+    and the keys it was handed, so the outcome names each on the tree that
+    ships (`_redrive_conflict_text`; #1481)."""
+    reasks = ge["own_defect_reasks"]
+    if reasks[-1].get("error"):
+        return []
+    named = {k for e in reasks if not e.get("error") for k in e["defects"]}
     answers = ge.get("defect_answers") or {}
-    own = [d for d in own
-           if _solution_defect_key(d) not in entry["defects"]
-           or (answers.get(_solution_defect_key(d)) or {}).get("answer")
-           == "fixed"]
+
+    def attempted(d: dict) -> bool:
+        key = _solution_defect_key(d)
+        if key in named:
+            return (answers.get(key) or {}).get("answer") == "fixed"
+        return key in rewritten
+    owed = [d for d in own if _solution_defect_key(d) not in named
+            and _solution_defect_key(d) not in rewritten]
+    own = [d for d in own if attempted(d)]
     if not own:
-        return
+        return owed
     rnd, gi = int(vrec["round"]), int(vrec["group"])
     keys = [_solution_defect_key(d) for d in own]
     handed = sorted({str(n["key"]) for n in vrec["live"] if n.get("key")})
@@ -111573,6 +111599,7 @@ def _own_defect_settle(rec: dict, ge: dict, vrec: dict,
         if c_["item_index"] not in already:
             contests.append(c_)
             log("  WARNING: delivery re-drive: " + _redrive_contest_text(c_))
+    return owed
 
 
 # How much of an own defect's concrete case an `own_defect` contest keeps:
@@ -119286,8 +119313,19 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     {"sha": post_sha, "keys": [_solution_defect_key(d)
                                                for d in judged["own"]]}]
                 if ge.get("own_defect_reasks"):
-                    _own_defect_settle(rec, ge, vrec, judged["own"],
-                                       judged.get("at"))
+                    # A row no hand-back named that no repair wrote was
+                    # shown to no worker: it is given back, never settled
+                    # (DESIGN §8 *Written anew means written by the
+                    # repair*; #1534).
+                    fresh = _own_defect_settle(
+                        rec, ge, vrec, judged["own"], judged.get("at"),
+                        rewritten=await _off_loop(
+                            _own_defects_rewritten, st, ge, judged["own"],
+                            post_sha))
+                    if fresh:
+                        back = _own_defect_hand_back(
+                            rec, vrec, post_sha, fresh, judged["reported"],
+                            judged.get("at"))
                 else:
                     back = _own_defect_hand_back(
                         rec, vrec, post_sha, judged["own"],

@@ -112,11 +112,16 @@ def _answer(w, leerie, answer: dict, kind: str = "defect") -> None:
     asyncio.run(asked("note", kind))
 
 
-def _settle(w, leerie, own: list[dict] | None = None) -> None:
-    """The settle of the commit's judgment, which reports `own` (by
-    default the handed defect, still there)."""
-    leerie._own_defect_settle(w.rec, w.ge, w.drive,
-                              [dict(DEFECT)] if own is None else own)
+def _settle(w, leerie, own: list[dict] | None = None) -> list[dict]:
+    """The settle of the judgment of the repo's HEAD, which reports `own`
+    (by default the handed defect, still there), with what the repair's
+    own commits wrote read from git (`_own_defects_rewritten`); returns the
+    rows owed a first hand-back."""
+    own = [dict(DEFECT)] if own is None else own
+    head = run_git_repo_first(w.repo, "rev-parse", "HEAD").stdout.strip()
+    return leerie._own_defect_settle(
+        w.rec, w.ge, w.drive, own,
+        rewritten=leerie._own_defects_rewritten(w.st, w.ge, own, head))
 
 
 def test_an_in_run_test_hand_back_is_the_run_test_question_not_a_conflict(
@@ -185,18 +190,53 @@ def test_a_fixed_answer_on_the_judged_commit_is_a_conflict(
 def test_only_attempts_and_new_defects_repeat(leerie, world, answer,
                                               conflicted):
     """A hand-back that committed is judged again, and that judgment
-    reports the handed defect and one the repair wrote anew. The handed
+    reports the handed defect and one the repair's own commit wrote anew
+    (NEW's line, blamed to the commit after the hand-back's). The handed
     defect is a conflict only when answered `fixed`; the new one, which no
     one was shown, is one whatever the answer."""
     w = world
     extra = ({"test_file": TEST_REL, "start_line": 2, "end_line": 4}
              if answer == "in_run_test" else {})
     _answer(w, leerie, {"answer": answer, **extra})
+    _commit(w.repo, CODE_REL,
+            "export function match(v, by) {\n"
+            "  return by === 'code' ? v.code : v;\n"
+            "  if (by === 'flag2') return v;\n}\n", "repair")
     new_key = leerie._solution_defect_key(NEW)
-    _settle(w, leerie, [dict(DEFECT), dict(NEW)])
+    assert _settle(w, leerie, [dict(DEFECT), dict(NEW)]) == []
     [c] = w.rec["conflicts"]
     want = [w.key, new_key] if conflicted == "both" else [new_key]
     assert c["pairs"] == [[k, "item-0"] for k in want]
+
+
+def test_a_defect_no_repair_wrote_and_no_worker_saw_is_given_back(
+        leerie, world):
+    """#1534: the judgment after the hand-back reports, for the first time,
+    a defect on lines the ROUND's commit wrote (before the hand-back),
+    which the repair's own commit never touched. Its worker never saw it
+    and no repair wrote it: it is no conflict, and it is returned — owed its
+    first hand-back — while the handed defect answered `fixed` still is."""
+    w = world
+    _answer(w, leerie, {"answer": "fixed"})
+    # The repair commits, touching only a line after the round's.
+    _commit(w.repo, CODE_REL,
+            "export function match(v, by) {\n"
+            "  return by === 'code' ? v.code : v;\n"
+            "  // repaired\n}\n", "repair")
+    missed = {**NEW, "where": f"{CODE_REL}:2", "line": 2,
+              "concrete_case": "the round's own second branch"}
+    missed_key = leerie._solution_defect_key(missed)
+    head = run_git_repo_first(w.repo, "rev-parse", "HEAD").stdout.strip()
+    # Over the whole round its line is the round's own ...
+    assert leerie._defect_writers(leerie._git_at(leerie._run_repo(w.st)),
+                                  head, missed, f"{w.pre}..{head}")
+    # ... but not the repair's.
+    assert leerie._own_defects_rewritten(w.st, w.ge, [missed], head) == []
+    owed = _settle(w, leerie, [dict(DEFECT), missed])
+    assert [leerie._solution_defect_key(d) for d in owed] == [missed_key]
+    [c] = w.rec["conflicts"]
+    assert c["pairs"] == [[w.key, "item-0"]]
+    assert missed_key not in leerie._redrive_conflicted(w.rec)
 
 
 def test_every_re_ask_answers_into_the_group_record(leerie, world):

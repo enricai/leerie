@@ -4037,7 +4037,7 @@ removed the cap-1 test of `tests/test_redrive_defect_continuation.py` fails
 
 ### Every re-ask answers into the group's record; only an attempt repeats (#1144)
 
-`tests/test_redrive_hand_back_answers.py` (8 tests) pins DESIGN §8
+`tests/test_redrive_hand_back_answers.py` (9 tests) pins DESIGN §8
 *Delivery re-drive* rule 1 (every re-ask of a group's worker answers into
 its one record) and *A repeat is a conflict, not another round — and only an
 attempt repeats*. Real git (the run's own repository: a run-added test, the
@@ -4053,8 +4053,11 @@ question is asked of exactly those lines
 (`intent-run-test-defect-<key>-…`, `run_test_notes` written);
 `not_attempted` and `already_fixed` record nothing; `fixed` on the judged
 commit is a conflict paired with the round's note; when the judgment also
-reports a defect the repair wrote anew, the handed defect is a conflict only
-when answered `fixed`, and the new one always; a merge-check
+reports a defect the repair's own commit wrote anew (a commit after the
+hand-back's, real git), the handed defect is a conflict only when answered
+`fixed`, and the new one always; a defect no hand-back named on a line the
+round's commit wrote before the hand-back is no conflict and is returned,
+owed its first hand-back (#1534); a merge-check
 re-ask's answers replace the group's for every key it was shown, its own
 defects included, and drop a key it was not. On origin/main all 8 fail (no
 `_redrive_answering_reasker`), and 2 of the 4 in
@@ -4062,6 +4065,24 @@ defects included, and drop a key it was not. On origin/main all 8 fail (no
 answer filter removed, 5 of these and 1 of those fail; the reasker blind to
 the round's own defects, 4 and 3; the settle judging an unmoved commit
 again, 4 and 2.
+
+### Written anew means written by the repair (#1534)
+
+`tests/test_redrive_own_defect_missed_then_found.py` (3 tests) pins DESIGN
+§8 *Written anew means written by the repair* on the real re-drive path
+(`tests/test_redrive_own_defect_in_round.py`'s harness: real git, State, run
+repository, re-decision, verdict, hand-back, continuation and resume; only
+`claude_p` stubbed, with a third scripted defect). A defect on a line the
+round's drive commit wrote, missed by the first in-round judgment and
+reported by the second, is handed back — a second `own_defect_reasks` entry,
+to the worker's latest session — fixed, the round kept and the run `done`; a
+defect the repair of the handed one wrote itself is still a conflict, never
+handed; stopped right after the second judgment, the resume hands it back
+once, to a fresh session, never a conflict. On origin/main the first and
+third fail (the defect is declared a conflict) and the second passes.
+Mutations: `_own_defects_rewritten` naming every own defect (the whole-round
+attribution), 2 of these 3 and 1 of `tests/test_redrive_hand_back_answers.py`
+fail; the owed hand-back never given, 2 of these 3.
 
 ### A conflict stops the item that drives it, matched by what it is between (#1480)
 

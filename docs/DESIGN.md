@@ -28151,11 +28151,11 @@ whole verdict again, from its start — judged last, once more, if every
 other check keeps it.
 
 *A repeat is a conflict, not another round — and only an attempt
-repeats.* The round is given back its own defects once. An own defect the
-judgment of the repaired commit still reports that its worker answered
-`fixed` (rule 1: the one answer that is an attempt), or that the repair's
-own commit wrote anew and no one was shown, shows that the round's fix and
-that defect cannot both hold with the approaches tried: it is recorded as a
+repeats.* The round is given back each of its own defects once. An own
+defect the judgment of the repaired commit still reports that its worker
+answered `fixed` (rule 1: the one answer that is an attempt), or that the
+repair's own commits wrote anew and no one was shown, shows that the round's
+fix and that defect cannot both hold with the approaches tried: it is recorded as a
 conflict (rule 5) pairing the defect with each note the round was handed,
 for a person, and is never handed again; it stays in the outcome as a
 residual defect, and the conflict's reason is one of the outcome's reasons.
@@ -28178,6 +28178,31 @@ reverted the fix, and the own-defect hand-back's worker answered
 judged the same commit again, declared a conflict for a person, and the
 question built for exactly those lines was never asked — the one fix every
 worker and review agreed on could never be kept.
+
+*Written anew means written by the repair.* *Issue #1534.* **Invariant:**
+*no own defect is a conflict unless a worker was shown it or a repair's own
+commit wrote it.* The repair's commits are those the round made after its
+first own-defect hand-back — from the commit that hand-back was judged on to
+the commit judged now — and an own defect is written anew only when one of
+them wrote it, by the one mechanical attribution rule 1 uses (git blame of
+its typed lines, its cause paths). An own defect no hand-back named whose
+lines a commit before the first hand-back wrote — the round's own drive,
+whose judgment missed it and a later judgment found — was shown to no
+worker and written by no repair: it is given back, in the round, as the
+first judgment's own defects were, and settles by the same rule when the
+commit its hand-back leaves is judged. That only lines the drive wrote
+before the first hand-back can earn a later hand-back, each defect once,
+bounds the round: a repair's own defects settle, never go back. Root cause:
+the own defects the settle reads are attributed over the whole round
+(`pre_sha`..HEAD), which is right for *own* but says nothing about which of
+the round's commits wrote a defect, and the settle took "not named by the
+hand-back" for "written by the repair". Measured (a target repository,
+TypeScript, leerie 0.113.463): a round's first commit wrote lines the first
+in-round judgment missed; that judgment handed back a different defect; the
+second judgment reported the earlier lines for the first time, though the
+re-ask's one commit never touched them, and they were declared a conflict.
+No worker was ever shown the defect, a later round that found its root cause
+was never handed it, and the run ended unconverged on exactly that defect.
 
 *A conflict stops the item that drives it, matched by what it is between.*
 *Issue #1480.* **Invariant:** *once a round's fix of an item is declared in

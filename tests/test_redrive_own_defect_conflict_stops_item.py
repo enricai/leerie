@@ -89,7 +89,7 @@ def _round(leerie, rec: dict, live: list[dict], after: dict, own: list,
     ge = {"group": 0, "probes_after": after, "own_defect_reasks": [reask],
           "defect_answers": {k: {"answer": answer} for k in keys}}
     vrec = {"round": rnd, "group": 0, "live": live, "pre_sha": f"p{rnd}"}
-    leerie._own_defect_settle(rec, ge, vrec, own)
+    leerie._own_defect_settle(rec, ge, vrec, own, rewritten=())
     return ge
 
 
