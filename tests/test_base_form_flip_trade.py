@@ -1,6 +1,7 @@
 """A base-form case a group restored and a probe its commit flipped are a
-trade pair, judged at the next round's start (DESIGN §8 *A confirmed probe's
-reading is the task's to settle*, point 5; #1521).
+trade pair, judged at the next round's start — or, when no round follows, at
+the next pass's start or the re-drive's end (DESIGN §8 *A confirmed probe's
+reading is the task's to settle*, point 5; #1521, #1531).
 
 Live (a measurement run, leerie 0.113.452): a delivery re-drive round handed
 only `base_form_case` notes — an opus base-form escalation — restored seven
@@ -345,3 +346,181 @@ def test_a_trade_is_recorded_once_and_its_pair_joins_trade_pairs(leerie,
     assert rec["trade_pairs"] == sorted(
         [["1:falsifier:aa", "3:falsifier:bb"],
          [f"base-form:{CASE}", f"3:{t['probe_key']}"]])
+
+
+# --- the re-drive's end is a round's start no group follows (#1531) --------
+
+def _last_round(leerie, monkeypatch, w):
+    """Make the round whose commit records the trade the re-drive's last:
+    its drive spends the whole re-drive budget, so the next pass of the
+    inner loop stops on the budget before any round's start."""
+    inner = leerie.claude_p
+    st = w.r.st
+
+    async def spend(**kw):
+        out = await inner(**kw)
+        if kw["schema_key"] == "implementer":
+            st.data["redrive_spent_sec"] = float(
+                w.r.caps["redrive_budget_sec"]) * 10
+        return out
+    monkeypatch.setattr(leerie, "claude_p", spend)
+
+
+def _changed_reason(leerie, st) -> str:
+    """The V7 reason the real `_decide_outcome` gives the case still
+    failing in its base form, read from the run's `outcome_reasons`."""
+    assert leerie._decide_outcome(st, any_commits=True) == "unconverged"
+    (reason,) = [r for r in st.data["outcome_reasons"]
+                 if "(existing_behaviour_changed)" in r]
+    return reason
+
+
+def test_a_trade_the_last_round_made_is_judged_at_the_end_exclusive(
+        leerie, tmp_path, monkeypatch):
+    """The only round restores the case, flips item 0's probe, is rolled
+    back and spends the budget: no round's start follows. The re-drive's
+    end judges the pair, the verdict is `exclusive`, and the case is in the
+    run's one task-required set before `done`. Before #1531 the trade stayed
+    undecided, the judge was never called, and the case stayed a change."""
+    w = World(leerie, tmp_path, monkeypatch, EXCLUSIVE)
+    _last_round(leerie, monkeypatch, w)
+    rec = w.run()
+    (g,) = _groups(rec)
+    assert g["rolled_back"] is True and len(rec["rounds"]) == 1
+    t = _the_trade(rec)
+    assert (t["status"], t["rule"]) == ("exclusive", "task_required")
+    assert rec["done"] is True
+    (payload,) = w.judged
+    assert payload[f"pinned/{PIN}"] == PIN_SRC
+    assert payload[f"independent/{_met.PROBE_REL}"] == _met.PROBE_SRC
+    assert w.models == ["sonnet"]
+    assert list(leerie._task_required_cases(w.r.st)) == [CASE]
+    # The final check moves it out of `changed`: the PR lists it as the
+    # task's change, the outcome counts no regression for it.
+    eb = {"changed": [{"id": CASE, "file": PIN, "message": "m"}]}
+    assert leerie._existing_behaviour_task_required(w.r.st, eb) is True
+    assert eb["changed"] == []
+    assert [r["id"] for r in eb["task_required"]] == [CASE]
+
+
+def test_a_trade_the_last_round_made_judged_both_can_hold_stays_a_change(
+        leerie, tmp_path, monkeypatch):
+    """Judged `both_can_hold` at the end: nothing is excused, the case stays
+    a change, and the outcome's words say the judge found both can hold and
+    no change kept both."""
+    w = World(leerie, tmp_path, monkeypatch, BOTH_CAN_HOLD)
+    _last_round(leerie, monkeypatch, w)
+    rec = w.run()
+    t = _the_trade(rec)
+    assert (t["status"], t["rule"]) == ("both_can_hold", "regression")
+    assert len(w.judged) == 1 and w.models == ["sonnet"]
+    assert CASE not in leerie._task_required_cases(w.r.st)
+    reason = _changed_reason(leerie, w.r.st)
+    assert reason.endswith(
+        f"; of these, {CASE} can hold beside item 0's confirmed probe (the "
+        "contradiction judge's verdict), and no re-drive change kept both")
+
+
+def test_a_failed_call_at_the_end_stays_undecided_and_never_task_required(
+        leerie, tmp_path, monkeypatch):
+    """A judge that fails at the re-drive's end decides nothing: asked once
+    there, the trade stays undecided, the case a change, and the outcome
+    says no verdict read it."""
+    w = World(leerie, tmp_path, monkeypatch, leerie.WorkerError("down"))
+    _last_round(leerie, monkeypatch, w)
+    rec = w.run()
+    (t,) = rec["base_form_trades"]
+    assert "status" not in t
+    assert len(w.judged) == 1
+    assert leerie._redrive_task_required_cases(rec) == {}
+    assert CASE not in leerie._task_required_cases(w.r.st)
+    assert _changed_reason(leerie, w.r.st).endswith(
+        f"; of these, no verdict read {CASE} against item 0's confirmed "
+        "probe its restoring change flipped")
+
+
+def test_an_unfinished_re_drive_resumed_judges_the_trade_with_no_new_call(
+        leerie, tmp_path, monkeypatch):
+    """A re-drive stopped after the last round's rollback, before its end
+    (`done` unset, the trade undecided on disk): the resumed re-drive does
+    no round — its budget is spent — and judges the trade at its end from
+    the verdict already recorded for the same case and probe."""
+    w = World(leerie, tmp_path, monkeypatch, EXCLUSIVE)
+    _last_round(leerie, monkeypatch, w)
+    w.run()
+    st = w.r.st
+    rec = st.data["delivery_redrive"]
+    for k in ("status", "rule"):
+        rec["base_form_trades"][0].pop(k)
+    rec.pop("done")
+    st.save()
+    st2 = _resume(leerie, st)
+    w.r.st = st2
+    rec2 = w.run()
+    assert len(rec2["rounds"]) == 1
+    assert (rec2["base_form_trades"][0]["status"],
+            rec2["base_form_trades"][0]["rule"]) == ("exclusive",
+                                                     "task_required")
+    assert rec2["done"] is True
+    assert len(w.judged) == 1
+    assert list(leerie._task_required_cases(st2)) == [CASE]
+
+
+def test_a_case_a_trade_settles_leaves_every_contest_that_named_it(
+        leerie, tmp_path, monkeypatch):
+    """A recorded contest naming the case a trade's verdict settles
+    task-required is decided again then (DESIGN §8 *A case the task
+    requires to change conflicts with no item*): the case leaves it, a
+    contest left with no case is lifted, one with another case keeps it."""
+    w = World(leerie, tmp_path, monkeypatch, EXCLUSIVE)
+    _last_round(leerie, monkeypatch, w)
+    w.run()
+    st = w.r.st
+    rec = st.data["delivery_redrive"]
+    rec["base_form_trades"][0].pop("status")
+    rec["base_form_trades"][0].pop("rule")
+    rec["contradiction_verdicts"] = []
+    other = {"id": "test_x.py :: test_other", "file": "test_x.py"}
+    rec["contested_probes"] = [
+        {"item_index": 1, "probe_test_file": "p1.py", "round": 1,
+         "group": 0, "tests": [{"id": CASE, "file": PIN}]},
+        {"item_index": 0, "probe_test_file": "p0.py", "round": 1,
+         "group": 0, "tests": [{"id": CASE, "file": PIN}, other]}]
+    st.save()
+    got = asyncio.run(leerie._redrive_judge_base_form_trades(
+        st, w.r.caps, _met.MODELS, _met.EFFORTS, w.r.staging, rec))
+    assert got == [CASE]
+    assert rec["contested_probes"] == [
+        {"item_index": 0, "probe_test_file": "p0.py", "round": 1,
+         "group": 0, "tests": [other]}]
+    (lifted,) = rec["contests_lifted"]
+    assert (lifted["item_index"], lifted["cases"]) == (1, [CASE])
+
+
+def test_the_trade_words_name_only_cases_still_failing(leerie):
+    """`_base_form_trade_text`: a decided non-task-required trade and an
+    undecided one with a shown probe are named, sorted; a case no longer in
+    `changed`, a task-required trade and a probe no fixer may see are not."""
+    changed = [{"id": "b"}, {"id": "a"}, {"id": "c"}]
+    trades = [
+        {"case": "b", "item_index": 2, "status": "unsettled",
+         "rule": "regression", "probe": {}},
+        {"case": "a", "item_index": 1, "status": "both_can_hold",
+         "rule": "regression", "probe": {}},
+        {"case": "a", "item_index": 3, "status": "both_can_hold",
+         "rule": "regression", "probe": {}},
+        {"case": "c", "item_index": 0, "probe": {"file": "p.py"}},
+        {"case": "c", "item_index": 4, "probe": None},
+        {"case": "gone", "item_index": 0, "status": "both_can_hold",
+         "rule": "regression", "probe": {}},
+        {"case": "b", "item_index": 5, "status": "exclusive",
+         "rule": "task_required", "probe": {}}]
+    assert leerie._base_form_trade_text(changed, trades) == (
+        "; of these, a can hold beside item 1's confirmed probe and item "
+        "3's confirmed probe (the contradiction judge's verdict), and no "
+        "re-drive change kept both; b can hold beside item 2's confirmed "
+        "probe (the contradiction judge's verdict), and no re-drive change "
+        "kept both; no verdict read c against item 0's confirmed probe its "
+        "restoring change flipped")
+    assert leerie._base_form_trade_text(changed, None) == ""
+    assert leerie._base_form_trade_text([], trades) == ""

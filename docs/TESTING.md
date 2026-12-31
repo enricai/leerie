@@ -10327,13 +10327,13 @@ own. With the status rule reverted, 5 fail; with the withdrawal hook in
 checkout: a confined probe run cannot read it, and pytest's directory scan
 then errors.
 
-`tests/test_base_form_flip_trade.py` (9 tests; DESIGN §8 *A confirmed
-probe's reading is the task's to settle*, point 5, #1521), through the real
-`_run_delivery_redrive` (`Replay` over a repository whose base also holds a
-pinned pytest case), only `claude_p`, `_base_form_regressions` and the TS
-facts script stubbed: the one base-form case fails on the run's head and is
-restored only by making `add` subtract again, which flips item 0's confirmed
-probe. A judge answering `exclusive`: round 1's group (notes
+`tests/test_base_form_flip_trade.py` (15 tests; DESIGN §8 *A confirmed
+probe's reading is the task's to settle*, point 5, #1521, #1531), through
+the real `_run_delivery_redrive` (`Replay` over a repository whose base also
+holds a pinned pytest case), only `claude_p`, `_base_form_regressions` and
+the TS facts script stubbed: the one base-form case fails on the run's head
+and is restored only by making `add` subtract again, which flips item 0's
+confirmed probe. A judge answering `exclusive`: round 1's group (notes
 `["base_form_case"]`) is rolled back with `flip_regressed` item 0 and
 `base_form_vs_probe`, `base_form_trades` holds the one trade (case, file,
 item, `falsifier:` key, shown probe, round 1 group 0) and its pair is in
@@ -10355,6 +10355,26 @@ no fixer may see pairs but is never judged; an unreadable saved probe pairs
 nothing) and the recorder (once per case, item and key). All 9 fail on
 origin/main; with the round-start judging removed, or the pairing at the
 flip rollback, the 3 real-path verdict tests fail.
+The re-drive's end (#1531), with the round that records the trade made the
+last one (its implementer call spends the whole `redrive_budget_sec`, so the
+loop stops on the budget before another round's start): `exclusive` — one
+round, the trade judged after the loop (one call, the base-form pinned file
+and the probe in its payload), `exclusive` / `task_required` before `done`,
+the case in `_task_required_cases` and moved to `task_required` by
+`_existing_behaviour_task_required`; `both_can_hold` — one call, nothing
+task-required, and the real `_decide_outcome`'s `existing_behaviour_changed`
+reason ends with the `_base_form_trade_text` words that the case can hold
+beside item 0's probe and no change kept both; a failing judge — called once
+at the end, the trade undecided, nothing task-required, the reason ending in
+"no verdict read". Resume of a re-drive stopped before its end (`done` unset,
+the trade undecided): the resumed pass does no round, judges the trade at its
+start from the recorded verdict (no new call), `done`. A recorded contest
+naming the settled case loses it, and one left with no case is lifted
+(`contests_lifted`). `_base_form_trade_text` on its own (decided and
+undecided trades, sorted, items joined; a case not in `changed`, a
+task-required trade and a probe no fixer may see named nowhere). The 6 fail
+on origin/main; with the end-of-loop judging removed 5 fail, with the
+contest re-decision removed 1, with the pass-start judging removed 1.
 
 `tests/test_probe_tradeoff_settled.py` (5 tests; DESIGN §8 *A line is
 settled once per item and kept probe, not once per probe file*, #925),

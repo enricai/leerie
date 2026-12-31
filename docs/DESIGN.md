@@ -20270,7 +20270,8 @@ consulted. So:
    restored (`base_form_fixed`) that one of its base-form attempts carried
    is paired with each probe its commit flipped (`base_form_trades`, and
    the pair in `trade_pairs`), and at the next round's start, before any
-   base-form note is built, each pair not yet decided goes to the
+   base-form note is built — and once more when the re-drive ends, before
+   its outcome is decided — each pair not yet decided goes to the
    contradiction judge, the case against the flipped probe, as a broken
    pinned case is judged against a probe a round made pass (*Every broken
    pinned case is judged against the task before anything restores it*):
@@ -20279,16 +20280,35 @@ consulted. So:
      task-required set (*The run has one task-required set*), so no round
      puts it back, escalates it or hands it on to ride along, and the tree
      that ships lists it as the task's change (*A case the task requires
-     to change conflicts with no item*);
+     to change conflicts with no item*), and every recorded contest is
+     decided again over it, as for any case the run settles;
    - `both_can_hold`, or `unsettled` answered `no`: nothing is excused —
      the case stays base-form work and the probe stays a control of every
      later group's self-check (the flip's note), so both stay hard targets
-     and no item is narrowed to keep the case;
+     and no item is narrowed to keep the case; a case still failing on the
+     tree that ships is named in the outcome as one the judge found can
+     hold beside the probe, with no change that kept both;
    - a call that failed decides nothing and is asked at the next round's
-     start; a probe a fixer may not be shown (*A falsifier reads only what
-     a fixer may read*) is not put to the judge, and the case stays work.
+     start, or, at the re-drive's end, stays undecided: the case stays a
+     change, never task-required, and the outcome names it as one no
+     verdict read; a probe a fixer may not be shown (*A falsifier reads
+     only what a fixer may read*) is not put to the judge, and the case
+     stays work.
    The verdict is reused for the same case and probe (`key`), so a pair met
    again, or a resume, asks no second call.
+   Nothing the re-drive defers to a round's start is left undecided at its
+   end (#1531): a pair the last round made — when the budget or the round
+   ceiling stops the loop, or the last round is the base-form escalation —
+   was never judged, because the only judgment sat after those checks, so
+   the run ended with the case a change and the conflict no judge saw.
+   The re-drive's end is a round's start no group follows: it judges what
+   is undecided once, within the same calls and caps, before `done`, so a
+   resume that finds the re-drive unfinished judges it then, from the
+   recorded verdict. A pass's start is a round's start too, and the end of
+   a pass that finds no work: it judges before deciding there is none.
+   (The other judgment deferred to a round's start, the run-test question
+   of *A note located in a test the run wrote is a question about that
+   test*, is already asked at every pass's end.)
 6. *A line is settled once per item and kept probe, not once per probe
    file.* Whether the task's words state the line between an item's probes
    and a kept probe, and whose side they state, is a fact about the task,
