@@ -21545,7 +21545,8 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    while that text is unchanged and never stands for another form, and a
    verdict on the run's form never makes the case's base form
    task-required on the tree that ships (`_redrive_task_required_cases`
-   reads base-form verdicts only). The judge-call cap is the same
+   reads base-form verdicts only, and so does the run's one task-required
+   set, *The run has one task-required set*). The judge-call cap is the same
    `_REDRIVE_CONTEST_TESTS_MAX` per group, over base and run-written cases
    together, and a case over it is unadjudicated, which contests nothing
    (*A pinned case no verdict reads is no evidence either way*, above). In
@@ -27410,7 +27411,8 @@ its base-form attempt then reads `rolled_back`, like any other group's.
 **The two attempts bound the rounds a file is driven on, never what a later
 fixer is told.** *Designed 2026-12-08, #824.* A file's cases still failing
 after their two attempts (less those a kept attempt fixed and no later group
-broke again, and those a required item's probe contradicts) are no longer
+broke again, and those in the run's task-required set, *The run has one
+task-required set*) are no longer
 driven on their own: no round is opened for them, no counter drawn, no model
 raised, no attempt recorded. They still ride along with every later group of
 the re-drive — also one driving another case of the same file — as what they are — a `base_form_case` with its cases, their
@@ -27442,9 +27444,10 @@ against the group's start alone it would be indistinguishable from a case
 the base itself fails, which no round could restore. The two attempts are
 counted per case, from the case's first appearance: a case no finished
 attempt carried is offered as found, one carried once gets the opus attempt,
-and only a case two attempts carried rides along. A case already settled
-task-required, or whose cause's question is open or decided against the
-run's form, stays out, as before. So a pinned case the tree that ships
+and only a case two attempts carried rides along. A case in the run's
+task-required set (*The run has one task-required set*), or whose cause's
+question is open or decided against the run's form, stays out. So a pinned
+case the tree that ships
 breaks reaches the outcome only after the re-drive was offered it, or it
 spent its two attempts. Measured (issue #1009): a run whose wave work broke
 three pinned cases in files only a round later touched; every round's check
@@ -28402,6 +28405,40 @@ what it contradicts", with the line and the sentence. Anything else —
 `both_can_hold`, an unverified answer, a failed worker — leaves the case a
 regression, restored as before. It is never an operator question: a less
 settled case is the old rule exactly.
+
+**The run has one task-required set.** *Designed 2026-12-30, issue #1518.*
+Three routes can settle a pinned case's base form task-required: this judge's
+`exclusive` (in phase 5's existing-behaviour check or in a round's own
+base-form check), the re-drive's contradiction judge ruling that a required
+item's probe and the case cannot both pass (*Delivery re-drive* rule 4), and
+a base-form cause's question decided yes with the run's form of it kept
+(*A broken base-form case whose cause is a change the run made is a question
+first*). They are one fact about the case — the task asks for its change —
+so the run keeps one set: every case any of them settled, read from the
+run's state (`task_contradiction_verdicts`, the re-drive's
+`contradiction_verdicts`, `existing_behaviour.task_required`), so it holds
+across passes, rounds and a resume. Only a verdict on the case's base form
+counts: one on a form the run wrote, or on a held-out control file as its set
+holds it, says nothing about what the base pinned; and in a run of several
+repositories only the bound repository's verdicts count, a case's id being
+its repository's. Every reader that decides whether a pinned case is still
+base-form work reads that one set and nothing narrower: the round's merge
+of the cases failing on its start (*Base-form
+work is what the run's latest measurement shows*), the notes offered — the
+opus escalation included — and the notes that ride along (*A fix that keeps
+both, on opus when sonnet could not*), and a recorded contest decided again
+(*A case the task requires to change conflicts with no item*). A case in it
+is never driven, escalated or shown to a fixer as one to restore. The
+converse holds as strictly: a case no route settled — `both_can_hold`,
+unverified, a failed call — is base-form work, and stays a hard target.
+Measured (issue #1518, a target repository's run on 0.113.451): phase 5's
+judge ruled three pinned cases `exclusive` and moved them to
+`existing_behaviour.task_required`; the re-drive's holds read only the
+contradiction judge's verdicts, so round 1's base-form check found the three
+failing on its start, measured them against the base and added them to the
+open work. One fixer narrowed a required item so the pinned tests would pass,
+round 3 drove them on sonnet, round 4 spent the opus escalation on them, and
+every later group was told to restore them.
 
 What code cannot check is whether the sentence means what the judge says it
 means. That rests on the judge, as #379's rests on its: a pinned case that

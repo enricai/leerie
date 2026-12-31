@@ -103114,7 +103114,7 @@ def _redrive_redecide_contests(st: "State", rec: dict, *,
     question (DESIGN §8 *A case the task requires to change conflicts with
     no item*): a case it names that the run has since settled task-required
     on the form the contest broke leaves it — a base form when
-    `_redrive_task_required_cases` names it; a run-written form when a
+    `_task_required_cases` names it; a run-written form when a
     `form: run` verdict on the same case is task-required and was judged on
     the same text (the file at the verdict's `rev` and at the contest's).
     A contest left with no case is lifted: removed from `contested_probes`
@@ -103126,7 +103126,7 @@ def _redrive_redecide_contests(st: "State", rec: dict, *,
     contests = rec.get("contested_probes")
     if not isinstance(contests, list) or not contests:
         return []
-    base_settled = _redrive_task_required_cases(rec)
+    base_settled = _task_required_cases(st)
     run_settled: dict[str, list[dict]] = {}
     for v in rec.get("contradiction_verdicts") or []:
         if (isinstance(v, dict) and v.get("form") == "run" and v.get("rev")
@@ -103794,6 +103794,37 @@ def _redrive_task_required_cases(rec: object) -> dict[str, dict]:
                 and _contradiction_rule(v) == "task_required"
                 and v.get("case") and str(v["case"]) not in out):
             out[str(v["case"])] = v
+    return out
+
+
+def _task_required_cases(st: "State") -> dict[str, dict]:
+    """case id -> what settled it: the run's one task-required set (DESIGN
+    §8 *The run has one task-required set*, #1518). Every route that settles
+    a pinned case's base form task-required, read from state, so it holds
+    across passes, rounds and a resume: the task-contradiction judge's
+    `exclusive` (phase 5's check or a round's, `task_contradiction_verdicts`;
+    never one on a held-out control file, `form: "heldout"`, nor another
+    repository's, `repo`), the re-drive's
+    contradiction judge (`_redrive_task_required_cases`), and every case the
+    existing-behaviour record holds task-required (a base-form cause's
+    question decided yes among them). The first source to name a case gives
+    its value."""
+    out: dict[str, dict] = {}
+    alias = _repo_alias() if _multi_repo() else None
+    for v in list(st.data.get("task_contradiction_verdicts") or []):
+        if (isinstance(v, dict) and v.get("status") == "exclusive"
+                and not v.get("form") and v.get("repo") == alias
+                and v.get("case") and str(v["case"]) not in out):
+            out[str(v["case"])] = v
+    rr = _repo_record(st.data)
+    for c, v in _redrive_task_required_cases(
+            rr.get("delivery_redrive")).items():
+        out.setdefault(c, v)
+    eb = rr.get("existing_behaviour")
+    rows = eb.get("task_required") if isinstance(eb, dict) else None
+    for r in list(rows or []):
+        if isinstance(r, dict) and r.get("id"):
+            out.setdefault(str(r["id"]), r)
     return out
 
 
@@ -112480,10 +112511,11 @@ async def _redrive_base_form_pre_existing(st: "State", caps: dict,
     start already failed a pinned case in its base form (`pre_existing`
     there: not the group's change) leaves that case base-form work when it
     is the run's break (DESIGN §8 *Base-form work is what the run's latest
-    measurement shows*): the cases no open note holds, not task-required
-    and whose cause is not held, are measured against the run's base on
-    staging's commit (`_redrive_base_form_measure`, remembered); those
-    failing there — and so passing on the base — join the open work
+    measurement shows*): the cases no open note holds, not in the run's
+    task-required set (`_task_required_cases`) and whose cause is not held,
+    are measured against the run's base on staging's commit
+    (`_redrive_base_form_measure`, remembered); those failing there — and
+    so passing on the base — join the open work
     (`_redrive_base_form_merge`). Against the group's start alone, a case the
     base itself fails would look the same. The cases that joined."""
     base = _diff_base(st) or ""
@@ -112492,7 +112524,7 @@ async def _redrive_base_form_pre_existing(st: "State", caps: dict,
     have = {c for n in rec.get("base_form_open") or [] for c in n["cases"]}
     eb = _repo_record(st.data).get("existing_behaviour")
     eb = eb if isinstance(eb, dict) else {}
-    held = (set(_redrive_task_required_cases(rec))
+    held = (set(_task_required_cases(st))
             | set(eb.get("cause_open") or {})
             | set(eb.get("cause_unkept") or {}))
     rows = [r for r in bf.get("pre_existing") or []
@@ -112529,18 +112561,18 @@ def _redrive_base_form_tries(rec: dict, key: str, case: str) -> int:
                and case in (a.get("cases") or []))
 
 
-def _redrive_base_form_open(rec: dict) -> list[dict]:
+def _redrive_base_form_open(st: "State", rec: dict) -> list[dict]:
     """The base-form notes still to drive, per case: the cases no finished
     attempt carried, as found; else those one finished attempt carried and
     left failing, once more, typed `escalation` (`MODEL_BASE_FORM_
     ESCALATION` at `EFFORT_BASE_FORM_ESCALATION`). A case two finished
     attempts carried is not offered again: it rides along
     (`_redrive_base_form_riding`). A case an attempt fixed is not offered
-    unless a later kept group broke it again (`reopened`). A case a required
-    item's probe contradicts (`_redrive_task_required_cases`) is
-    task-required: no round puts it back."""
+    unless a later kept group broke it again (`reopened`). A case in the
+    run's task-required set (`_task_required_cases`) is never offered, nor
+    escalated: no round puts it back."""
     out: list[dict] = []
-    settled = _redrive_task_required_cases(rec)
+    settled = _task_required_cases(st)
     for n in rec.get("base_form_open") or []:
         d = (rec.get("base_form_driven") or {}).get(n["key"]) or {}
         fixed = set(d.get("fixed") or []) - set(d.get("reopened") or [])
@@ -112561,15 +112593,16 @@ def _redrive_base_form_open(rec: dict) -> list[dict]:
     return out
 
 
-def _redrive_base_form_riding(rec: dict) -> list[dict]:
+def _redrive_base_form_riding(st: "State", rec: dict) -> list[dict]:
     """The base-form notes that ride along with every later group: the cases
     two finished attempts carried that a kept attempt did not fix (or a later
-    kept group broke again) and no required item's probe contradicts.
+    kept group broke again), less the run's task-required set
+    (`_task_required_cases`).
     The two attempts bound the rounds a case is driven on, never what a
     later fixer is told: those rounds rewrite the code its cases pin (DESIGN
     §8 *A fix that keeps both, on opus when sonnet could not*; #824)."""
     out: list[dict] = []
-    settled = _redrive_task_required_cases(rec)
+    settled = _task_required_cases(st)
     for n in rec.get("base_form_open") or []:
         d = (rec.get("base_form_driven") or {}).get(n["key"]) or {}
         fixed = set(d.get("fixed") or []) - set(d.get("reopened") or [])
@@ -114025,6 +114058,13 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
     case = cid.split(" :: ", 1)[-1]
     n = row.get("line")
     out: dict = {"case": cid, "file": rel, "status": "unsettled"}
+    if pinned_text is not None:
+        # The set's file was judged, never the base's: no verdict on the
+        # base form (`_task_required_cases`).
+        out["form"] = "heldout"
+    if _multi_repo():
+        # One list for the run: a case id is a repository's own.
+        out["repo"] = _repo_alias()
     verdicts = st.data.setdefault("task_contradiction_verdicts", [])
     task = str(st.data.get("task") or "")
     repo = _run_repo(st)
@@ -120564,7 +120604,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         return [{**n, "reading": _redrive_digest(n["cases"],
                                                  n.get("escalation")),
                  "exercised": culprit_files.get(n["key"], [])}
-                for n in _redrive_base_form_open(rec)]
+                for n in _redrive_base_form_open(st, rec)]
 
     def open_keep_both() -> list[dict]:
         return [{**n, "reading": "swing"} for n in
@@ -120702,7 +120742,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         st, caps, staging, basis["by_index"][v["set_index"]],
                         v["file"]),
                     what=f"control {v['set_index']}:{v['file']}")
-        for n in _redrive_base_form_open(rec):
+        for n in _redrive_base_form_open(st, rec):
             culprit_files[n["key"]] = await _redrive_culprit_files(
                 staging, start, at, _redrive_base_form_fails(
                     st, caps, staging, n["file"], list(n["cases"])),
@@ -121395,7 +121435,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # one (two attempts against at most one; #1009).
                 pend = [*[n for n in rec["pending_controls"]
                           if n["key"] not in {x["key"] for x in live}],
-                        *_redrive_base_form_riding(rec)]
+                        *_redrive_base_form_riding(st, rec)]
                 # An open control of a case the run wrote rides with what
                 # each re-decision changed of that case and the case's
                 # decision, whatever defects that re-decision reported; a
