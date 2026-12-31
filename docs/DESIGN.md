@@ -18868,8 +18868,10 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
     same in every language. The command starts with the template's words;
     it names at least one such file; every other word is one of those
     files' words, one of the template's own, an option or an option's
-    value; no word holds an expansion, a substitution or a glob; and no
-    word names a tracked file or a directory holding a tracked test file.
+    value; no word holds an expansion, a substitution or a glob the shell
+    would expand (a quoted or escaped character is literal: *A reader's
+    grant holds in every shape the shell composes it*); and no word names
+    a tracked file or a directory holding a tracked test file.
     The only assignments before it are the browser suite's own
     environment names.
 
@@ -26260,7 +26262,8 @@ subshells, `$(…)` and backticks), and the call is allowed when each one is
 - shell structure that runs no program: a control word, a `for <name> in`
   header, a reader builtin (`echo`, `printf`, `read`, `test`, `[`, `true`,
   `false`, `:`, `shift`, `break`, `continue`, `set --`), a `cd` to a
-  literal path inside the worker's working directory, or an assignment to a
+  literal path inside the worker's working directory, however it is
+  quoted, or an assignment to a
   name that neither the environment holds nor bash gives a meaning (its own
   variables, as its manual lists them: `IFS`, `PATH`, `CDPATH`, … — never
   decided by the name's case) — never a prefix assignment
@@ -26269,6 +26272,23 @@ subshells, `$(…)` and backticks), and the call is allowed when each one is
   `${name:=…}` expansion's, and `[[`, whose arithmetic can assign any
   name, is not a reader builtin. A variable the reader sets is its own
   data; it changes neither what a later command runs nor its environment.
+
+Whether a character is literal is the shell's quoting to say, and the split
+keeps it. The scan removes quotes, as the CLI matches rules on the dequoted
+text, but every character the shell reads literally because it is quoted or
+escaped, where unquoted it would split a word or expand — whitespace, `$`,
+a backtick, `*`, `?`, `[`, `~` — stays marked as quoted through the split,
+and only a rule's match or a path reads the text unmarked. A rule that
+refuses an expansion or a glob — the `cd` target above, a `${name=…}`
+expansion, a falsifier's probe-run word (below) — therefore refuses only one
+the shell would expand: `cd "src/app/[locale]/(app)"` is a literal path,
+`cd src/app/*` is not. Read from the dequoted text alone, a quoted `[` could
+not be told from a glob's, and the rule refused both: about 25 of 378 refused
+read-only calls in nine measurement runs were a `cd` into a quoted path
+holding brackets or parentheses, each a lost turn. Whitespace was the first
+character this was kept for (a quoted argument stays one word); the rest
+follow the same rule, and a deny reads the same unmarked text it always
+read.
 
 Anything else is left to the CLI, which decides as before. A base-tree
 reader's git holding an expansion whose value the command does not state

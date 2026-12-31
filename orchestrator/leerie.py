@@ -37977,11 +37977,30 @@ def _rule_matches(text: str, pattern: str) -> bool:
     return re.fullmatch(rx, text, flags=re.DOTALL) is not None
 
 
-# Stands in for whitespace inside quotes while a command is scanned, so a
-# quoted argument stays ONE word to the prefix strip and the word-suffix
-# search (`PYTEST_ADDOPTS="-x -q" pytest tests/`); turned back into a space
-# before any glob match.
+# A character the shell reads literally because it is quoted or escaped,
+# where unquoted it would split a word or expand, stays marked while a
+# command is scanned (DESIGN §8 *A reader's grant holds in every shape the
+# shell composes it*): whitespace, so a quoted argument stays ONE word to
+# the prefix strip and the word-suffix search (`PYTEST_ADDOPTS="-x -q"
+# pytest tests/`); an expanding character, so a rule refusing an expansion
+# or a glob refuses only one the shell expands (`cd "src/[locale]"` names
+# one directory). `_unquoted` turns each back before any glob match or path.
 _QUOTED_SPACE = "\x00"  # not str.isspace(), unlike the ASCII separators
+_SHELL_EXPANDING = "$`*?[~"
+_QUOTED_STAND_IN = {c: chr(0xE000 + ord(c)) for c in _SHELL_EXPANDING}
+_UNQUOTE_EXPANDING = {ord(v): k for k, v in _QUOTED_STAND_IN.items()}
+_UNQUOTE = {**_UNQUOTE_EXPANDING, ord(_QUOTED_SPACE): " "}
+
+
+def _quoted(ch: str) -> str:
+    """`ch` as the scan keeps it when the shell reads it literally."""
+    return _QUOTED_SPACE if ch.isspace() else _QUOTED_STAND_IN.get(ch, ch)
+
+
+def _unquoted(text: str, *, spaces: bool = True) -> str:
+    """`text` from `_shell_subcommands` with every quoting mark read back;
+    with `spaces` False, quoted whitespace stays `_QUOTED_SPACE`."""
+    return text.translate(_UNQUOTE if spaces else _UNQUOTE_EXPANDING)
 
 
 def _shell_subcommands(cmd: str, *, heredoc_body: bool = False) -> list[str]:
@@ -37994,16 +38013,19 @@ def _shell_subcommands(cmd: str, *, heredoc_body: bool = False) -> list[str]:
     matched both live: it denied `echo "$(pytest tests/)"` (the inner one)
     and `pytest -k "$(cat k)" tests/` (the outer one); the substitution's
     place in the outer text is held by a `$_` word. Quotes are dropped, and
-    whitespace inside them is kept as `_QUOTED_SPACE` so a quoted argument
-    stays one word (an unbalanced quote falls back to plain spaces). Outside
+    a character they make literal that would split or expand is kept marked
+    (`_quoted`; `$` inside double quotes is never literal): whitespace so a
+    quoted argument stays one word, an expanding character so it is not
+    read as an expansion (an unbalanced quote falls back to the unmarked
+    text, `_unquoted`). Outside
     quotes the boundaries are `;`, `|`, `&` (so `&&` and `||` too), newline,
     a subshell's `(`/`)`, and `{`/`}` only as group words (whitespace or the
     string's edge on both sides) -- brace expansion such as `tests/{a,b}.py`
     is part of a word, which is how the CLI read it live. An unclosed
     substitution still contributes its outer command. Inside a
     substitution, while a `case` clause is open, a `)` ends a pattern, not
-    the substitution. A backslash escapes the next character (an escaped
-    blank stays in its word, as `_QUOTED_SPACE`), and a backslash-newline is
+    the substitution. A backslash escapes the next character (kept marked,
+    so an escaped blank stays in its word), and a backslash-newline is
     removed, as bash removes it. Redirections outside quotes (`> f`,
     `2>&1`, `<in`, `> "a b"`) are dropped with their target, unless the
     target holds a substitution, which runs and is scanned. Whitespace is
@@ -38071,7 +38093,7 @@ def _shell_subcommands(cmd: str, *, heredoc_body: bool = False) -> list[str]:
             if ch == "'":
                 quote = None
             else:
-                buf.append(_QUOTED_SPACE if ch.isspace() else ch)
+                buf.append(_quoted(ch))
             i += 1
             continue
         if quote == '"':
@@ -38079,14 +38101,14 @@ def _shell_subcommands(cmd: str, *, heredoc_body: bool = False) -> list[str]:
                 quote = None
             elif ch == "\\" and i + 1 < n:
                 i += 1
-                buf.append(s[i])
+                buf.append(_QUOTED_STAND_IN.get(s[i], s[i]))
             elif s.startswith("$(", i) or ch == "`":
                 if s.startswith("$((", i):
                     expans.append(["))", 0, len(subst) + 1, i + 2])
                 open_subst(")" if ch == "$" else "`", 2 if ch == "$" else 1)
                 continue
             else:
-                buf.append(_QUOTED_SPACE if ch.isspace() else ch)
+                buf.append(ch if ch == "$" else _quoted(ch))
             i += 1
             continue
         if heredoc_body and not subst:
@@ -38111,7 +38133,7 @@ def _shell_subcommands(cmd: str, *, heredoc_body: bool = False) -> list[str]:
             # `pytest`).
             nxt = s[i + 1]
             if nxt != "\n":
-                buf.append(_QUOTED_SPACE if nxt.isspace() else nxt)
+                buf.append(_quoted(nxt))
             i += 2
             continue
         # Expansions in which `<<` is a shift or a pattern, never a
@@ -38228,8 +38250,8 @@ def _shell_subcommands(cmd: str, *, heredoc_body: bool = False) -> list[str]:
     if quote is not None:
         # An unbalanced quote (an apostrophe in a comment or here-doc the
         # scan does not model) must not glue everything after it into one
-        # word: fall back to plain spaces, as before quoted spaces existed.
-        segs = [x.replace(_QUOTED_SPACE, " ") for x in segs]
+        # word: fall back to the unmarked text.
+        segs = [_unquoted(x) for x in segs]
     out = [seg for seg in (" ".join(x.split()) for x in segs) if seg]
     if heredoc_body:
         out = [seg for seg in out if seg != "$_"]
@@ -38347,12 +38369,12 @@ def _denied_by_full_suite_rules(cmd: str, patterns: list[str], *,
     for seg in _shell_subcommands(cmd):
         if anchored:
             # Quoted text stays quoted: the CLI ran `"pytest tests/"`.
-            starts = [_strip_command_prefixes(seg)]
+            starts = [_strip_command_prefixes(_unquoted(seg, spaces=False))]
         else:
             # Unanchored, a quoted span reads as words again, so a declared
             # paraphrase (`Run "pytest tests/" to verify`) is still stripped.
             words = seg.split()
-            starts = [" ".join(words[i:]).replace(_QUOTED_SPACE, " ")
+            starts = [_unquoted(" ".join(words[i:]))
                       for i in range(len(words))]
         if any(_rule_matches(c, p) for c in starts for p in patterns):
             return True
@@ -38713,7 +38735,7 @@ def _forbidden_argvs_env(cmd: str, depth: int = 0, keep_xargs: bool = False,
     nested shell's are still over-read."""
     if depth > _FORBID_MAX_DEPTH or not isinstance(cmd, str):
         return []
-    argvs = [[w.replace(_QUOTED_SPACE, " ") for w in seg.split()]
+    argvs = [[_unquoted(w) for w in seg.split()]
              for seg in _shell_subcommands(cmd)]
     shared = set(env)
     if environ is not None:
@@ -41494,8 +41516,11 @@ def _reader_command_granted(command: object, reader: Mapping, *,
         if not segs:
             return False
         for seg in segs:
-            words = [w.replace(_QUOTED_SPACE, " ") for w in seg.split()]
-            if any(_READER_EXPANSION_ASSIGN.search(w) for w in words):
+            # The expansion checks read `raw`, quoting marks kept: a quoted
+            # `$` or glob character is literal (`_quoted`).
+            raw = seg.split()
+            words = [_unquoted(w) for w in raw]
+            if any(_READER_EXPANSION_ASSIGN.search(w) for w in raw):
                 return False
             while words and words[0] in READER_CONTROL_WORDS:
                 words = words[1:]
@@ -41509,7 +41534,7 @@ def _reader_command_granted(command: object, reader: Mapping, *,
                         and (len(words) == 2 or words[2] == "in")):
                     return False
                 continue
-            if runs is not None and runs(words, cur):
+            if runs is not None and runs(raw[len(raw) - len(words):], cur):
                 continue
             assigned = False
             while words and _READER_ASSIGN.match(words[0]):
@@ -41531,7 +41556,8 @@ def _reader_command_granted(command: object, reader: Mapping, *,
                 # A prefix assignment reaches the program's environment.
                 return False
             if head == "cd":
-                if len(words) != 2 or any(c in words[1] for c in "$`~*?["):
+                if len(words) != 2 or any(c in raw[-1]
+                                          for c in _SHELL_EXPANDING):
                     return False
                 to = os.path.realpath(os.path.join(cur, words[1]))
                 if to != root_r and not to.startswith(root_r + os.sep):
@@ -41560,9 +41586,6 @@ FALSIFIER_SHELL_READS = (
     "git diff *", "git show *", "git log *", "git status *",
     "git ls-files *", "git grep *", "ls *", "cat *", "head *", "tail *",
     "wc *", "grep *", "rg *", "pwd", "echo *", "file *", "stat *")
-# A word a probe run may not hold: an expansion, a substitution's stand-in
-# (`$_`), a glob or a home reference — what it names is not read here.
-_PROBE_RUN_UNREAD_CHARS = frozenset("$`*?[~")
 # What the notice and the deny reason show in place of each placeholder.
 _PROBE_RUN_FORM_SHOWN = {
     "{files}": "<your probe file>", "{test_files}": "<your probe file>",
@@ -41665,8 +41688,9 @@ def _names_tracked_test(lane: Path, rel: str, globs: list[str]) -> bool:
 
 def _probe_run_granted(words: list[str], shell: Mapping, *, root: str,
                        cwd: str) -> bool:
-    """Whether the command `words` (one subcommand, run in `cwd` in the
-    checkout `root`) is a probe run the falsifier's shell grants (DESIGN §8
+    """Whether the command `words` (one subcommand as `_shell_subcommands`
+    gives it, quoting marks kept; run in `cwd` in the checkout `root`) is a
+    probe run the falsifier's shell grants (DESIGN §8
     *A falsifier's shell runs its probe and reads*): one of `shell["runs"]`'
     templates, its words first (after only its environment's
     assignments), naming at least one file that run may run — its `files`
@@ -41676,8 +41700,11 @@ def _probe_run_granted(words: list[str], shell: Mapping, *, root: str,
     template's own, an option or an option's value; no word unread here;
     no word naming a tracked file or a directory holding a tracked test
     file. Mechanical strings only."""
-    if any(c in w for w in words for c in _PROBE_RUN_UNREAD_CHARS):
+    # An expansion, a substitution's stand-in (`$_`), a glob or a home
+    # reference the shell would expand: what it names is not read here.
+    if any(c in w for w in words for c in _SHELL_EXPANDING):
         return False
+    words = [_unquoted(w) for w in words]
     lane = Path(os.path.realpath(root))
     globs = [g for g in shell.get("globs") or [] if isinstance(g, str)]
     created: list[str] | None = None
@@ -42044,7 +42071,7 @@ def _reader_literal_values(command: str) -> dict[str, set[str] | None]:
         # Another field separator splits a stated value where this cannot.
         return {}
     for seg in _shell_subcommands(command):
-        words = [w.replace(_QUOTED_SPACE, " ") for w in seg.split()]
+        words = [_unquoted(w) for w in seg.split()]
         while words and words[0] in READER_CONTROL_WORDS:
             words = words[1:]
         if words[:1] == ["for"] and len(words) >= 2:
@@ -42072,7 +42099,7 @@ def _reader_literal_values(command: str) -> dict[str, set[str] | None]:
         return {}
     # A name set any other way (`read f`, `export f=…`, `f+=…`, `${f:=…}`)
     # is a word of its own, or the head of one, beyond those counted above.
-    words = [w.replace(_QUOTED_SPACE, " ") for seg in
+    words = [_unquoted(w) for seg in
              _shell_subcommands(command) for w in seg.split()]
     for name in list(out):
         own = re.compile(re.escape(name) + r"(?:\+?=|\[|$)")

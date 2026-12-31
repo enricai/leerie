@@ -18360,6 +18360,31 @@ measured verbs as the list's last six entries, in order; with the readers
 shared, they sit with the other readers, so its two asserts check that the
 list holds each (an allow list's order is not part of the grant).
 
+## A quoted or escaped character is literal to every shell rule (#1512)
+
+The command scan removed quotes and kept only whitespace's quoting, so the
+rules that refuse an expansion or a glob — a reader's `cd` target, a
+`${name=…}` expansion, a falsifier's probe-run word — could not tell a
+quoted `[` or `$` from one the shell expands, and refused both: a read-only
+worker's `cd "src/app/[locale]/(app)"; grep …` got no decision and the CLI
+refused the compound. The scan now keeps every character quoting makes
+literal marked (`_quoted`), the three rules read the marked words, and every
+other consumer reads them `_unquoted`.
+`tests/test_quoted_literal_reaches_the_rule.py` (5 functions, 11 cases)
+drives the real forbidden-command hook with the settings `_worker_guard`
+builds for each read-only list in a real checkout holding
+`src/app/[locale]/(app)` and `src/app/l`: the issue's `cd` — double-quoted,
+single-quoted, backslash-escaped, absolute — and `grep '${a=b}'` are allowed
+to every list, while `cd src/app/[locale]` (a glob matching `l`),
+`cd src/app/*`, a quoted path outside the tree, `cd "$HOME"` and
+`grep "${a=b}"` are not; the scan marks exactly what single quotes, double
+quotes (all but `$`) and a backslash make literal, and `_unquoted` gives back
+the dequoted text; `_forbidden_argvs`, `_forbidden_command_hit` and both
+whole-suite deny modes match quoted globs as before; and a falsifier's probe
+at `tests/test_[x].py` is a granted run quoted, refused unquoted. On
+origin/main 96a7e6f98: 6 fail, 5 pass (the no-weakening and deny cases).
+Undone (`_quoted` marks whitespace only): 6 fail.
+
 ## Every base-tree reader has the reader's verbs (#961)
 
 The reader verbs (`git grep`, `git ls-files`, `sed -n`, `awk`, `sort`,
