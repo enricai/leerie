@@ -95,8 +95,10 @@ def test_a_ratchet_that_reads_nothing_on_the_final_tree_is_no_verdict(
     gaps = [e for e in st.data.get("needs_human_verification") or []
             if e.get("source") == leerie.CI_UNMEASURED_GAP_SOURCE]
     assert len(gaps) == 1
-    assert gaps[0]["detail"].endswith(
-        "unknown: lint (exit 127: the command could not be found or run)")
+    assert gaps[0]["detail"] == (
+        "CI parity: run these merge checks on the PR branch by hand — they "
+        "gave no verdict on the final tree: lint (exit 127: the command "
+        "could not be found or run)")
     # The PR lists it with the checks the run could not settle.
     groups = leerie._pr_not_verified(st.data, lambda _sid: True)
     assert ("- [ ] " + gaps[0]["detail"]) in groups[
@@ -113,10 +115,9 @@ def test_done_does_not_rest_on_a_ratchet_that_read_nothing(leerie, env,
     monkeypatch.setattr(leerie, "_shipping_tree",
                         lambda s: leerie._commit_tree(s, sha))
     reasons = leerie._unmeasured_on_shipping_tree(st)
-    assert ("1 of the repository's own merge check(s) gave no measurement "
-            "on the tree that ships, so whether the run added a diagnostic "
-            "is unknown: lint (exit 127: the command could not be found or "
-            "run)") in reasons
+    assert ("1 of the repository's own merge check(s) gave no verdict on "
+            "the tree that ships: lint (exit 127: the command could not be "
+            "found or run)") in reasons
     assert leerie._decide_outcome(st, any_commits=True) == "unconverged"
 
 
