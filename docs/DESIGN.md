@@ -22112,13 +22112,18 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    that the run's own test must change — is a test that changes, not a
    conflict, and that holds for every item, not only the one whose verdict
    settled it. So an item's keep-both and contest decision is made over the
-   cases still in question: the broken cases no verdict of the group settled
-   task-required. A contest names only those, and rests only on the
+   cases still in question: the broken cases the run's one task-required set
+   does not hold — the verdicts the group recorded and every route the run
+   settled before it (*The run has one task-required set*), so a case phase 5
+   or an earlier round settled is not judged again against the group's
+   probes. A contest names only those, and rests only on the
    verdicts recorded for that item on them; a case settled for another item
    is never a reason to contest, and never a missing verdict that blocks a
    swing. The task-required route itself stays all-or-nothing (the group's
    commit is excused only when every case it broke is task-required), but
-   which cases were settled is reported either way. A settled case is not
+   which cases were settled is reported either way, and each settled case's
+   note is the task-required one either way: told to change the test, never
+   to keep it passing. A settled case is not
    judged again for the items after the one that settled it: it is no
    longer in question. And a recorded contest is decided again whenever the
    run settles one of its cases task-required on the same form it named (a
@@ -28490,10 +28495,22 @@ item's probe and the case cannot both pass (*Delivery re-drive* rule 4), and
 a base-form cause's question decided yes with the run's form of it kept
 (*A broken base-form case whose cause is a change the run made is a question
 first*). They are one fact about the case — the task asks for its change —
-so the run keeps one set: every case any of them settled, read from the
+so the run keeps one set: every case one of them settles now, read from the
 run's state (`task_contradiction_verdicts`, the re-drive's
-`contradiction_verdicts`, `existing_behaviour.task_required`), so it holds
-across passes, rounds and a resume. Only a verdict on the case's base form
+`contradiction_verdicts`, the cause questions' rows of
+`existing_behaviour.task_required`), so it holds across passes, rounds and a
+resume. Each route settles a case by its current answer, never by an answer it
+has since replaced: one verdict per question, its latest. This judge's
+question about a case is asked again whenever its evidence grows (below), and
+the verdict it was last read with — asked, or reused because the evidence came
+back to an earlier key — is the case's verdict; an `exclusive` a later answer
+replaced settles nothing. The final measurement reads this judge last, so the
+set and the outcome agree by construction. A contradiction verdict answers one
+probe's question, never asked again on other evidence. A cause's question is
+decided once, but whether the run's form of the case still passes its check is
+ruled on each tree measured: a round's own base-form check rules on it for the
+group's commit, and that ruling is the cause route's latest answer there — a
+case the round still holds `changed` is not held by the record's older row. Only a verdict on the case's base form
 counts: one on a form the run wrote, or on a held-out control file as its set
 holds it, says nothing about what the base pinned; and in a run of several
 repositories only the bound repository's verdicts count, a case's id being
@@ -28503,10 +28520,18 @@ of the cases failing on its start (*Base-form
 work is what the run's latest measurement shows*), the notes offered — the
 opus escalation included — and the notes that ride along (*A fix that keeps
 both, on opus when sonnet could not*), and a recorded contest decided again
-(*A case the task requires to change conflicts with no item*). A case in it
+(*A case the task requires to change conflicts with no item*) — and every
+reader of a re-drive group's breaks: a broken case already in the set is
+settled before the group's contradiction judge is asked, so it is never judged
+again against the group's probes, never a case a keep-both swing must keep,
+never a reason to contest, never handed back to the fixer to restore, and its
+note says to change the test, as any task-required case's does. A case in it
 is never driven, escalated or shown to a fixer as one to restore. The
-converse holds as strictly: a case no route settled — `both_can_hold`,
-unverified, a failed call — is base-form work, and stays a hard target.
+converse holds as strictly: a case no route settles now — `both_can_hold`,
+unverified, a failed call, or an `exclusive` a later verdict replaced — is
+base-form work, and stays a hard target. The outcome still lists and
+discloses every case the final measurement finds `changed` or task-required:
+the set excuses nothing the final judge does not.
 Measured (issue #1518, a target repository's run on 0.113.451): phase 5's
 judge ruled three pinned cases `exclusive` and moved them to
 `existing_behaviour.task_required`; the re-drive's holds read only the
@@ -28515,6 +28540,16 @@ failing on its start, measured them against the base and added them to the
 open work. One fixer narrowed a required item so the pinned tests would pass,
 round 3 drove them on sonnet, round 4 spent the opus escalation on them, and
 every later group was told to restore them.
+Two readers stayed outside it (issue #1526, found reviewing #1518's fix). A
+re-drive group read only the verdicts it recorded itself: a case of the set
+its commit broke again — a confirmed new failure in a test file the base had,
+which reaches the group's breaks however the round's base-form check settled
+it — was judged against the group's probes, and on `both_can_hold` became a
+case for an opus keep-both swing to keep, a reason to contest, and a break
+handed back to be restored. And the set took any `exclusive` ever recorded
+while the final measurement read the judge's latest answer, so a case ruled
+`exclusive` and later `both_can_hold` on new evidence was never driven yet
+counted as a regression at the end: a run that could not converge.
 
 What code cannot check is whether the sentence means what the judge says it
 means. That rests on the judge, as #379's rests on its: a pinned case that
@@ -28531,7 +28566,9 @@ One verdict per case and evidence: it is kept in
 the task, the evidence of rolled-back keep-both rounds and the solution
 defects whose fix broke the case (*Delivery re-drive* rule 8 *A defect's fix
 that breaks a pinned case is one question*; none of either for most cases),
-and reused by every later check (a call that failed is asked again).
+and reused by every later check (a call that failed is asked again); a
+reused verdict is the case's latest again, the list kept in the order its
+verdicts were last read (*The run has one task-required set*).
 So a run pays one judge call per broken pinned case, and one more per round
 that adds evidence.
 

@@ -16529,6 +16529,38 @@ that skips that route is caught:
 - at several repositories a verdict records its bound alias, and another
   repository's verdict settles nothing.
 
+## One verdict per case, read by every re-drive reader (#1526)
+
+`tests/test_one_verdict_per_case.py` pins the two readers #1518's set missed
+(DESIGN §8 *The run has one task-required set*). The World tests drive the real
+`_run_delivery_redrive` (the `World`s of `tests/test_shown_probe_contest.py` and
+`tests/test_base_form_redrive.py`), only `claude_p` and the judges' process
+boundary stubbed:
+- a case phase 5 ruled `exclusive` that a group's honest fix breaks again (a new
+  failure in a file the run never changed) is settled before the group's judge:
+  not judged again, no contest, no keep-both swing, its note the task-required
+  one, and the next group is handed that note; the converse (`both_can_hold`)
+  still contests;
+- past the judge's bound, the swing's `keep_pinned` leaves the settled case out
+  and keeps every other broken case;
+- in a partly settled group (one held case, one open) the held case's note is
+  the task-required one and the contest names the open case alone;
+- `_redrive_held_task_required` holds base rows only, and not a cause row's case
+  the round's own base-form record still holds `changed`;
+- `_task_required_cases` reads each case's latest task-judge verdict (an
+  `exclusive` a later `both_can_hold` replaced settles nothing; a failed call
+  replaces nothing), and of `existing_behaviour.task_required` only the cause
+  route's rows;
+- over the judge's real code, a reused verdict moves to the end of the list, so
+  the set agrees with the final measurement's count;
+- an `exclusive`-then-`both_can_hold` case joins the open work and is handed to
+  the next group; the set read back alone from `state.json` is the same.
+
+Red on `origin/main`: 10 of 11 (the converse control passes on both).
+Mutation-checked, each undone alone (tests turned red): the group's read of
+the set (2), any `exclusive` ever (5), no reorder on reuse (1), no `qids` filter
+(1), notes from `settled` (1), the cause-row exclusion (1).
+
 Fail on origin/main 9a7f50698 before the fix (9 of 14; the 5 controls pass on
 both). Mutation-checked, each undone alone (tests turned red): the base-form
 readers back to the re-drive's own verdicts (5), the held-out exclusion
