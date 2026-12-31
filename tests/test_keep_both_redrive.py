@@ -46,10 +46,12 @@ def _inject_verdict(leerie, monkeypatch, status: str) -> None:
     does. The intent resolver is a no-op (consulted only on `unsettled`, and
     these tests never want an intent `yes` to make a case task-required)."""
     async def verdict(st, caps, models, efforts, staging, rec, *, base,
-                      case, item_index, probe, rnd, gi):
+                      case, item_index, probe, rnd, gi, fresh=True):
+        # A verdict the judge answered: its answer fields are recorded.
         v = {"case": str(case.get("id") or ""), "file": case.get("file"),
              "item_index": item_index, "probe_test_file": probe.get("file"),
-             "round": rnd, "group": gi, "status": status}
+             "round": rnd, "group": gi, "status": status,
+             "mutually_exclusive": status != "both_can_hold"}
         rec.setdefault("contradiction_verdicts", []).append(v)
         return v
 
@@ -281,8 +283,10 @@ def test_schedule_only_when_every_broken_case_is_both_can_hold(leerie):
     nothing."""
     pinned = [{"id": "f.ts :: a"}, {"id": "f.ts :: b"}]
     rec = {"contradiction_verdicts": [
-        {"item_index": 0, "case": "f.ts :: a", "status": "both_can_hold"},
-        {"item_index": 0, "case": "f.ts :: b", "status": "unsettled"}]}
+        {"item_index": 0, "case": "f.ts :: a", "status": "both_can_hold",
+         "mutually_exclusive": False},
+        {"item_index": 0, "case": "f.ts :: b", "status": "unsettled",
+         "mutually_exclusive": True}]}
     sched = leerie._redrive_keep_both_schedule(
         rec, [_note(0)], [0], pinned, rnd=1, gi=0)
     assert sched == set()
@@ -301,7 +305,8 @@ def test_schedule_only_when_every_broken_case_is_both_can_hold(leerie):
     # either way (DESIGN §8 *A pinned case no verdict reads is no evidence
     # either way*, #1383): it blocks nothing, and the swing keeps it too.
     rec2 = {"contradiction_verdicts": [
-        {"item_index": 0, "case": "f.ts :: a", "status": "both_can_hold"}]}
+        {"item_index": 0, "case": "f.ts :: a", "status": "both_can_hold",
+         "mutually_exclusive": False}]}
     assert leerie._redrive_keep_both_schedule(
         rec2, [_note(0)], [0], pinned, rnd=1, gi=0) == {0}
     assert rec2["keep_both_open"][0]["keep_pinned"] == [
@@ -309,7 +314,8 @@ def test_schedule_only_when_every_broken_case_is_both_can_hold(leerie):
     # Judging stops behind a case no item reconciles, and that case's own
     # verdict blocks the swing: what sits behind it never decides.
     rec3 = {"contradiction_verdicts": [
-        {"item_index": 0, "case": "f.ts :: a", "status": "unsettled"}]}
+        {"item_index": 0, "case": "f.ts :: a", "status": "unsettled",
+         "mutually_exclusive": True}]}
     assert leerie._redrive_keep_both_schedule(
         rec3, [_note(0)], [0], pinned, rnd=1, gi=0) == set()
     assert rec3.get("keep_both_open", []) == []

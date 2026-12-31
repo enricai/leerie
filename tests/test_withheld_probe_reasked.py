@@ -22,7 +22,8 @@ import asyncio
 
 from tests.conftest import attempted_handed_targets
 from tests.test_shown_probe_contest import (  # noqa: F401
-    HONEST, PIN_ID, PIN_REL, PROBE_REL, World, _groups, _quiet_host)
+    HONEST, IRRECONCILABLE, PIN_ID, PIN_REL, PROBE_REL, World, _groups,
+    _irreconcilable, _quiet_host)
 
 BREAKS = {"probe_test_file": PROBE_REL, "kind": "breaks_existing_test",
           "reason": "passing it breaks an existing test, so I reverted"}
@@ -37,8 +38,13 @@ def _drive(leerie, w: World, monkeypatch, *, first: dict,
     commits HONEST and reports complete."""
     seen: list[dict] = []
     monkeypatch.setattr(leerie, "_log_session_id", lambda _p: "sess-1")
+    # The judge calls the break irreconcilable: a verdict it gave, which
+    # contests (an `unsettled` no judge gave would not: #1533).
+    _irreconcilable(leerie, monkeypatch, w)
 
     async def fake_claude_p(**kw):
+        if kw["schema_key"] == "contradiction_judge":
+            return IRRECONCILABLE
         if kw["schema_key"] == "probe_objection_judge":
             # A `contradicts_task` objection to a probe still failing is
             # ruled on (DESIGN §8 *A probe is evidence only while its

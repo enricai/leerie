@@ -14721,14 +14721,37 @@ rewrites them from the record's `item_index`.
 a base test pinning `_REDRIVE_CONTEST_TESTS_MAX + 1` cases the honest fix
 breaks (DESIGN §8 *A pinned case no verdict reads is no evidence either
 way*, #602, #1383): the round is rolled back, nothing contested, no judge
-called, and a keep-both swing for the item is scheduled with every broken
+answers (Python: the facts script reads no case), and a keep-both swing for the item is scheduled with every broken
 case in `keep_pinned`; the swing runs on `MODEL_KEEP_BOTH_ESCALATION` at
 `EFFORT_KEEP_BOTH_ESCALATION` with every case in its prompt, its fix that
 keeps both is kept, and the outcome is `done`. When the swing breaks the
 same unjudged cases again it is `not_kept`, the item is still not contested,
-and the next round's fix is kept. A break of exactly the bound (judged)
-still contests. Both swing tests fail with the wide-break branch restored
-(no swing; #1383's spent turn). `tests/test_unadjudicated_break_no_evidence.py`
+and the next round's fix is kept. A break within one group's batch gets
+the swing too: its `unsettled` records carry no judge's answer, so they
+contest nothing (#1533). Both swing tests fail with the wide-break branch
+restored (no swing; #1383's spent turn).
+`tests/test_redrive_judge_every_broken_case.py` pins that every broken
+pinned case gets a contradiction verdict, in bounded batches (DESIGN §8 *A
+pinned case no verdict reads is no evidence either way*, #1533). Its Worlds
+drive the real `_run_delivery_redrive` with `claude_p` playing the
+implementer and the judge, and with the facts script's boundary stubbed (the
+title is the case, so the judge's prompt names it):
+`_REDRIVE_CONTEST_TESTS_MAX + 1` broken cases the task contradicts → the
+first group judges ten (`contradiction_calls` 10, the last in
+`contradiction_pending`), and its swing judges the last against the
+swing's probe in one call. Every break is then task-required, the commit
+that fixes the code and rewrites the tests is kept, and the item is met.
+On origin/main no case is ever judged and four groups end with the item
+unmet. All `both_can_hold` → every case stays in the swing's
+`keep_pinned`, nothing is contested, and the fix that keeps both is kept.
+Direct `_redrive_task_required` tests pin that a resumed group spends only
+the rest of its batch (`_redrive_newly_judged` is read from state), that
+calls per group never exceed the batch while every case is reached in
+`ceil(n / batch)` groups, and that `_redrive_adjudicated` drops a no-call
+`unsettled` and a failed call but keeps a judge's `unsettled`. 6 of its 8
+fail on origin/main. Mutations: restoring the all-or-nothing refusal fails
+5, dropping the budget 5, dropping the judge-answered filter 1, and judging
+base cases only against `unmet_item` probes 2. `tests/test_unadjudicated_break_no_evidence.py`
 drives the pure decision functions: two broken cases with no verdict get one
 swing keeping both; a failed judge call (`error`) is no verdict; after a
 spent swing only an item a verdict calls irreconcilable contests
@@ -14752,7 +14775,7 @@ scheduled in round 1 was skipped for `budget`). The existing keep-both and
 base-form tests run with rounds to spare, which is why they never saw it.
 `tests/test_contest_needs_irreconcilable_verdict.py` drives the real
 `_run_delivery_redrive` over the same world with 11 pinned cases broken —
-past the judge's bound, none judged in the round — and state a resumed run
+none answered by a judge in the round (Python) — and state a resumed run
 carries (DESIGN §8 *A keep-both swing before a reconcilable probe is
 contested*, #1524): with one earlier `both_can_hold` verdict on one of them
 and the item's swing spent (pre-#1524 key `keep_both:0`) on a different

@@ -103122,19 +103122,48 @@ def _redrive_set_sides(before: dict, after: dict,
     return out
 
 
-# The most pinned cases a re-drive group's break is judged on: a bound on the
-# contradiction judge's calls, never a verdict.
+# The most pinned cases one re-drive group newly adjudicates: a bound on the
+# contradiction judge's calls, never on which cases are read and never a
+# verdict (`_redrive_task_required`). It also bounds the set sides a group's
+# run-written cases are judged against, and the run-written cases the
+# intent resolver's licence questions take (`_redrive_break_judged`).
 _REDRIVE_CONTEST_TESTS_MAX = 10
 
 
 def _redrive_break_judged(pinned: list[dict]) -> bool:
-    """Whether a group's broken pinned cases are few enough for the
-    contradiction judge to read (`_REDRIVE_CONTEST_TESTS_MAX`, base and
-    run-written together). One past the bound is not adjudicated: no
-    evidence either way, it contests nothing and withholds no keep-both
-    swing (DESIGN §8 *A pinned case no verdict reads is no evidence either
-    way*)."""
+    """Whether a group's run-written cases are few enough for the intent
+    resolver's licence questions (`_redrive_judged_run_cases`,
+    `_redrive_kept_run_undecided`): at most `_REDRIVE_CONTEST_TESTS_MAX`.
+    The contradiction judge reads every broken case, in batches
+    (`_redrive_task_required`)."""
     return len(pinned) <= _REDRIVE_CONTEST_TESTS_MAX
+
+
+def _redrive_newly_judged(rec: dict, rnd: int, gi: int) -> set[str]:
+    """The cases re-drive group `gi` of round `rnd` newly adjudicated: those
+    of its own `contradiction_verdicts` records (`round`, `group`) that are
+    not reused (`reused_from`) — answered, failed, or recorded unsettled
+    with no call. Its batch (`_REDRIVE_CONTEST_TESTS_MAX`) is spent on these,
+    read from state so a resumed group spends no more (DESIGN §8 *A pinned
+    case no verdict reads is no evidence either way*)."""
+    return {str(v.get("case")) for v in rec.get("contradiction_verdicts")
+            or [] if isinstance(v, dict) and v.get("round") == rnd
+            and v.get("group") == gi and "reused_from" not in v}
+
+
+def _contradiction_answered(v: dict) -> bool:
+    """Whether a judge answered a contradiction verdict: it carries the
+    judge's answer (`mutually_exclusive`, recorded only after a call
+    returns). A failed call (`error`) and an `unsettled` recorded with no
+    call — a side's source or facts unreadable — are no verdict (DESIGN §8
+    *A pinned case no verdict reads is no evidence either way*)."""
+    return "mutually_exclusive" in v and not v.get("error")
+
+
+def _contradiction_called(v: dict) -> bool:
+    """Whether a contradiction verdict's record asked the judge: answered,
+    or an attempt that failed (`error`)."""
+    return _contradiction_answered(v) or bool(v.get("error"))
 
 
 def _falsifier_probe_set(item_index: int, dir_: str, rel: str, *,
@@ -104237,7 +104266,8 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
                                  efforts: dict, staging: Path, rec: dict, *,
                                  base: str, case: dict,
                                  item_index: int | None, probe: dict,
-                                 rnd: int, gi: int) -> dict:
+                                 rnd: int, gi: int,
+                                 fresh: bool = True) -> dict | None:
     """One `contradiction_judge` verdict on a pinned case (`{id, file}`)
     against item `item_index`'s shown probe (`{dir, file, case_name}`) — or,
     with `item_index` None, against a shown held-out set case the group's
@@ -104267,7 +104297,13 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
     its verdict records `form` and `rev`, and its `key` is over that text,
     so it is reused while the text is unchanged and never stands for
     another form (DESIGN §8 *A test the run wrote is judged too*). A set
-    side's key also covers its case: a set file holds several."""
+    side's key also covers its case: a set file holds several.
+
+    `fresh=False`: the group's batch is spent (`_redrive_task_required`),
+    so only an answer already recorded is read — the item's own, else one
+    reused as above — and None when there is none, with no record and no
+    call: the case is pending (DESIGN §8 *A pinned case no verdict reads is
+    no evidence either way*)."""
     rel, prel = str(case.get("file") or ""), str(probe.get("file") or "")
     set_case = str(probe.get("set_case") or "")
     run = case.get("form") == "run" and bool(case.get("rev"))
@@ -104288,6 +104324,8 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
     except OSError:
         probe_src = None
     if pinned_src is None or probe_src is None:
+        if not fresh:
+            return None
         out["failures"] = [("the run's test file at the group's start"
                             if run else "the pinned file at the base")
                            + " or the probe is unreadable"]
@@ -104315,6 +104353,8 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
                               for k in ("item_index", "round", "group")}
         verdicts.append(out)
         return out
+    if not fresh:
+        return None
     g = await _off_loop(_js_source_graph, repo, at)
     code = {r: g["src"][r] for r in _contradiction_code_files(
         g, [(rel, pinned_src), (prel, probe_src)]) if r in g.get("src", {})}
@@ -104418,11 +104458,16 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
     `both_can_hold` verdict the rest are judged too, so a later case some
     verdict settles task-required is left out of the keep-both swing's
     cases to keep (`_redrive_keep_both_schedule`; DESIGN §8 *A keep-both
-    swing before a reconcilable probe is contested*). Cases
-    `_redrive_break_judged` refuses (more than
-    `_REDRIVE_CONTEST_TESTS_MAX`, base and run-written together) are not
-    judged: unadjudicated, they contest nothing and block no swing (DESIGN
-    §8 *A pinned case no verdict reads is no evidence either way*). A case
+    swing before a reconcilable probe is contested*). Every case is read,
+    however many: what is bounded is the judge's calls — the group newly
+    adjudicates at most `_REDRIVE_CONTEST_TESTS_MAX` cases, base and
+    run-written together (`_redrive_newly_judged`, read from state) — and a
+    case past that batch is asked only for a verdict already recorded
+    (`fresh=False`); with none on any side it is pending, unadjudicated: it
+    neither settles nor ends the judging, contests nothing and blocks no
+    swing, and a later group that breaks it judges it in its own batch
+    (DESIGN §8 *A pinned case no verdict reads is no evidence either
+    way*). A case
     of a test the run wrote (`form: run`) is judged against `run_probes`
     when given (the group's
     keep-both probes too), a base case against `probes` only; a case with
@@ -104436,14 +104481,17 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
     sides = list(set_sides)
     if len(sides) > _REDRIVE_CONTEST_TESTS_MAX:
         sides = []
-    if (not pinned or not (probes or run_probes or sides) or not base
-            or not _redrive_break_judged(pinned)):
+    if not pinned or not (probes or run_probes or sides) or not base:
         return {}
     out: dict[str, dict] = {}
     all_reconcilable = True
     for case in pinned:
         got = None
         reconcilable = False
+        cid = str(case.get("id"))
+        batch = _redrive_newly_judged(rec, rnd, gi)
+        fresh = cid in batch or len(batch) < _REDRIVE_CONTEST_TESTS_MAX
+        read = False
         run = case.get("form") == "run"
         ps = run_probes if run and run_probes is not None else probes
         against = ([(i, ps[i]) for i in sorted(ps)]
@@ -104451,7 +104499,11 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
         for i, side in against:
             v = await _contradiction_verdict(
                 st, caps, models, efforts, staging, rec, base=base,
-                case=case, item_index=i, probe=side, rnd=rnd, gi=gi)
+                case=case, item_index=i, probe=side, rnd=rnd, gi=gi,
+                fresh=fresh)
+            if v is None:
+                continue
+            read = True
             log(f"  delivery re-drive r{rnd} g{gi}: contradiction judge on "
                 f"{case.get('id')} vs "
                 + (f"item {i}'s probe" if i is not None
@@ -104468,6 +104520,11 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
             if _contradiction_rule(v) == "task_required":
                 got = v
                 break
+        if got is None and not read and not fresh and against:
+            log(f"  delivery re-drive r{rnd} g{gi}: {cid} pending — the "
+                f"group's batch of {_REDRIVE_CONTEST_TESTS_MAX} newly "
+                "judged case(s) is spent; a later group judges it")
+            continue
         all_reconcilable = all_reconcilable and reconcilable
         if got is None:
             if not all_reconcilable:
@@ -113251,18 +113308,21 @@ def _redrive_keep_both_open(rec: dict) -> list[dict]:
 def _redrive_adjudicated(rec: dict, i: int, pinned: list[dict]) -> list[dict]:
     """The verdicts that adjudicate item `i`'s probe against the broken
     pinned cases still in question (`pinned`): those this run recorded
-    (`contradiction_verdicts`) for the item on one of those cases, less a
-    failed call (`error`), which adjudicated nothing, and less one that
-    settles its case task-required (`_contradiction_rule`), which conflicts
-    with no item (DESIGN §8 *A case the task requires to change conflicts
-    with no item*) — a verdict an earlier group recorded, which a break past
-    the judge's bound reaches without judging it again. A case with none —
-    past the bound, judging stopped before it — is unadjudicated (DESIGN §8
-    *A pinned case no verdict reads is no evidence either way*)."""
+    (`contradiction_verdicts`) for the item on one of those cases that a
+    judge answered (`_contradiction_answered`) — a failed call (`error`) and
+    an `unsettled` recorded with no call (a side's source or facts
+    unreadable) adjudicated nothing — less one that settles its case
+    task-required (`_contradiction_rule`), which conflicts with no item
+    (DESIGN §8 *A case the task requires to change conflicts with no item*)
+    — a verdict an earlier group recorded, which a later break reaches
+    without judging it again. A case with none — pending past a group's
+    batch, judging stopped before it, nobody asked — is unadjudicated
+    (DESIGN §8 *A pinned case no verdict reads is no evidence either
+    way*)."""
     ids = {str(c.get("id")) for c in pinned}
     return [v for v in rec.get("contradiction_verdicts") or []
             if isinstance(v, dict) and v.get("item_index") == i
-            and str(v.get("case")) in ids and not v.get("error")
+            and str(v.get("case")) in ids and _contradiction_answered(v)
             and _contradiction_rule(v) != "task_required"]
 
 
@@ -118831,15 +118891,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             found: dict[str, dict] = dict(held)
             settled: dict[str, dict] = {}
             if breaks and (probe_fixed or set_sides):
+                # Every case is judged against every probe the group was
+                # handed, a keep-both swing's too: a verdict is the pair's,
+                # whichever note handed the probe, and a swing breaks the
+                # cases an earlier group's batch left pending (DESIGN §8 *A
+                # pinned case no verdict reads is no evidence either way*).
                 shown_probes = {
-                    n["item_index"]: n["probe"] for n in live
-                    if n["kind"] == "unmet_item"
-                    and n.get("item_index") in probe_fixed
-                    and isinstance(n.get("probe"), dict)}
-                # A test the run wrote is judged against every probe
-                # the group was handed, a keep-both swing's too; a
-                # base case keeps `unmet_item` probes only.
-                run_probes = {
                     n["item_index"]: n["probe"] for n in live
                     if n["kind"] in ("unmet_item", "keep_both_case")
                     and n.get("item_index") in probe_fixed
@@ -118851,7 +118908,6 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                             [c for c in breaks
                              if str(c["id"]) not in held],
                             shown_probes, rnd=rnd, gi=gi,
-                            run_probes=run_probes,
                             set_sides=set_sides)
                     except Exception as e:
                         log(f"  delivery re-drive r{rnd} g{gi}: "
@@ -118862,6 +118918,23 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 found = {**held, **await _redrive_step(
                     st, rec, vrec, "task_required", post_sha,
                     task_required)}
+                # The group's judge calls, bounded by its batch, and the
+                # breaks no verdict of the run reads yet: pending, a later
+                # group's batch reaches them (DESIGN §8 *A pinned case no
+                # verdict reads is no evidence either way*).
+                ge["contradiction_calls"] = sum(
+                    1 for v in rec.get("contradiction_verdicts") or []
+                    if isinstance(v, dict) and v.get("round") == rnd
+                    and v.get("group") == gi and "reused_from" not in v
+                    and _contradiction_called(v))
+                seen = {str(v.get("case")) for v in
+                        rec.get("contradiction_verdicts") or []
+                        if isinstance(v, dict)}
+                pending = sorted(str(c["id"]) for c in breaks
+                                 if str(c["id"]) not in held
+                                 and str(c["id"]) not in seen)
+                if pending:
+                    ge["contradiction_pending"] = pending
             settled = (found if found and set(found) == {
                 str(c["id"]) for c in breaks} else {})
             # A case the task requires to change conflicts with no item:
