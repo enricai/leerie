@@ -21140,9 +21140,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    answered only by that probe passing on the group's commit, and a
    reading's only by the rules above. A passing probe answers no other
    source, so the item stays open, and is handed on, while its judge's
-   parts or a ruling's lines still stand. A keep-both swing drives its
-   item's probe and nothing else, so its turn answers the item's probe ask
-   alone. Measured (leerie 0.113.481): an item whose probe passed while a
+   parts or a ruling's lines still stand. A keep-both swing drives what its
+   break was blamed on and nothing else — the item's probe, its parts, or
+   both (*A break is blamed on what the commit changed*) — so while it is
+   open the item's other sources stay driveable by other groups, and its
+   turn answers the asks of the sources it drives alone. Measured (leerie 0.113.481): an item whose probe passed while a
    `yes` ruling's guard line stood was waited out for its swing, the swing
    (shown only the probe and the pinned case) changed nothing, and its turn
    closed the item's judge lines; no later group was handed the item, and

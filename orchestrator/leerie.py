@@ -102727,30 +102727,54 @@ def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
     return rule == "read" and readings.get(key) == n["reading"]
 
 
-def _redrive_swing_withheld(n: dict, keep_both_open: Iterable[int]
+def _redrive_swing_targets(n: dict) -> dict:
+    """What keep-both note `n`'s swing drives of its item (DESIGN §8 *A
+    break is blamed on what the commit changed*): its `targets` — the probe,
+    the item's parts — or, for a note scheduled before targets were
+    recorded, its probe alone."""
+    t = n.get("targets")
+    return t if isinstance(t, dict) else {"probe": True, "parts": []}
+
+
+def _redrive_swing_drives(k: str | None, targets: dict) -> bool:
+    """Whether a swing told `targets` drives evidence source `k` of its item:
+    the probe's source when it drives the probe, every other source — the
+    judge's parts, a ruling's lines — when it drives the item's parts."""
+    probe = k is not None and _redrive_is_probe_source(k)
+    return bool(targets.get("probe")) if probe else bool(targets.get("parts"))
+
+
+def _redrive_swing_withheld(n: dict, keep_both_open: dict[int, dict]
                             ) -> dict | None:
     """Item note `n` as a group may be handed it while its item's keep-both
-    swing is scheduled and unfinished (`keep_both_open`, the item indices of
-    the open keep-both notes): without its probe, which the swing drives,
-    and with every other source of its unmet reading — the judge's parts, a
-    ruling's lines — still driveable (DESIGN §8 *A keep-both swing before a
-    reconcilable probe is contested*; #1576) — nor its probe's evidence,
-    its `evidence` rebuilt from the other sources' own (`evidence_by`).
-    None when the probe is its
-    only source: the item waits for the swing whole. Any other note, or an
-    item with no swing open, is `n`."""
-    if n.get("kind") != "unmet_item" or n.get("item_index") not in set(
-            keep_both_open):
+    swing is scheduled and unfinished (`keep_both_open`, item index -> the
+    open swing's `_redrive_swing_targets`): without what the swing drives —
+    its probe, or its parts' sources (the judge's reading, a ruling's
+    lines), or both (`_redrive_swing_drives`) — and with every other source
+    of its unmet reading still driveable (DESIGN §8 *A keep-both swing
+    before a reconcilable probe is contested*; #1576, *A break is blamed on
+    what the commit changed*; #1577), its `evidence` rebuilt from the
+    other sources' own (`evidence_by`). None when the swing drives every
+    source: the item waits for the swing whole. Any other note, or an item
+    with no swing open, is `n`."""
+    t = keep_both_open.get(n.get("item_index")) \
+        if n.get("kind") == "unmet_item" else None
+    if t is None:
         return n
     keys = [k for k in n.get("evidence_keys") or ()
-            if not _redrive_is_probe_source(k)]
+            if not _redrive_swing_drives(k, t)]
     if not keys:
         return None
-    out = {k: v for k, v in n.items() if k != "probe"}
+    drop = {"probe"} if t.get("probe") else set()
+    if t.get("parts"):
+        drop |= {"locations", "location_owners"}
+    out = {k: v for k, v in n.items() if k not in drop}
     out["evidence_keys"] = keys
-    out["by"] = [b for b in n.get("by") or () if b != "falsifier"]
-    eb = {b: v for b, v in (n.get("evidence_by") or {}).items()
-          if b != "falsifier"}
+
+    def kept(b: str) -> bool:
+        return not (t.get("probe") if b == "falsifier" else t.get("parts"))
+    out["by"] = [b for b in n.get("by") or () if kept(b)]
+    eb = {b: v for b, v in (n.get("evidence_by") or {}).items() if kept(b)}
     out["evidence_by"] = eb
     out["evidence"] = " | ".join(eb[b] for b in out["by"] if eb.get(b))
     return out
@@ -102785,13 +102809,14 @@ def _redrive_asks(n: dict) -> list[str]:
     return [a for _k, a in _redrive_source_asks(n)]
 
 
-def _redrive_probe_asks(n: dict) -> list[str]:
-    """The asks of note `n` on its confirmed probe alone: what a keep-both
-    swing, which drives that probe and nothing else, answers of its item
-    (DESIGN §8 *A keep-both swing before a reconcilable probe is
-    contested*; #1576)."""
+def _redrive_swing_asks(n: dict, targets: dict) -> list[str]:
+    """The asks of item note `n` on the sources a keep-both swing told
+    `targets` drives (`_redrive_swing_drives`): what its turn answers of its
+    item — its probe's, its parts' or both (DESIGN §8 *A keep-both swing
+    before a reconcilable probe is contested*; #1576, *A break is blamed on
+    what the commit changed*; #1577)."""
     return [a for k, a in _redrive_source_asks(n)
-            if k is not None and _redrive_is_probe_source(k)]
+            if _redrive_swing_drives(k, targets)]
 
 
 def _redrive_own_note(n: dict, members: list[str]) -> dict:
@@ -102872,8 +102897,8 @@ def _redrive_record_turn(ge: dict, live: list[dict],
     (`_redrive_source_asks`; #1576): a confirmed probe's ask only by that
     probe passing on the commit, a reading's by the turn unless its key was
     left untried — a passing probe answers no other source. A keep-both
-    swing's turn answers its item's probe asks alone (`item_asks`,
-    `_redrive_probe_asks`). A note one of whose answer keys — a
+    swing's turn answers the asks of the sources it drives alone
+    (`item_asks`, `_redrive_swing_asks`). A note one of whose answer keys — a
     defect's key, an item's answer keys — is in `run_test` (the group's
     `in_run_test` answers that are a question,
     `_redrive_run_test_answer_keys`) answers nothing: that answer is the
@@ -123616,7 +123641,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # one.
                 if current is None:
                     current = await current_notes()
-                kb_open = {n["item_index"] for n in current.values()
+                kb_open = {n["item_index"]: _redrive_swing_targets(n)
+                           for n in current.values()
                            if n["kind"] == "keep_both_case"}
                 readings_now = {k: n["reading"] for k, n in current.items()}
                 answered = _redrive_answered(rec, at, cap, rnd)
@@ -123702,7 +123728,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     if n["kind"] == "keep_both_case" and (
                             it := current.get(f"item-{n['item_index']}")):
                         n["item_asks"] = {
-                            a: it["reading"] for a in _redrive_probe_asks(it)}
+                            a: it["reading"] for a in _redrive_swing_asks(
+                                it, _redrive_swing_targets(n))}
                 # A pair a rollback earlier in this round recorded is read at
                 # the group's start (rule 8; #1001).
                 live = [x for x in (_redrive_defect_note_paired(rec, n)

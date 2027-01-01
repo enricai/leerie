@@ -15198,7 +15198,11 @@ no judge asked, no swing (`probes_passing_before`, no `parts_changed`); on
 origin/main a swing is scheduled on the probe. Pure tests pin that a probe
 verdict withholds only a probe-attributed swing, never a part-only one
 (undoing that fails it), that an item with no shown probe is swung on its
-parts alone and its note renders no probe (requiring a probe fails it), `_cites_changed` (a quote whose cited number drifted
+parts alone and its note renders no probe (requiring a probe fails it),
+that an open swing withholds from other groups only the sources it drives
+and its turn answers only their asks (`_redrive_swing_withheld`,
+`_redrive_swing_asks`: a parts swing keeps the probe driveable, a probe
+swing the judge's reading; #1576's rule generalised to the targets), `_cites_changed` (a quote whose cited number drifted
 is located where it stands; a change elsewhere in the file, or a quote the
 start does not hold, is no change), `_redrive_parts_changed`, and
 `_redrive_keep_both_kept(n, ge)` / `_redrive_keep_both_settled` (a probe

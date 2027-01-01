@@ -9782,16 +9782,23 @@ Where it runs:
   reads the same predicate — or `not_kept` after, spending the set —
   a later break whose cases that swing was told to keep gets no swing again,
   and contests only on a verdict that calls a case irreconcilable. Until
-  then its item's `unmet_item` note is handed to no group with its probe:
-  `_redrive_swing_withheld(n, keep_both_open) -> dict | None` gives it
-  without `probe`, its probe evidence keys, `falsifier` in `by` and the
-  probe's evidence — `evidence` rebuilt from the note's `evidence_by` (each
-  of its sources' own evidence, which `_redrive_item_notes` carries) — and
-  None (it waits whole) when its probe was its only source. So no other
-  group can contest the item first, while its judge parts and a ruling's
-  lines stay driveable (#1576). A swing's turn answers its item's probe
-  asks alone (`item_asks = {ask: reading}` over `_redrive_probe_asks` of
-  the item's current note; *Turns taken* below). The swing draws on no owner's
+  then its item's `unmet_item` note is handed to no group with what the
+  swing drives (`_redrive_swing_targets(n) -> dict`: the note's `targets`,
+  or `{probe: True, parts: []}` for one recorded before them;
+  `_redrive_swing_drives(k, targets) -> bool`: a probe source `k` when
+  `targets.probe`, any other source when `targets.parts` is non-empty):
+  `_redrive_swing_withheld(n, keep_both_open) -> dict | None`
+  (`keep_both_open`: item index -> the open swing's targets) gives it
+  without the evidence keys the swing drives — with the probe, `probe` and
+  `falsifier` in `by`; with the parts, `locations`, `location_owners` and
+  every other `by` entry — `evidence` rebuilt from the note's `evidence_by`
+  (each of its sources' own evidence, which `_redrive_item_notes` carries),
+  and None (it waits whole) when the swing drives every source. So no other
+  group can contest the item first, while the sources the swing does not
+  drive stay driveable (#1576, #1577). A swing's turn answers the asks of
+  the sources it drives alone (`item_asks = {ask: reading}` over
+  `_redrive_swing_asks(it, targets)` of the item's current note; *Turns
+  taken* below). The swing draws on no owner's
   `subtask_redrive_rounds`: the group is admitted while `_redrive_time_left`
   (`escalation_swing`, DESIGN §8 rule 8's second exception). The swing's item joins `routed_items`, so the
   round's `_redrive_recheck_items` re-reads it: a kept swing credits the item
@@ -19593,7 +19600,8 @@ and saved as it finishes:
   the key neither in `cleared` nor in `settled`; `read`, the note's
   `reading` equals `readings[key]`. A group's start first passes each note
   through `_redrive_swing_withheld(n, keep_both_open)` (the `item_index` of
-  every keep-both note open now, `_redrive_keep_both_open(rec)`), dropping
+  every keep-both note open now, `_redrive_keep_both_open(rec)`, -> its
+  `_redrive_swing_targets`), dropping
   None. Under every
   rule a note
   `_redrive_is_answered(n, answered)` is closed (below).
@@ -19621,8 +19629,9 @@ and saved as it finishes:
     `<that>@<digest>` per shown location; with no evidence keys, `(None,
     <key[:escalation]>)` or one per shown location.
     `_redrive_asks(n) -> list[str]` is its asks;
-    `_redrive_probe_asks(n) -> list[str]` those on a probe key
-    (`_redrive_is_probe_source(key) -> bool`: `key` starts `falsifier`;
+    `_redrive_swing_asks(n, targets) -> list[str]` those on a source a
+    swing told `targets` drives (`_redrive_swing_drives`; a probe key is
+    `_redrive_is_probe_source(key) -> bool`: `key` starts `falsifier`;
     `_redrive_is_probe_key` reads an answer key `"<item_index>:<key>"`
     through it).
   - `_redrive_record_turn(ge, live, run_test)`: at the group's verdict,

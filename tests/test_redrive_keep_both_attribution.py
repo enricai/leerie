@@ -285,3 +285,31 @@ def test_an_item_with_no_shown_probe_is_swung_on_its_parts(leerie):
     assert leerie._redrive_probe_sets([kb]) == []
     assert leerie._redrive_keep_both_kept(
         kb, {"keep_both_changed": [kb["key"]]}) is True
+
+
+def test_a_swing_owns_what_it_drives_and_no_other_source(leerie):
+    """While a swing on the item's parts is open, the item's other groups
+    are handed its probe but not the judge's reading the swing drives, and
+    the swing's turn answers that reading's asks, never the probe's (#1576's
+    rule: a swing owns only what it drives)."""
+    n = {"kind": "unmet_item", "key": "item-0", "item_index": 0,
+         "reading": "r", "probe": {"file": "p.py"},
+         "evidence_keys": ["falsifier:abc", "judge"],
+         "by": ["falsifier", "judge"],
+         "evidence_by": {"falsifier": "probe fails", "judge": RULING},
+         "evidence": "probe fails | " + RULING}
+    parts = {0: {"probe": False, "parts": [PART]}}
+    m = leerie._redrive_swing_withheld(n, parts)
+    assert m["evidence_keys"] == ["falsifier:abc"]
+    assert m["by"] == ["falsifier"] and m["evidence"] == "probe fails"
+    assert m["probe"] == {"file": "p.py"}
+    probe = leerie._redrive_swing_withheld(
+        n, {0: {"probe": True, "parts": []}})
+    assert probe["evidence_keys"] == ["judge"] and "probe" not in probe
+    assert leerie._redrive_swing_withheld(
+        n, {0: {"probe": True, "parts": [PART]}}) is None
+    assert leerie._redrive_swing_withheld(n, {1: parts[0]}) is n
+    asks = leerie._redrive_swing_asks(n, parts[0])
+    assert asks == ["item-0:judge"]
+    assert leerie._redrive_swing_asks(
+        n, {"probe": True, "parts": []}) == ["item-0:falsifier:abc"]
