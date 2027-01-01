@@ -17,20 +17,35 @@ hand. The last case runs two tests in a pytest of their own, in order, so
 the hook itself stands between them: the first leaves the stub
 #1450's leaker left (`_stub_measure_axes` over `_measure_axes`) and more,
 the second runs the forbidden suite's scoped replacement that measured
-nothing on main."""
+nothing on main.
+
+A test ends as its process does in one thing more (#1540): every thread it
+started has left the code of those modules, or the test fails naming it. A
+thread still running there writes their state after the next test's start
+has put it back: a CPU ledger's last step, one poll after its test released
+its claim, cached the cgroup quota as None into the next test, whose first
+read of its own stubbed quota then returned the cached None. The services
+the process keeps for its life stop at its exit, so their threads end with
+the test too. The inner pair leaves both behind as well."""
 from __future__ import annotations
 
+import ast
 import asyncio
+import fcntl
 import importlib.util
 import os
+import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
-from tests.conftest import fresh_environ, fresh_module_state
-from tests.model_time import HANG_SEC
+from tests import conftest
+from tests.conftest import (fresh_environ, fresh_module_state,
+                            threads_in_module_code, threads_left_running)
+from tests.model_time import HANG_SEC, until
 
 INNER = "LEERIE_TEST_MODULE_STATE_INNER"
 # Where the first inner test notes the private temp directory it made.
@@ -171,6 +186,80 @@ def test_a_tests_own_monkeypatch_undoes_to_the_start(leerie):
     assert leerie._REAPABLE_PIDS is start
 
 
+def _globals_functions_write() -> set[str]:
+    """Every name some function of leerie.py declares `global`: what a run
+    fills or latches at module level as it goes -- a memo, a TTL cache, a
+    once-logged flag, a lazily made service -- read off the source, so a
+    new one is in it the day it is written."""
+    tree = ast.parse(LEERIE_PY.read_text())
+    return {n for node in ast.walk(tree) if isinstance(node, ast.Global)
+            for n in node.names}
+
+
+def test_every_global_a_function_writes_is_put_back(leerie):
+    """#1540's `_CPU_QUOTA` and `_CPU_QUOTA_LOGGED`, and every global of
+    their shape, each filled as a run would fill it: the next start binds
+    each to what import bound it to, or unbinds one import never bound."""
+    written = _globals_functions_write()
+    assert {"_CPU_QUOTA", "_CPU_QUOTA_LOGGED", "_CPU_SERVER",
+            "_EGRESS"} <= written
+    _m, at_import, _held = conftest._module_start(leerie)
+    filled = object()
+    for name in written:
+        setattr(leerie, name, filled)
+    fresh_module_state(leerie)
+    wrong = sorted(n for n in written
+                   if (getattr(leerie, n) is not at_import[n]
+                       if n in at_import else hasattr(leerie, n)))
+    assert wrong == []
+    assert leerie._CPU_QUOTA is None and leerie._CPU_QUOTA_LOGGED is False
+
+
+def test_a_thread_in_leerie_code_is_named_until_it_leaves_it(leerie,
+                                                             tmp_path):
+    """A thread leerie started, still in leerie's code, is named with
+    where it is, and is no longer once it has left; a thread of other code
+    the test started is never named."""
+    before = {t.ident for t in threading.enumerate()}
+    lock = tmp_path / "lock"
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    other = threading.Event()
+    idle = threading.Thread(target=other.wait, name="not-leerie")
+    idle.start()
+    ended = leerie._flock_end(lock)
+    left = until(lambda: threads_in_module_code(before))
+    assert [w.split(":")[0] for w in left] == ["leerie-flock-end"]
+    assert "lock_shared (leerie.py:" in left[0], left
+    os.close(fd)                       # the lock ends: the thread leaves
+    ended.result(HANG_SEC)
+    assert threads_left_running(before) == []
+    assert idle.is_alive()
+    other.set()
+    idle.join(HANG_SEC)
+
+
+@pytest.mark.parametrize("starter,thread", [
+    ("_cpu_claim_server", "thread"), ("_egress_server", "_thread")])
+def test_a_service_ends_with_its_process(leerie, starter, thread):
+    """The process is a service's block: the start hands the process's
+    exit its stop (the duty a test's end runs), which ends its thread and
+    its listener, and a second stop -- the test's own, then the exit's --
+    does nothing."""
+    srv = getattr(leerie, starter)()
+    duties = [(fn, a, k) for fn, a, k in conftest._EXIT_DUTIES.values()
+              if getattr(fn, "__self__", None) is srv]
+    assert [fn.__name__ for fn, _a, _k in duties] == ["stop"]
+    fn, a, k = duties[0]
+    fn(*a, **k)
+    assert not getattr(srv, thread).is_alive()
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    with pytest.raises((ConnectionRefusedError, FileNotFoundError)):
+        c.connect(str(getattr(srv, "path", None) or srv.socket_path))
+    c.close()
+    fn(*a, **k)
+
+
 @inner_only
 def test_inner_1_leaves_everything_behind(leerie, tmp_path, module_copy):
     from tests.test_run_conformance_phase import _stub_measure_axes
@@ -187,6 +276,18 @@ def test_inner_1_leaves_everything_behind(leerie, tmp_path, module_copy):
     # duty runs at this test's end, before the next test's start empties it.
     made = leerie._private_tmp(tmp_path / "measure")
     Path(os.environ[INNER_NOTE]).write_text(str(made))
+    # #1540: a CPU claim that waits, released at the test's end, as a
+    # command's claim is; its ledger's thread takes one more step a poll
+    # later -- two seconds here, past the next test's start -- reading the
+    # cgroup quota. And the two services a run keeps for its life.
+    leerie._CPU_LEDGER_DIR = tmp_path / "ledger"
+    leerie._CPU_POLL_SEC = 2.0
+    leerie._cpu_budget_figure = lambda d, quota, **k: {}   # nothing granted
+    claim = leerie._cpu_claim_start("left-waiting", None)
+    until(lambda: claim.record is not None)
+    leerie._cpu_claim_server()
+    leerie._egress_server()
+    leerie._cpu_release(claim)
 
 
 @inner_only
@@ -205,6 +306,14 @@ def test_inner_2_starts_from_the_runs_start_state(leerie, tmp_path,
         assert copy_._DISCOVERED_BLTS == {}
         assert copy_._measure_axes.__name__ == "_measure_axes"
         assert not hasattr(copy_, "LEFT_BY_A_TEST")
+    # #1540, as CI ran it: nothing the first test started still runs, so
+    # nothing has cached a quota since this test's start, and the quota read
+    # is this test's own.
+    assert sorted(t.name for t in threading.enumerate()
+                  if t.name.startswith("leerie-")) == []
+    assert leerie._CPU_QUOTA is None
+    monkeypatch.setattr(leerie, "_cgroup_request", lambda verb: "OK 2500")
+    assert leerie._cgroup_cpu_quota() == 2.5
     # #1450's test, as CI ran it after the leaker: the forbidden suite's
     # scoped replacement measures the coupled tests.
     from tests.test_forbidden_commands import SUITE, _measure_st, _stub_measure

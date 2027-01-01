@@ -260,8 +260,22 @@ leerie's; it builds what it asserts about instead:
   A test ends as the process it stands for does: what such a module
   registered with `atexit` (removing the private temp directories its trees
   made, releasing the run directories it owned) runs as the test is torn
-  down (`pytest_runtest_teardown`), before the next start empties the
-  registries those duties read.
+  down (`pytest_runtest_teardown`), in the order the exit runs them (last
+  registered, first run), before the next start empties the registries
+  those duties read; the services the process keeps for its life (the
+  egress proxy, the CPU claim socket) are among them, their stops handed to
+  the exit by their starts. Then every thread the test started has left the
+  code of those modules (`threads_left_running`, waited for up to
+  `HANG_SEC`), or the test fails naming each thread and where it is: no
+  reset can hold against a writer still running. #1540: a CPU ledger's
+  thread takes one more step a poll after its test released its last claim;
+  that step read the real cgroup quota after the test's stubs were undone
+  and cached None into the next test, already reset, whose first read of its
+  own stubbed quota returned the cached None
+  (`test_the_orchestrator_caps_the_budget_by_the_brokers_quota`, red on one
+  CI shard, green alone). The claim socket's accept loop, never stopped,
+  outlived 10 tests. A thread of other code (an executor's idle worker, the
+  runner's) is not waited for: it cannot write that state.
   Assigned, not monkeypatched, so a test's own monkeypatch undoes to it; a
   hook, not an autouse fixture, so it is part of no test's reading
   (`tests/repo_guards.py` would read its walk of the module's names as every
@@ -283,8 +297,12 @@ leerie's; it builds what it asserts about instead:
   (`test_zombie_reaper_discards_on_other_oserror`, its `ci-1361` case
   seeding the allowlist CI printed). `tests/test_module_state_per_test.py`
   leaves each kind of leftover behind and asserts it is gone, and runs two
-  tests in a pytest of their own, the first leaving #1450's stub, the
-  second running the measurement it emptied.
+  tests in a pytest of their own, the first leaving #1450's stub, a CPU
+  claim whose ledger steps past the test and both services, the second
+  running the measurement it emptied and #1540's quota read;
+  `test_every_global_a_function_writes_is_put_back` fills every name a
+  function of leerie.py declares `global` -- read off the source, so a memo
+  written tomorrow is in it -- and asserts the next start puts each back.
   Forgetting what a table recorded must end what it recorded: the first
   landing of this rule (#1460) was reverted (#1461) because the fence's
   slot-file descriptors (`_BUILD_SLOT_FDS`) and the run's CPU-ledger record

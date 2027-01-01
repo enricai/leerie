@@ -14069,6 +14069,7 @@ class _CpuClaimServer:
         self.path = d / "cpu.sock"
         self.pid = os.getpid()
         self.sock: socket.socket | None = None
+        self.thread: threading.Thread | None = None
 
     def start(self) -> None:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -14079,14 +14080,31 @@ class _CpuClaimServer:
             s.close()
             raise
         self.sock = s
-        threading.Thread(target=self._accept, name="leerie-cpu-claims",
-                         daemon=True).start()
+        self.thread = threading.Thread(target=self._accept,
+                                       name="leerie-cpu-claims", daemon=True)
+        self.thread.start()
+
+    def stop(self) -> None:
+        """Stop accepting: the listener is shut down, which wakes the
+        accept loop's `accept()` with an error it returns on, then closed,
+        and the loop's thread is joined. A command already admitted keeps
+        its connection until it closes it. This process's server only (a
+        forked child inherits the exit duty, and a shutdown there would end
+        the parent's listener), and once."""
+        s, self.sock = self.sock, None
+        if s is None or self.pid != os.getpid():
+            return
+        s.shutdown(socket.SHUT_RDWR)
+        s.close()
+        if self.thread is not None:
+            self.thread.join()
 
     def _accept(self) -> None:
-        assert self.sock is not None
+        sock = self.sock
+        assert sock is not None
         while True:
             try:
-                conn, _ = self.sock.accept()
+                conn, _ = sock.accept()
             except OSError:
                 return
             threading.Thread(target=self._serve, args=(conn,),
@@ -14147,6 +14165,9 @@ def _cpu_claim_server() -> _CpuClaimServer:
                 die(f"leerie could not open the socket its workers' commands "
                     f"claim CPUs on ({e}) (DESIGN §6 *CPU is one host-wide "
                     "budget, and a command waits for its share of it*).")
+            # The process is its block: its exit ends it (DESIGN §14 *A
+            # companion is started by the block whose exit ends it*).
+            atexit.register(srv.stop)
             _CPU_SERVER = srv
         return _CPU_SERVER
 
@@ -30287,9 +30308,12 @@ class _EgressProxy:
         """Stop serving: close every listening socket, cancel every
         connection's task and wait for each to end (`_end_tasks`), then end
         the loop and its thread. Nothing is left pending, so nothing is
-        finalised un-awaited (#1351). This process's proxy only."""
+        finalised un-awaited (#1351). This process's proxy only, and only
+        while its thread runs: the process's exit stops it too
+        (`_egress_server`), after whatever stopped it first."""
         loop, thread = self._loop, self._thread
-        if loop is None or thread is None or self.pid != os.getpid():
+        if loop is None or thread is None or self.pid != os.getpid() \
+                or not thread.is_alive():
             return
 
         async def close() -> None:
@@ -30493,6 +30517,9 @@ def _egress_server() -> _EgressProxy:
                 die(f"{e}. Leerie gives a confined process the outside "
                     "network only through its egress proxy (DESIGN §6 "
                     "*A confined process has its own network*).")
+            # The process is its block: its exit ends it (DESIGN §14 *A
+            # companion is started by the block whose exit ends it*).
+            atexit.register(proxy.stop)
             _EGRESS = proxy
         return _EGRESS
 
