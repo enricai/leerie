@@ -4221,9 +4221,10 @@ same 3 fail; only the settled/trusted part removed, 1 fails.
 
 ### A later probe of an item in conflict, failing elsewhere, is driven (#1551)
 
-`tests/test_redrive_own_defect_conflict_scope.py` (9 test functions) pins
-DESIGN §8 *A conflict stops exactly what it is between* on the real
-re-drive path: the `tests/test_shown_probe_contest.py` `World` (real
+`tests/test_redrive_own_defect_conflict_scope.py` (9 test functions at
+#1551, 13 since #1561) pins DESIGN §8 *A conflict stops exactly what it
+is between* on the real re-drive path: the
+`tests/test_shown_probe_contest.py` `World` (real
 `_run_delivery_redrive`, real git and a real pytest probe, only `claude_p`
 stubbed) seeded with an own-defect contest on a line of the tree. A later
 confirmed probe of the item failing elsewhere is handed to a group with the
@@ -4244,6 +4245,21 @@ rule removed, 1 fails (and 1 of the #1480 file's); failure sites not read,
 `quote` again fails 1 here and 2 of
 `tests/test_defect_relocation_fields_reach_no_prompt.py`, whose part (3)
 now feeds `_redrive_note` a conflicted row with sentinel relocation fields.
+
+The same file's 4 cross-item tests (#1561) pin the rule for another item
+the conflicted group fixed: two items, the defect in item 0's lines, the
+contests built by the real `_redrive_own_defect_contests` from the round's
+notes (one per item it made pass, each keyed by that item's own probe).
+Item 1's later probe failing elsewhere is handed — item 0 is not — with
+`IN CONFLICT:` and the defect's row, and converges; item 1's named probe
+and its probe failing in item 0's conflicted line stay stopped (both items
+unmet, no call); an item the round did not make pass is contested by
+nothing and driven with no `IN CONFLICT:`. #1560's code already held all
+four, so they pass on origin/main. Mutations, each a one-line edit of
+`orchestrator/leerie.py`: the `probe_key` match dropped, 4 fail; every
+contest keyed by the first note's probe, 2 fail; the per-item filter in
+`item_split`'s `conflict_scope` dropped, 1 fails (the unnamed item);
+failure sites not read, 1 fails; the scope made item-wide, 1 fails.
 
 ### A round's own result is given back in the round; the judgment is the verdict's last step (#1314)
 
