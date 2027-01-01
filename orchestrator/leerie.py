@@ -109675,18 +109675,32 @@ def _base_form_reason(changed: list[dict]) -> str:
             + (f" (+{more} more)" if more > 0 else ""))
 
 
+# What a base-form trade's verdict says, by its typed `status`, for one
+# whose `rule` is not `task_required` (`_base_form_trade_text`), in the order
+# shown. A base-form `exclusive` is always task-required (`_contradiction_
+# rule`), so it has no words. `unsettled` is no finding: words claiming the
+# judge found both can hold would report a verdict nobody reached (#1539).
+_BASE_FORM_TRADE_WORDS = {
+    "both_can_hold": ("{case} can hold beside {sides} (the contradiction "
+                      "judge's verdict), and no re-drive change kept both"),
+    "unsettled": ("the contradiction judge could not settle whether {case} "
+                  "can hold beside {sides} (a person decides)"),
+}
+
+
 def _base_form_trade_text(changed: list[dict], trades: object) -> str:
     """What the re-drive's contradiction judge read of each case of
     `changed` (rows still failing in their base form on a tree) that a
     group traded for a probe its commit flipped (`delivery_redrive.
     base_form_trades`, DESIGN §8 point 5; #1531), as words appended to
-    `_base_form_reason`: a decided trade not task-required says the case
-    and the probe can both hold and no change kept both; an undecided one
+    `_base_form_reason`: a decided trade not task-required in the words of
+    its own `status` (`_BASE_FORM_TRADE_WORDS`; #1539); an undecided one
     whose probe a fixer may be shown says no verdict read it. A
     task-required case is not in `changed`. Empty when none applies;
     at most `_BASE_FORM_SHOWN` cases."""
     ids = {str(r.get("id")) for r in changed if isinstance(r, dict)}
-    held: dict[str, list[str]] = {}
+    decided: dict[str, dict[str, list[str]]] = {
+        s: {} for s in _BASE_FORM_TRADE_WORDS}
     unread: dict[str, list[str]] = {}
     for t in trades if isinstance(trades, list) else []:
         if not isinstance(t, dict) or str(t.get("case")) not in ids:
@@ -109694,12 +109708,13 @@ def _base_form_trade_text(changed: list[dict], trades: object) -> str:
         side = f"item {t.get('item_index')}'s confirmed probe"
         if "status" in t:
             if t.get("rule") != "task_required":
-                held.setdefault(str(t["case"]), []).append(side)
+                decided[t["status"]].setdefault(
+                    str(t["case"]), []).append(side)
         elif isinstance(t.get("probe"), dict):
             unread.setdefault(str(t["case"]), []).append(side)
-    parts = ([f"{c} can hold beside {' and '.join(held[c])} (the "
-              "contradiction judge's verdict), and no re-drive change kept "
-              "both" for c in sorted(held)]
+    parts = ([_BASE_FORM_TRADE_WORDS[s].format(
+                 case=c, sides=" and ".join(by[c]))
+              for s, by in decided.items() for c in sorted(by)]
              + [f"no verdict read {c} against {' and '.join(unread[c])} "
                 "its restoring change flipped" for c in sorted(unread)])
     shown = parts[:_BASE_FORM_SHOWN]

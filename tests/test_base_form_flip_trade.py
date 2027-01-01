@@ -46,6 +46,9 @@ EXCLUSIVE = {
     "explanation": "Both call add(2, 3) and assert its value: -1 and 5."}
 BOTH_CAN_HOLD = {**EXCLUSIVE, "mutually_exclusive": False,
                  "explanation": "an implementation can tell them apart"}
+# `mutually_exclusive` claimed without one of the facts it rests on:
+# `_contradiction_status` gives `unsettled`.
+UNSETTLED = {**EXCLUSIVE, "same_observable": False}
 
 
 def _repo_with_pin(tmp_path: Path) -> tuple[Path, str, str]:
@@ -426,6 +429,36 @@ def test_a_trade_the_last_round_made_judged_both_can_hold_stays_a_change(
         "contradiction judge's verdict), and no re-drive change kept both")
 
 
+def test_a_trade_the_last_round_made_judged_unsettled_is_named_unsettled(
+        leerie, tmp_path, monkeypatch):
+    """Judged `unsettled` at the end (`mutually_exclusive` claimed without
+    the facts it rests on) and the intent question answered `no`: nothing
+    is excused, the case stays a change, and the outcome's words say the
+    judge could not settle it and a person decides — never that the judge
+    found the case can hold beside the probe, a verdict nobody reached
+    (#1539)."""
+    asked: list[str] = []
+
+    async def resolve(st, qid, question, context, *a):
+        asked.append(qid)
+        return "no"
+    monkeypatch.setattr(leerie, "resolve_intent_conflict", resolve)
+    w = World(leerie, tmp_path, monkeypatch, UNSETTLED)
+    _last_round(leerie, monkeypatch, w)
+    rec = w.run()
+    t = _the_trade(rec)
+    assert (t["status"], t["rule"]) == ("unsettled", "regression")
+    assert len(w.judged) == 1 and len(asked) == 1
+    assert CASE not in leerie._task_required_cases(w.r.st)
+    reason = _changed_reason(leerie, w.r.st)
+    assert reason.endswith(
+        f"; of these, the contradiction judge could not settle whether "
+        f"{CASE} can hold beside item 0's confirmed probe (a person "
+        "decides)")
+    assert "can hold beside item 0's confirmed probe (the contradiction " \
+        "judge's verdict)" not in reason
+
+
 def test_a_failed_call_at_the_end_stays_undecided_and_never_task_required(
         leerie, tmp_path, monkeypatch):
     """A judge that fails at the re-drive's end decides nothing: asked once
@@ -503,10 +536,14 @@ def test_a_case_a_trade_settles_leaves_every_contest_that_named_it(
 
 
 def test_the_trade_words_name_only_cases_still_failing(leerie):
-    """`_base_form_trade_text`: a decided non-task-required trade and an
-    undecided one with a shown probe are named, sorted; a case no longer in
-    `changed`, a task-required trade and a probe no fixer may see are not."""
-    changed = [{"id": "b"}, {"id": "a"}, {"id": "c"}]
+    """`_base_form_trade_text`: each decided non-task-required trade in the
+    words of its own status — `both_can_hold` that the case can hold beside
+    the probe, `unsettled` that the judge could not settle it (#1539) — then
+    an undecided one with a shown probe, each sorted; a case no longer in
+    `changed`, a task-required trade and a probe no fixer may see are not
+    named. Case `d` has one trade of each decided status: neither status's
+    words take the other's."""
+    changed = [{"id": "b"}, {"id": "a"}, {"id": "c"}, {"id": "d"}]
     trades = [
         {"case": "b", "item_index": 2, "status": "unsettled",
          "rule": "regression", "probe": {}},
@@ -514,18 +551,40 @@ def test_the_trade_words_name_only_cases_still_failing(leerie):
          "rule": "regression", "probe": {}},
         {"case": "a", "item_index": 3, "status": "both_can_hold",
          "rule": "regression", "probe": {}},
+        {"case": "d", "item_index": 6, "status": "unsettled",
+         "rule": "regression", "probe": {}},
+        {"case": "d", "item_index": 7, "status": "both_can_hold",
+         "rule": "regression", "probe": {}},
         {"case": "c", "item_index": 0, "probe": {"file": "p.py"}},
         {"case": "c", "item_index": 4, "probe": None},
         {"case": "gone", "item_index": 0, "status": "both_can_hold",
          "rule": "regression", "probe": {}},
         {"case": "b", "item_index": 5, "status": "exclusive",
+         "rule": "task_required", "probe": {}},
+        {"case": "a", "item_index": 8, "status": "unsettled",
          "rule": "task_required", "probe": {}}]
     assert leerie._base_form_trade_text(changed, trades) == (
         "; of these, a can hold beside item 1's confirmed probe and item "
         "3's confirmed probe (the contradiction judge's verdict), and no "
-        "re-drive change kept both; b can hold beside item 2's confirmed "
+        "re-drive change kept both; d can hold beside item 7's confirmed "
         "probe (the contradiction judge's verdict), and no re-drive change "
-        "kept both; no verdict read c against item 0's confirmed probe its "
-        "restoring change flipped")
+        "kept both; the contradiction judge could not settle whether b can "
+        "hold beside item 2's confirmed probe (a person decides); the "
+        "contradiction judge could not settle whether d can hold beside "
+        "item 6's confirmed probe (a person decides); no verdict read c "
+        "against item 0's confirmed probe its restoring change flipped")
     assert leerie._base_form_trade_text(changed, None) == ""
     assert leerie._base_form_trade_text([], trades) == ""
+
+
+def test_every_status_a_base_form_trade_reports_has_its_own_words(leerie):
+    """`_BASE_FORM_TRADE_WORDS` names every contradiction status but
+    `exclusive` — which a base-form trade's rule always makes task-required
+    (`_contradiction_rule`), so the case is not in `changed` — and no two
+    statuses share words (#1539). A status added without words fails here,
+    not in the run's outcome."""
+    words = leerie._BASE_FORM_TRADE_WORDS
+    assert set(words) == set(leerie.CONTRADICTION_STATUSES) - {"exclusive"}
+    assert len(set(words.values())) == len(words)
+    assert leerie._contradiction_rule(
+        {"status": "exclusive"}) == "task_required"

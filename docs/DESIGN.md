@@ -20297,8 +20297,12 @@ consulted. So:
      the case stays base-form work and the probe stays a control of every
      later group's self-check (the flip's note), so both stay hard targets
      and no item is narrowed to keep the case; a case still failing on the
-     tree that ships is named in the outcome as one the judge found can
-     hold beside the probe, with no change that kept both;
+     tree that ships is named in the outcome by what its verdict says, never
+     by its being decided: on `both_can_hold`, as one the judge found can
+     hold beside the probe, with no change that kept both; on `unsettled`,
+     as one the judge could not settle against the probe, which a person
+     decides — the judge found nothing, and words claiming it found both
+     can hold would tell the operator of a verdict nobody reached (#1539);
    - a call that failed decides nothing and is asked at the next round's
      start, or, at the re-drive's end, stays undecided: the case stays a
      change, never task-required, and the outcome names it as one no

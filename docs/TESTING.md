@@ -10407,7 +10407,7 @@ own. With the status rule reverted, 5 fail; with the withdrawal hook in
 checkout: a confined probe run cannot read it, and pytest's directory scan
 then errors.
 
-`tests/test_base_form_flip_trade.py` (15 tests; DESIGN §8 *A confirmed
+`tests/test_base_form_flip_trade.py` (17 tests; DESIGN §8 *A confirmed
 probe's reading is the task's to settle*, point 5, #1521, #1531), through
 the real `_run_delivery_redrive` (`Replay` over a repository whose base also
 holds a pinned pytest case), only `claude_p`, `_base_form_regressions` and
@@ -10445,17 +10445,27 @@ the case in `_task_required_cases` and moved to `task_required` by
 `_existing_behaviour_task_required`; `both_can_hold` — one call, nothing
 task-required, and the real `_decide_outcome`'s `existing_behaviour_changed`
 reason ends with the `_base_form_trade_text` words that the case can hold
-beside item 0's probe and no change kept both; a failing judge — called once
-at the end, the trade undecided, nothing task-required, the reason ending in
-"no verdict read". Resume of a re-drive stopped before its end (`done` unset,
-the trade undecided): the resumed pass does no round, judges the trade at its
-start from the recorded verdict (no new call), `done`. A recorded contest
+beside item 0's probe and no change kept both; `unsettled` (the intent
+question answered `no`) — one call, one question, nothing task-required, the
+reason ending in the words that the judge could not settle the case against
+item 0's probe and a person decides, never the both-can-hold words (#1539);
+a failing judge — called once at the end, the trade undecided, nothing
+task-required, the reason ending in "no verdict read". Resume of a re-drive
+stopped before its end (`done` unset, the trade undecided): the resumed pass
+does no round, judges the trade at its start from the recorded verdict (no
+new call), `done`. A recorded contest
 naming the settled case loses it, and one left with no case is lifted
-(`contests_lifted`). `_base_form_trade_text` on its own (decided and
-undecided trades, sorted, items joined; a case not in `changed`, a
+(`contests_lifted`). `_base_form_trade_text` on its own (each decided trade
+in its own status's words — a case with one `both_can_hold` and one
+`unsettled` trade gets both, neither in the other's words — and undecided
+trades, sorted, items joined; a case not in `changed`, a
 task-required trade and a probe no fixer may see named nowhere). The 6 fail
 on origin/main; with the end-of-loop judging removed 5 fail, with the
-contest re-decision removed 1, with the pass-start judging removed 1.
+contest re-decision removed 1, with the pass-start judging removed 1. The
+`unsettled` test and the `_base_form_trade_text` unit test fail on the
+origin/main before #1539 (96a7e6f98), and both fail again with `unsettled`
+given the both-can-hold words; a guard holds `_BASE_FORM_TRADE_WORDS` to
+every `CONTRADICTION_STATUSES` value but `exclusive`.
 
 `tests/test_redrive_unhanded_base_form_restore.py` (6 tests; DESIGN §8 *A
 restore is the group's whoever was handed the case*, #1528, the #750 class),
