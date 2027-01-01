@@ -210,7 +210,7 @@ def test_the_outcome_names_a_conflicts_defect_on_the_tree_that_ships(
          "probe": {"file": "src/b.test.ts", "dir": str(tmp_path)}}]}
     # Declared on the round's commit, where the code was still at line 2.
     leerie._own_defect_settle(rec, ge, vrec, [row], {key: f"{RUNNER}:2"},
-                              rewritten=())
+                              rewritten=(), located={})
     [conflict] = rec["conflicts"]
     assert f"{RUNNER}:2 " in conflict["reason"]
     assert conflict["handed"] == ["item-1"]

@@ -237,3 +237,133 @@ def test_a_resume_after_the_second_judgment_hands_it_back_once(
     shipped = w.st.data["conformance"]["_shipped"]
     assert shipped["sha"] == g["post_sha"]
     assert shipped["residual_defects"] == []
+
+
+# The same slip, worded afresh by each judgment that reports it: one
+# defect, one line, a new key each time (DESIGN §8 *Already handed back is a
+# location, not a wording*; #1534's review).
+REWORDED = [dict(SLIP, explanation=f"an empty list is counted (wording {i})")
+            for i in range(6)]
+
+
+def _run_reworded(leerie, tmp_path, monkeypatch, *, cap: int):
+    """#1534's shape, with every judgment that reports SLIP wording it
+    afresh. LATE's fix — the round's drive — writes NEW (line 3) and SLIP
+    (line 2); the first in-round judgment reports NEW only, and NEW is
+    handed back and fixed. Each later judgment reports SLIP in its next
+    wording. A worker handed SLIP answers it `not_attempted` and commits on
+    line 1 only, so SLIP's line stays the drive's. `cap` is
+    `caps["own_defect_reasks"]`."""
+    w, wk, m, e = _world(leerie, tmp_path, monkeypatch,
+                         [LATE["quote"], FILLER, GOOD_N],
+                         first_review=[dict(LATE)])
+    w.caps["subtask_redrive_rounds"] = 1
+    w.caps["own_defect_reasks"] = cap
+    w.st.data["redrive_rounds"] = {"s2": 0}
+    w.st.save()
+
+    def late_fix() -> None:
+        if LATE["quote"] in (w.staging / "src/b.ts").read_text():
+            _commit(w, "src/b.ts", "\n".join(
+                [GOOD_B, SLIP["quote"], NEW["quote"]]) + "\n", "s2: late")
+
+    wk.fixes[LATE["explanation"]] = late_fix
+    wk.fixes[NEW["explanation"]] = lambda: _put(w, 2, GOOD_N, "s2: n")
+    inner, seen = leerie.claude_p, {"judged": 0, "shown": []}
+
+    async def fake(**kw):
+        sk, sid = kw.get("schema_key"), kw.get("sid") or ""
+        prompt = kw.get("user_prompt", "")
+        named = [v for v in REWORDED if v["explanation"] in prompt]
+        if sid.startswith("delivery-redrive") and named:
+            seen["shown"].append(sid)
+            _put(w, 0, f"{GOOD_B} // pass {len(seen['shown'])}",
+                 "s2: another line")
+        out = await inner(**kw)
+        if (sk == "conformer" and named
+                and SLIP["quote"] in (Path(kw["cwd"]) / "src/b.ts")
+                .read_text()):
+            word = REWORDED[min(seen["judged"], len(REWORDED) - 1)]
+            seen["judged"] += 1
+            out["solution_defects"] = [*out["solution_defects"],
+                                       _reported(word)]
+        if sid.startswith("delivery-redrive") and named:
+            out["defect_answers"] = [
+                *(out.get("defect_answers") or []),
+                *({"defect_key": leerie._solution_defect_key(_reported(v)),
+                   "answer": "not_attempted"} for v in named)]
+        return out
+    monkeypatch.setattr(leerie, "claude_p", fake)
+    wk.reviews += [[dict(NEW)], [dict(REWORDED[0])]] + [[] for _ in range(12)]
+    _resumable(leerie, monkeypatch, w.st.run_dir)
+    _pass_and_redrive(leerie, w, m, e)
+    return w, wk, m, e, seen
+
+
+def _round_one(w) -> dict:
+    """The group of round 1, the round handed LATE (a later round may drive
+    what it left open)."""
+    [g] = w.st.data["delivery_redrive"]["rounds"][0]["groups"]
+    return g
+
+
+def _reworded_keys(leerie) -> list[str]:
+    return [leerie._solution_defect_key(_reported(v)) for v in REWORDED]
+
+
+def test_a_defect_re_worded_by_each_judgment_goes_back_once(
+        leerie, tmp_path, monkeypatch):
+    """#1534's review: by key alone, SLIP in new words after each hand-back
+    was never "named", so it was owed again every pass — six hand-backs in
+    one group, stopping only when the wordings ran out. Its lines are the
+    handed SLIP's on the commit that hand-back was judged on, so it is that
+    defect: handed back once, then open (answered `not_attempted`), never a
+    conflict and never handed again, however many hand-backs the cap would
+    still allow."""
+    w, wk, m, e, seen = _run_reworded(leerie, tmp_path, monkeypatch, cap=99)
+    rec = w.st.data["delivery_redrive"]
+    _late, new_key, _slip = _keys(leerie)
+    words = _reworded_keys(leerie)
+    g = _round_one(w)
+    assert [r["defects"] for r in g["own_defect_reasks"]] == [
+        [new_key], [words[0]]]
+    assert g["own_defect_reasks"][1]["rows"][0]["line"] == 2
+    # The worker was shown SLIP once; the judgment after it reworded SLIP
+    # (a new key, same line) and nothing went back.
+    assert len(seen["shown"]) == 1
+    assert seen["judged"] >= 2
+    assert not rec.get("conflicts"), rec.get("conflicts")
+    assert "own_defects_unhanded" not in g
+    assert not g.get("rolled_back"), g.get("rollback_reason")
+    # Open, never dropped: the commit the round is kept on still reports it.
+    shipped = w.st.data["conformance"]["_shipped"]
+    assert shipped["sha"] == g["post_sha"]
+    assert [(d["file"], d["line"]) for d in shipped["residual_defects"]
+            ] == [("src/b.ts", 2)]
+
+
+@pytest.mark.covers("cap:own_defect_reasks")
+def test_the_own_defect_hand_backs_are_counted(leerie, tmp_path,
+                                               monkeypatch):
+    """The hand-backs are a counter (`DEFAULT_CAPS["own_defect_reasks"]`,
+    2). Spent after the first (`cap=1`), SLIP — owed, its lines the
+    drive's, its worker never shown it — is handed to no one: it stays
+    open, recorded as not handed, never a conflict and never dropped."""
+    assert leerie.DEFAULT_CAPS["own_defect_reasks"] == 2
+    w, wk, m, e, seen = _run_reworded(leerie, tmp_path, monkeypatch, cap=1)
+    rec = w.st.data["delivery_redrive"]
+    _late, new_key, _slip = _keys(leerie)
+    words = _reworded_keys(leerie)
+    g = _round_one(w)
+    assert [r["defects"] for r in g["own_defect_reasks"]] == [[new_key]]
+    assert g["own_defects_unhanded"] == [words[0]]
+    assert seen["shown"] == []
+    assert not rec.get("conflicts"), rec.get("conflicts")
+    assert words[0] not in rec.get("defects_handed", [])
+    assert not g.get("rolled_back"), g.get("rollback_reason")
+    shipped = w.st.data["conformance"]["_shipped"]
+    assert shipped["sha"] == g["post_sha"]
+    assert [leerie._solution_defect_key(d)
+            for d in shipped["residual_defects"]] == [words[0]]
+    out, reasons, _after = _finalize_tail(leerie, w, wk, m, e)
+    assert out == "unconverged" and reasons, (out, reasons)

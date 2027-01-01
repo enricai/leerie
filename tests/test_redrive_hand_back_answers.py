@@ -46,6 +46,12 @@ NEW = {"kind": "finding_unanswered", "where": f"{CODE_REL}:3",
        "why_ships_a_defect": "the task forbids flags that force a match"}
 
 
+# The round's commit: the defect's line (2) and a second line of its own (3).
+ROUND = ("export function match(v, by) {\n"
+         "  return by === 'code' ? v.code : v;\n"
+         "  // round: second branch\n}\n")
+
+
 class _St(PerRepoFields, types.SimpleNamespace):
     def save(self) -> None:
         pass
@@ -63,7 +69,9 @@ def _commit(repo: Path, rel: str, text: str, msg: str) -> str:
 def world(leerie, tmp_path, monkeypatch):
     """The run's repository: the base, the run's own commit adding a test
     (absent at the base) and code, then the round's commit writing the
-    defect's line. The latest judgment of the round's commit reports it."""
+    defect's line (2) and a second line (3). The latest judgment of the
+    round's commit reports the defect, which the round's one own-defect
+    hand-back named — its record as the hand-back keeps it, with its row."""
     root = tmp_path / "state"
     fake = fake_run_state(root)
     alias = os.environ["LEERIE_REPO_ALIAS"]
@@ -77,9 +85,7 @@ def world(leerie, tmp_path, monkeypatch):
     pre = _commit(repo, CODE_REL,
                   "export function match(v, by) {\n  return v;\n}\n",
                   "run: code")
-    head = _commit(repo, CODE_REL,
-                   "export function match(v, by) {\n"
-                   "  return by === 'code' ? v.code : v;\n}\n", "round")
+    head = _commit(repo, CODE_REL, ROUND, "round")
     key = leerie._solution_defect_key(DEFECT)
     rec: dict = {"rounds": [], "defects_handed": [key]}
     st = _St(run_dir=fake.run_dir, state_root=root, run_id="r1",
@@ -89,7 +95,9 @@ def world(leerie, tmp_path, monkeypatch):
                        "sha": head, "residual_defects": [dict(DEFECT)]}},
                    "delivery_redrive": rec})
     ge = {"group": 0, "own_defects": [{"sha": head, "keys": [key]}],
-          "own_defect_reasks": [{"post_sha": head, "defects": [key]}]}
+          "own_defect_reasks": [{
+              "post_sha": head, "defects": [key],
+              "rows": [leerie._residual_defect_row(DEFECT)]}]}
     rec["rounds"].append({"round": 1, "groups": [ge]})
     drive = {"round": 1, "group": 0, "pre_sha": pre,
              "live": [{"kind": "unmet_item", "key": "item-0"}]}
@@ -115,13 +123,15 @@ def _answer(w, leerie, answer: dict, kind: str = "defect") -> None:
 def _settle(w, leerie, own: list[dict] | None = None) -> list[dict]:
     """The settle of the judgment of the repo's HEAD, which reports `own`
     (by default the handed defect, still there), with what the repair's
-    own commits wrote read from git (`_own_defects_rewritten`); returns the
-    rows owed a first hand-back."""
+    own commits wrote and which handed defects its lines are read from git
+    (`_own_defects_rewritten`, `_own_defects_located`); returns the rows owed
+    a first hand-back."""
     own = [dict(DEFECT)] if own is None else own
     head = run_git_repo_first(w.repo, "rev-parse", "HEAD").stdout.strip()
+    rewritten = leerie._own_defects_rewritten(w.st, w.ge, own, head)
     return leerie._own_defect_settle(
-        w.rec, w.ge, w.drive, own,
-        rewritten=leerie._own_defects_rewritten(w.st, w.ge, own, head))
+        w.rec, w.ge, w.drive, own, rewritten=rewritten,
+        located=leerie._own_defects_located(w.st, w.ge, own, rewritten))
 
 
 def test_an_in_run_test_hand_back_is_the_run_test_question_not_a_conflict(
@@ -218,12 +228,11 @@ def test_a_defect_no_repair_wrote_and_no_worker_saw_is_given_back(
     first hand-back — while the handed defect answered `fixed` still is."""
     w = world
     _answer(w, leerie, {"answer": "fixed"})
-    # The repair commits, touching only a line after the round's.
-    _commit(w.repo, CODE_REL,
-            "export function match(v, by) {\n"
-            "  return by === 'code' ? v.code : v;\n"
-            "  // repaired\n}\n", "repair")
-    missed = {**NEW, "where": f"{CODE_REL}:2", "line": 2,
+    # The repair commits, adding a line after the round's.
+    _commit(w.repo, CODE_REL, ROUND.replace("}\n", "  // repaired\n}\n"),
+            "repair")
+    # On the round's second line, not the handed defect's (2).
+    missed = {**NEW, "where": f"{CODE_REL}:3", "line": 3,
               "concrete_case": "the round's own second branch"}
     missed_key = leerie._solution_defect_key(missed)
     head = run_git_repo_first(w.repo, "rev-parse", "HEAD").stdout.strip()
@@ -232,11 +241,40 @@ def test_a_defect_no_repair_wrote_and_no_worker_saw_is_given_back(
                                   head, missed, f"{w.pre}..{head}")
     # ... but not the repair's.
     assert leerie._own_defects_rewritten(w.st, w.ge, [missed], head) == []
+    # ... nor the handed defect's lines.
+    assert leerie._own_defects_located(w.st, w.ge, [missed], []) == {}
     owed = _settle(w, leerie, [dict(DEFECT), missed])
     assert [leerie._solution_defect_key(d) for d in owed] == [missed_key]
     [c] = w.rec["conflicts"]
     assert c["pairs"] == [[w.key, "item-0"]]
     assert missed_key not in leerie._redrive_conflicted(w.rec)
+
+
+@pytest.mark.parametrize("answer", ["not_attempted", "fixed"])
+def test_the_handed_defect_in_new_words_is_the_handed_defect(
+        leerie, world, answer):
+    """DESIGN §8 *Already handed back is a location, not a wording* (#1534's
+    review): the judgment after the hand-back reports the handed defect's
+    own line (2) in new words — a new key no hand-back named, on a line no
+    repair wrote. It is the handed defect, read from its lines on the
+    commit the hand-back was judged on: never owed another hand-back; open
+    when its answer was `not_attempted`, a conflict (under its new key)
+    when `fixed`."""
+    w = world
+    _answer(w, leerie, {"answer": answer})
+    _commit(w.repo, CODE_REL, ROUND.replace("}\n", "  // repaired\n}\n"),
+            "repair")
+    reworded = {**DEFECT, "concrete_case": "a flag forces the match form"}
+    new_key = leerie._solution_defect_key(reworded)
+    assert new_key != w.key
+    assert leerie._own_defects_located(w.st, w.ge, [reworded], []) == {
+        new_key: [w.key]}
+    assert _settle(w, leerie, [reworded]) == []
+    if answer == "fixed":
+        [c] = w.rec["conflicts"]
+        assert c["pairs"] == [[new_key, "item-0"]]
+    else:
+        assert w.rec.get("conflicts") is None
 
 
 def test_every_re_ask_answers_into_the_group_record(leerie, world):

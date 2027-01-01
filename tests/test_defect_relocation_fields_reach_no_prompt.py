@@ -57,7 +57,8 @@ PROMPT_ROW_BUILDERS = {"_apply_set_aside_answers", "_restatement_candidates",
 RECORD_ROW_BUILDERS = {"_apply_set_aside_answers",
                        "_apply_shipped_set_aside_answers_to",
                        "_defect_prompt_row", "_group_members",
-                       "_own_defect_settle", "_redecision_of",
+                       "_own_defect_hand_back", "_own_defect_settle",
+                       "_redecision_of",
                        "_run_final_conformance"}
 
 
