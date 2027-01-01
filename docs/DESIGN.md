@@ -20045,6 +20045,51 @@ consulted. So:
    Code reads the typed id and the decisions only, never the reading's
    words. Source (e) is then asked once per reading, as source (f) is.
 
+   *A ruling on an item is one record, shown whole wherever the item
+   goes* (#1567). A reading is not the only decision about what the task
+   requires of an item: a ruling on its lines (§8 *Reads that split on
+   unchanged lines*: a split, its carried and widened questions, a
+   set-aside's question of the same reading) decides which of those lines
+   the task requires changed and which are fine as written. Measured on
+   one repository's run (leerie 0.113.476): a split ruling on a root-cause
+   item named two lines of a function that must change and cleared the
+   rest, a `?? ""` default among them, in its decision. Ten minutes later
+   two falsifier samples of the same item asserted that `?? ""` must go;
+   their reading questions listed no earlier decision, the resolver
+   answered `yes`, and both probes were confirmed. The fixer was then
+   handed the ruling's two lines with no decision beside them (the note
+   said only that the task requires the run not to do what they do) and
+   the probe that contradicted it; it changed the `?? ""`, and the ruled
+   lines stayed as they were for the rest of the run. Replayed: asked the
+   recorded question as it was, the resolver answered `yes` 2 of 3; with
+   the split ruling listed (its lines marked required or fine, and its
+   decision), `no` 3 of 3, settled; with the ruling edited to require the
+   `?? ""` changed, `yes` 3 of 3. So:
+   - Every question the resolver is asked about an item is shown every
+     other decided ruling on that item, whatever asked it: its id, what it
+     asked — its lines, each marked from the typed numbers as one the task
+     requires changed, fine as written, or a witness of code elsewhere
+     (rule 3), or its probe's case and assertion — its answer, who decided
+     it, and the resolver's decision when the resolver's answer stands. A
+     set-aside's question is listed only on a `no`, the one answer it
+     shares with a split (rule 6), and a carried question only on a `yes`
+     (rule 5). A line ruling is not a reading, and `same_reading_as` never names one:
+     it asked another question, whose answer says nothing of this one's
+     `yes` or `no`. A question that lists readings for `same_reading_as`
+     is not shown them twice.
+   - Once an item has any decided ruling, every confirmed sample of it is
+     the resolver's question, as a decided reading makes it above: a probe
+     a ruling contradicts — one that requires changed what the ruling found
+     fine, or kept what it requires changed — is answered `no` with the
+     ruling in front of the resolver, and so is no evidence and handed to
+     no fixer. Code decides from the typed answer and the ruling's typed
+     lines only; which lines a probe's behaviour rests on is the
+     resolver's to read, never code's to infer from the probe's text.
+   - Every hand-off of a ruled item carries the ruling's decision beside
+     its lines, from the same record a carried question shows (rule 5),
+     so a fixer reads why the lines must change, and what the ruling
+     found fine, rather than only where.
+
    *A confirmed probe is evidence against every item that states its
    behaviour.* Measured on a finished run (leerie 0.113.177 to
    0.113.215, #988): on the tree that shipped, a sample of the task's

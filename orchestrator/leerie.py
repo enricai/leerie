@@ -79504,24 +79504,19 @@ def _split_carry_qid(qid: str, lines: list[dict]) -> str:
 
 
 def _split_carry_question(i: int, item_text: str, ruling: dict,
-                          lines: list[dict], sha: str) -> str:
+                          lines: list[dict], sha: str, why: str) -> str:
     """The question a `yes` ruling's carried lines ask (DESIGN §8 rule 5),
     from typed fields: the ruled lines (`ruling`'s context, narrowed to
-    the lines it binds), the ruling's question and decision, and the lines
-    now in their place at `sha`."""
+    the lines it binds), the ruling's question and decision (`why`,
+    `_ruling_decision`), and the lines now in their place at `sha`."""
     ctx = ruling.get("context") or {}
     base = str((ctx.get("lines") or [{}])[0].get("sha") or "")[:12]
-    v = ruling.get("verdict") if isinstance(ruling.get("verdict"), dict) \
-        else {}
     out = [f"Required item {i} (\"{item_text}\") was settled by an earlier "
            f"ruling. Asked of these lines at commit {base}:"]
     out += [f"{x['path']}:\n{x['text']}" for x in ctx.get("lines") or []]
-    # The resolver's reasoning only when it is the answer that stands: a
-    # person may have answered a question the resolver decided otherwise.
     out.append("Asked \"Does the task require the run not to do what these "
                "lines do, so the code must change?\", it answered yes"
-               + (f": {v['decision']}" if v.get("answer") == "yes"
-                  and v.get("decision") else "."))
+               + (f": {why}" if why else "."))
     out.append(f"Those lines are no longer all in place at commit "
                f"{sha[:12]}, your working directory. In their place it has:")
     out += [f"{x['path']}:\n{x['text']}" for x in lines]
@@ -79571,7 +79566,7 @@ async def _split_standing(st: "State", tree: str | Path, sha: str, qid: str,
         _register_intent_question(
             st, cid, "split",
             _split_carry_question(i, item_text, {**q, "context": ctx},
-                                  lines, sha),
+                                  lines, sha, _ruling_decision(st, qid)),
             {"item_index": i, "lines": lines, "unmet_parts": parts,
              "reads": list(ctx.get("reads") or []), "carries": str(qid),
              "at": str(sha)})
@@ -79758,6 +79753,11 @@ async def _settle_reading_splits(
             ctx = _ruled_scope(st, qid)
             asked = (st.data["intent_questions"][qid].get("context")
                      or {}).get("lines") or []
+            # Its decision beside its lines, so a fixer reads why they must
+            # change and what the ruling found fine (DESIGN §8 *A ruling on
+            # an item is one record, shown whole wherever the item goes*,
+            # #1567).
+            why = _ruling_decision(st, qid)
             by_idx[i] = {
                 **by_idx.get(i, {}),
                 "item_index": i, "item": normalized[i].get("item", ""),
@@ -79765,7 +79765,8 @@ async def _settle_reading_splits(
                     f"intent ruling {qid}: the task requires the run not to "
                     "do what these lines do — " + "; ".join(
                         f"{x['path']}: {x['text']}"
-                        for x in ctx.get("lines") or []))[:1200]}
+                        for x in ctx.get("lines") or []))[:1200]
+                + (f" — the ruling's decision: {why}" if why else "")}
             if details is not None and isinstance(details.get(i), dict):
                 details[i]["unmet_parts"] = list(
                     ctx.get("unmet_parts") or []) + [
@@ -94939,6 +94940,105 @@ def _intent_decided_by(st: "State", qid: str) -> str | None:
     return "resolver" if _intent_decision(st, qid) is not None else None
 
 
+def _intent_replaced(st: "State") -> set[str]:
+    """The ids of the decisions a person's answer reversed: each
+    user-decided question's `verdict.reverses.qid` (DESIGN §8 *A reading is
+    settled once per item, not once per sample or commit*). That answer
+    replaced them, so no later question is shown them."""
+    qs = st.data.get("intent_questions") or {}
+    return {str(((q.get("verdict") or {}).get("reverses") or {}).get("qid"))
+            for qid, q in qs.items()
+            if isinstance(q, dict) and isinstance(q.get("verdict"), dict)
+            and isinstance(q["verdict"].get("reverses"), dict)
+            and _intent_decided_by(st, qid) == "user"}
+
+
+def _ruling_decision(st: "State", qid: str) -> str:
+    """The resolver's decision text of question `qid` when its answer is
+    the one that stands, else "": a person may have answered a question the
+    resolver decided otherwise, and a reading matched to another takes that
+    one's decision, not this draw's. The one source every later question
+    and hand-off reads a ruling's reasons from (DESIGN §8 *A ruling on an
+    item is one record, shown whole wherever the item goes*, #1567)."""
+    q = (st.data.get("intent_questions") or {}).get(qid) or {}
+    v = q.get("verdict") if isinstance(q.get("verdict"), dict) else {}
+    d = _intent_decision(st, qid)
+    return str(v.get("decision") or "") if d and v.get("answer") == d else ""
+
+
+def _ruling_record(st: "State", qid: str) -> str:
+    """Decided question `qid` as a later question about its item shows it
+    (DESIGN §8 *A ruling on an item is one record*, #1567): its id, what it
+    asked — a line ruling's lines, each marked from the typed numbers
+    (`_ruled_scope`) as required changed, fine as written or a witness of
+    code elsewhere; a reading's probe case and assertion — its answer, who
+    decided it, and `_ruling_decision`."""
+    q = st.data["intent_questions"][qid]
+    ctx = q.get("context") or {}
+    d = _intent_decision(st, qid)
+    out: list[str] = []
+    if ctx.get("lines"):
+        ruled = _ruled_scope(st, qid).get("lines") or []
+        at = str(ctx["lines"][0].get("sha") or "")[:12]
+        where = f" in repository {ctx['repo']}" if ctx.get("repo") else ""
+        out.append(f"[{qid}] asked of these lines{where} at commit {at} "
+                   "whether the task requires the run not to do what they "
+                   "do, so the code must change:")
+        for x in ctx["lines"]:
+            mark = (("the task requires it changed" if x in ruled
+                     else "fine as written") if d == "yes"
+                    else ("fine as written" if x in ruled
+                          else "shows the item unmet at other code"))
+            at_ = f":{x['first']}" if x.get("first") else ""
+            out.append(f"  ({mark}) {x['path']}{at_}: "
+                       f"{str(x.get('text') or '').strip()}")
+    else:
+        smp = ctx.get("sample") if isinstance(ctx.get("sample"),
+                                              dict) else {}
+        out.append(f"[{qid}] asked whether the task requires the behaviour "
+                   f"a probe asserts — its case \"{smp.get('case_name') or ''}"
+                   f"\", its failing assertion: "
+                   f"{smp.get('assertion_quote') or ''}")
+    why = _ruling_decision(st, qid)
+    out.append(f"  answered {d} by {_intent_decided_by(st, qid)}"
+               + (f": {why}" if why else "."))
+    return "\n".join(out)
+
+
+def _item_rulings(st: "State", i: int, exclude: Iterable[str] = (),
+                  item_text: str | None = None) -> list[str]:
+    """Every decided ruling on required item `i` but `exclude`, in qid
+    order, each `_ruling_record` (DESIGN §8 *A ruling on an item is one
+    record, shown whole wherever the item goes*, #1567): a reading (source
+    `reading`) or a ruling on the item's lines (a `context.lines`), whatever
+    asked it, less one a person's answer replaced. A reading is of the item
+    its words name (*A reading is settled once per item*): with `item_text`
+    given, one whose `context.item_text` differs is another item's. A
+    carried question decided `no` is left out: it says only that a rewrite
+    removed what its ruling forbade, never that the task allows those lines
+    (rule 5). So is a set-aside's `yes`: it asks to resolve the finding in
+    any way the task allows, no claim that its lines must change; only its
+    `no` is this rule's (rule 6)."""
+    skip = set(exclude) | _intent_replaced(st)
+    out: list[str] = []
+    for qid, q in sorted((st.data.get("intent_questions") or {}).items()):
+        ctx = q.get("context") if isinstance(q, dict) else None
+        if (qid in skip or not isinstance(ctx, dict)
+                or type(ctx.get("item_index")) is not int
+                or ctx["item_index"] != i):
+            continue
+        d = _intent_decision(st, qid)
+        if (d is None or (ctx.get("carries") and d != "yes")
+                or (q.get("source") == "set_aside" and d != "no")):
+            continue
+        if ctx.get("lines") or (
+                q.get("source") == "reading"
+                and isinstance(ctx.get("sample"), dict)
+                and item_text in (None, ctx.get("item_text"))):
+            out.append(_ruling_record(st, qid))
+    return out
+
+
 def _task_file_copies(st: "State") -> list[Path]:
     """Leerie's copies of the files the task references (`_stage_task_files`),
     regular files reached without a link."""
@@ -94948,13 +95048,17 @@ def _task_file_copies(st: "State") -> list[Path]:
 
 def _intent_resolver_prompt(st: "State", question: str, base: str | None,
                             files: list[Path],
-                            lines: Iterable[dict] = ()) -> str:
+                            lines: Iterable[dict] = (),
+                            rulings: Sequence[str] = ()) -> str:
     """The resolver's user message, as benched (B2 `driver.user_prompt`):
     the question, the lines it is about numbered (`lines`, its context's;
-    DESIGN §8 rule 3, #1449), the base commit, the task's referenced files
-    by path and the task verbatim."""
+    DESIGN §8 rule 3, #1449), the item's other decided rulings (`rulings`,
+    `_item_rulings`; DESIGN §8 *A ruling on an item is one record, shown
+    whole wherever the item goes*, #1567), the base commit, the task's
+    referenced files by path and the task verbatim."""
     numbered = "".join(f"[{n}] {x['path']}:\n{x['text']}\n"
                        for n, x in enumerate(lines, 1))
+    decided = "\n".join(rulings)
     listed = "\n".join(f"- {p}" for p in files) or "(none)"
     where = ("The repositories are the trees listed under `## Workspace "
              "repositories`, each at the commit the run starts from."
@@ -94971,6 +95075,15 @@ def _intent_resolver_prompt(st: "State", question: str, base: str | None,
                "as written but relies on code the run changed elsewhere); "
                "never a line you name in `lines_required`, [] when none."
                "\n\n" if numbered else "")
+            + ("RULINGS ALREADY DECIDED ON THIS ITEM (each is the task's "
+               "decision on what it asked, and stands):\n"
+               f"{decided}\n"
+               "These rulings are not readings: never name one in "
+               "same_reading_as. Where this question asks about code or "
+               "behaviour one of them decided, answer consistently with it: "
+               "a probe or change that requires changed what a ruling found "
+               "fine as written, or kept what it requires changed, asks for "
+               "what the task does not.\n\n" if decided else "")
             + f"{where}\n"
             f"The task's referenced files:\n{listed}\n\n"
             f"THE TASK (verbatim):\n\n{st.data.get('task', '')}\n")
@@ -95223,6 +95336,14 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
         + (f" ({samples} draws)" if samples > 1 else ""))
     listed = [str(x) for x in ctx.get("settled_readings") or []]
     numbered = [x for x in ctx.get("lines") or [] if isinstance(x, dict)]
+    # The item's other decided rulings, whatever asked them, less what the
+    # question states itself: the readings it lists, the ruling it carries
+    # (DESIGN §8 *A ruling on an item is one record, shown whole wherever
+    # the item goes*, #1567).
+    rulings = (_item_rulings(st, ctx["item_index"], {
+                   qid, *listed, str(ctx.get("carries") or "")},
+                   item_text=ctx.get("item_text"))
+               if type(ctx.get("item_index")) is int else [])
     try:
         async with _intent_reading(st, at) as (cwd, base):
 
@@ -95237,7 +95358,8 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
                     st.bump_workers(caps)
                     return await claude_p(
                         user_prompt=_intent_resolver_prompt(
-                            st, q["question"], base, files, numbered)
+                            st, q["question"], base, files, numbered,
+                            rulings)
                         + "".join("\n\n" + f for f in fb_slot),
                         system_prompt=_load_prompt("intent_resolver"),
                         schema_key="intent_resolver", cwd=str(cwd),
@@ -99482,7 +99604,7 @@ def _falsifier_item_conflicts(st: "State", i: int) -> list[dict]:
 
 
 def _falsifier_reading_contested(res: dict, normalized: list[dict],
-                                 i: int, settled: Sequence[dict] = (),
+                                 i: int, settled: Sequence = (),
                                  conflicted: Sequence[dict] = ()
                                  ) -> dict | None:
     """`{reading_settled, conflicts, stated_by}` when the sample's reading is
@@ -99490,11 +99612,12 @@ def _falsifier_reading_contested(res: dict, normalized: list[dict],
     state what its probe asserts (the item's own and its verified
     `stated_by` items') do not settle it (`reading_settled` false), or
     another item's stated behaviour cannot hold together with it (a verified
-    conflict) — or its item already has a decided reading (`settled`,
-    `_falsifier_settled_readings`), which its own `reading_settled` never
-    skips (DESIGN §8 *A sample's own word never skips the item's decided
-    readings*, #1010) — or its item is in a declared conflict with a
-    no-regression finding (`conflicted`, `_falsifier_item_conflicts`),
+    conflict) — or its item already has a decided ruling (`settled`,
+    `_item_rulings`: a reading, or a ruling on its lines, #1567), which its
+    own `reading_settled` never skips (DESIGN §8 *A sample's own word never
+    skips the item's decided readings*, #1010; *A ruling on an item is one
+    record, shown whole wherever the item goes*) — or its item is in a
+    declared conflict with a no-regression finding (`conflicted`, `_falsifier_item_conflicts`),
     carried as `item_conflicts` (DESIGN §8 *A probe of an item in conflict
     is the resolver's question*, #1480); else None. `stated_by` carries the
     verified entries, so the question names the words the reading was
@@ -99571,12 +99694,7 @@ def _falsifier_settled_readings(st: "State", item_text: str) -> list[dict]:
     left out: that answer replaced it (DESIGN §8 *A reading is settled once
     per item, not once per sample or commit*)."""
     qs = st.data.get("intent_questions") or {}
-    replaced = {str(((q.get("verdict") or {}).get("reverses") or {}).get(
-                    "qid"))
-                for qid, q in qs.items()
-                if isinstance(q, dict) and isinstance(q.get("verdict"), dict)
-                and isinstance(q["verdict"].get("reverses"), dict)
-                and _intent_decided_by(st, qid) == "user"}
+    replaced = _intent_replaced(st)
     out: list[dict] = []
     for qid, q in sorted(qs.items()):
         ctx = q.get("context") if isinstance(q, dict) else None
@@ -99632,9 +99750,9 @@ def _falsifier_reading_question(normalized: list[dict], i: int, rec: dict,
                    "declared conflict (listed below)")
     if not why:
         why.append("the falsifier judged its reading settled, while the "
-                   "item already has readings decided (listed below), and "
-                   "whether this probe asks one of them is the item's to "
-                   "settle, not the sample's")
+                   "item already has rulings decided (listed with this "
+                   "question), and whether this probe asks what one of them "
+                   "decided is the item's to settle, not the sample's")
     tree = ("the tree the run starts from" if base_claim
             else "the finished tree")
     lines = [f"A falsifier's probe fails on {tree} for required "
@@ -100719,8 +100837,12 @@ async def _falsify_items_holding(
         item_text, _ = _item_text_parts(normalized[i])
         async with reading_locks.setdefault(item_text, asyncio.Lock()):
             settled = _falsifier_settled_readings(st, item_text)
+            # Any decided ruling on the item — a reading, or a ruling on its
+            # lines — makes the sample the resolver's question, shown it
+            # (DESIGN §8 *A ruling on an item is one record*, #1567).
             contested = _falsifier_reading_contested(
-                res, normalized, i, settled,
+                res, normalized, i,
+                [*settled, *_item_rulings(st, i, item_text=item_text)],
                 _falsifier_item_conflicts(st, i))
             if contested:
                 qid = f"intent-reading-{_name(i)}-s{n}-{sha[:12]}"
