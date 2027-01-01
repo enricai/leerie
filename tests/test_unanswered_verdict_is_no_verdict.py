@@ -224,7 +224,8 @@ def test_a_rolled_back_case_with_no_answered_task_verdict_says_so_everywhere(
                 in c["reason"])
     else:
         assert ("(r4g1, r8g1), and no task-contradiction judge answered on "
-                "the case — neither side is driven again" in c["reason"])
+                "the case (the judge's call failed) — neither side is driven "
+                "again" in c["reason"])
         assert "unsettled" not in c["reason"]
     # The set-aside question about a finding on the pair's file.
     w.st.data["delivery_redrive"] = rec
@@ -240,7 +241,7 @@ def test_a_rolled_back_case_with_no_answered_task_verdict_says_so_everywhere(
                 "flag\"." in q)
     else:
         assert ("no independent judge answered whether the task requires "
-                "changing it." in q)
+                "changing it (the judge's call failed)." in q)
         assert "answered `" not in q
     # The fixer's note on the next defect on that file.
     pinned = leerie._redrive_defect_pinned_cases(rec, "client.py")

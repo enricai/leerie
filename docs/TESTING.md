@@ -14901,6 +14901,23 @@ All 6 fail on origin/main. Mutations: reusing a no-call record (`not
 error` as the reuse filter) fails 1; restoring the `unsettled` fallback for
 a rollback with no answered verdict fails 1; letting an unanswered case end
 the judging fails 1.
+`tests/test_judge_status_only_on_answer.py` pins the same rule for every
+judge that records a status (#1556): a rolled-back case whose answered
+task verdict a later no-call record follows keeps the answer (record and
+set-aside words); a case no judge answered — no record, a failed call, a
+no-call record, a pre-#1543 pre-filled `unsettled` — is recorded `status`
+None with its typed `unjudged` (`not_asked`, `call_failed`,
+`facts_unreadable`), and the set-aside question and the declared conflict's
+reason say no judge answered and why; an answered case's pinned entry (the
+set-aside question's identity) is unchanged; an objection every draw failed
+on (the real `_run_delivery_redrive`, `Ruled` world) has no `status`, marks
+the objections with none and logs "no judge answered"; a trade-off no call
+was made for has no `status`; and an AST guard finds no judge-calling
+function that gives a record a constant `status`, and no status defaulted
+to `unsettled`. 8 of its 9 fail on origin/main. Mutations: the latest
+non-error verdict in place of the latest answered fails 2; the objection
+pre-fill restored fails 2; the trade-off pre-fill 2; the set-aside words
+without the reason 4.
 `tests/test_redrive_judge_every_broken_case.py` pins that every broken
 pinned case gets a contradiction verdict, in bounded batches (DESIGN §8 *A
 pinned case no verdict reads is no evidence either way*, #1533). Its Worlds

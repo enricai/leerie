@@ -95862,7 +95862,8 @@ def _set_aside_pinned(st: "State", finding: dict,
     (`_set_aside_claims_code`), which the code decides, not the task."""
     if _set_aside_claims_code(entry):
         return []
-    return [{k: c.get(k) for k in ("case", "status", "explanation", "key")}
+    return [{k: c[k] for k in ("case", "status", "explanation", "key",
+                               "unjudged") if k in c}
             for c in _redrive_defect_pinned_cases(
                 _repo_record(st.data).get("delivery_redrive"),
                 str(finding.get("file") or ""))]
@@ -95881,7 +95882,9 @@ def _set_aside_pinned_text(pinned: list[dict]) -> str:
            + (f": \"{c['explanation']}\"" if c.get("explanation") else "")
            if c.get("status") else
            "no independent judge answered whether the task requires "
-           "changing it")
+           "changing it ("
+           + UNJUDGED_REASONS.get(str(c.get("unjudged")), "no reason recorded")
+           + ")")
         + "." for c in pinned)
 
 
@@ -100088,7 +100091,9 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
     any pulls (DESIGN §8 *A new probe that pulls against a kept probe is a
     trade-off, not unmet evidence*, and point 5 after it); a new probe or
     every kept probe
-    unreadable makes no call and is `unsettled`. A pair on a line already
+    unreadable makes no call, a record with no `status` (`unjudged`), as is
+    one whose every draw failed (`error`): DESIGN §8 *A record says whether
+    a judge answered*. A pair on a line already
     settled is decided on that line, whatever this draw says of it
     (`_probe_tradeoff_apply_line`, DESIGN §8 *A line is settled once per
     item and kept probe, not once per probe file*)."""
@@ -100127,9 +100132,9 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
     out: dict = {"item_index": i, "item_text": item_text,
                  "case_name": new["case_name"][:cut],
                  "assertion_quote": new["assertion_quote"][:cut],
-                 "probe_test_file": new["file"], "status": "unsettled"}
+                 "probe_test_file": new["file"]}
     if new["src"] is None or not kept:
-        out["failures"] = ["the new probe or every kept probe is unreadable"]
+        out["unjudged"] = "source_unreadable"
         return out
     key = hashlib.sha256("\0".join((
         task, str(i), new["case_name"], new["src"],
@@ -100677,14 +100682,15 @@ async def _falsify_items_holding(
                                                   normalized, i, rec)
             pulls = sorted({p_["item_index"] for p_ in v.get("pairs") or []
                             if p_.get("status") == "pulls"})
-            rec["tradeoff"] = {"key": v.get("key"), "status": v["status"],
+            rec["tradeoff"] = {"key": v.get("key"),
+                               "status": v.get("status"),
                                "pulls_against": pulls}
-            if v["status"] == "pulls":
+            if v.get("status") == "pulls":
                 rec["confirmed"] = False
                 log(f"  delivery detection: falsifier {_name(i)}-s{n}: its "
                     f"probe fails, but it pulls against the kept probe(s) of "
                     f"item(s) {pulls} — a trade-off, not counted as unmet")
-            elif v["status"] == "yields":
+            elif v.get("status") == "yields":
                 # Its outcome is the opposite of a line the task's words
                 # decide for a kept probe (DESIGN §8 point 5, #910).
                 rec["confirmed"] = False
@@ -103276,12 +103282,15 @@ UNJUDGED_REASONS = {
                         "assertions",
     "no_failing_line": "the failure names no line of the case's base form, "
                        "or the run has no task",
+    "call_failed": "the judge's call failed",
+    "not_asked": "no judge was asked about the case",
 }
 
 
 def _judge_status_text(v: dict) -> str:
-    """A pinned-case judge record's `status`, or that no judge answered and
-    why — the form every log line about such a record takes."""
+    """A judge record's `status`, or that no judge answered and why — the
+    form every log line about such a record takes (DESIGN §8 *A record says
+    whether a judge answered*)."""
     if "status" in v:
         return str(v["status"])
     why = (UNJUDGED_REASONS.get(str(v.get("unjudged")))
@@ -105845,8 +105854,9 @@ async def _probe_objection_ruling(st: "State", caps: dict, models: dict,
     its deviation*, #1047): `PROBE_OBJECTION_SAMPLES` concurrent
     `probe_objection_judge` draws; `status` `sustained` when a strict
     majority of them answer `permitted` with checked quotes
-    (`_probe_objection_check`), else `overruled`, or `unsettled` with
-    `error` when every draw failed. Kept in `rec["objection_rulings"]` by
+    (`_probe_objection_check`), else `overruled`; `error` and no `status`
+    when every draw failed (DESIGN §8 *A record says whether a judge
+    answered*). Kept in `rec["objection_rulings"]` by
     `key` — item, probe source and tree — and one already there is
     returned, unless it has `error` (asked again)."""
     saved = smp.get("probe_saved") if isinstance(
@@ -105866,7 +105876,7 @@ async def _probe_objection_ruling(st: "State", caps: dict, models: dict,
         "probe_objection_judge"))
     out: dict = {"key": key, "item_index": item_index,
                  "probe_test_file": str(saved.get("file") or ""),
-                 "tree": tree, "status": "unsettled", "model": model,
+                 "tree": tree, "model": model,
                  "effort": effort}
     user = _probe_objection_prompt(item_text, parts, smp, src, messages,
                                    objections)
@@ -105976,7 +105986,7 @@ async def _redrive_rule_objections(leerie_dir: Path, st: "State", caps: dict,
             st, caps, models, efforts, rec, item=normalized[i],
             item_index=i, smp=smp, messages=list(run.get("messages") or []),
             objections=objs[i], tree=head)
-        mark = {"key": ruling["key"], "status": ruling["status"]}
+        mark = {"key": ruling["key"], "status": ruling.get("status")}
         for o in rec.get("probe_objections") or []:
             if (isinstance(o, dict) and o.get("round") == rnd
                     and o.get("group") == gi and o.get("item_index") == i
@@ -105988,9 +105998,9 @@ async def _redrive_rule_objections(leerie_dir: Path, st: "State", caps: dict,
             x for x in ge.get("objection_rulings") or []
             if x.get("item_index") != i] + [{"item_index": i, **mark}]
         log(f"  delivery re-drive r{rnd} g{gi}: the fixer's objection to "
-            f"probe {p_['defect_files'][0]} {ruling['status']} by the "
-            "objection judge")
-        if ruling["status"] != "sustained" or not _redrive_withdraw_sample(
+            f"probe {p_['defect_files'][0]}: "
+            f"{_judge_status_text(ruling)} (objection judge)")
+        if ruling.get("status") != "sustained" or not _redrive_withdraw_sample(
                 rec, fi, i, p_, {"objection": ruling["key"], "round": rnd,
                                  "group": gi}):
             continue
@@ -114608,7 +114618,8 @@ def _redrive_defect_case_record(st: "State", rec: dict, live: Iterable[dict],
     gets `{round, group, pre_sha, commit, test_file, defects, verdict}` —
     `verdict` the case's latest answered `task_contradiction_verdicts`
     entry as `{status, explanation, key}` (`status` None when no judge
-    answered: DESIGN §8 *A record says whether a judge answered*). A
+    answered, with `unjudged` saying why: DESIGN §8 *A record says whether
+    a judge answered*). A
     `(round, group)` already
     recorded for a case adds nothing (a resume replaying the verdict). The
     second rollback of a case, whatever its defects' keys, declares a
@@ -114619,9 +114630,15 @@ def _redrive_defect_case_record(st: "State", rec: dict, live: Iterable[dict],
         return []
     log_ = rec.setdefault("defect_case_rollbacks", {})
     latest: dict[str, dict] = {}
+    why: dict[str, str] = {}
     for v in st.data.get("task_contradiction_verdicts") or []:
-        if isinstance(v, dict) and v.get("case") and not v.get("error"):
+        if not (isinstance(v, dict) and v.get("case")):
+            continue
+        if _contradiction_answered(v):
             latest[str(v["case"])] = v
+        else:
+            why[str(v["case"])] = ("call_failed" if v.get("error")
+                                   else str(v.get("unjudged") or "not_asked"))
     declared = {c.get("defect_case") for c in _redrive_conflicts(rec)}
     out: list[dict] = []
     for r in rows:
@@ -114629,7 +114646,7 @@ def _redrive_defect_case_record(st: "State", rec: dict, live: Iterable[dict],
         if not cid or any(e.get("round") == rnd and e.get("group") == gi
                           for e in log_.get(cid) or ()):
             continue
-        v = latest.get(cid) or {}
+        v = latest.get(cid) or {"unjudged": why.get(cid, "not_asked")}
         log_.setdefault(cid, []).append({
             "round": rnd, "group": gi, "pre_sha": pre_sha, "commit": commit,
             "test_file": str(r.get("file") or ""),
@@ -114638,7 +114655,9 @@ def _redrive_defect_case_record(st: "State", rec: dict, live: Iterable[dict],
                         for n in defects],
             "verdict": {"status": v.get("status"),
                         "explanation": str(v.get("explanation") or ""),
-                        "key": v.get("key")}})
+                        "key": v.get("key"),
+                        **({"unjudged": v["unjudged"]}
+                           if "unjudged" in v else {})}})
         if len(log_[cid]) < 2 or cid in declared:
             continue
         keys = sorted({d["key"] for e in log_[cid] for d in e["defects"]})
@@ -114659,7 +114678,9 @@ def _redrive_defect_case_record(st: "State", rec: dict, live: Iterable[dict],
                   + ("), and the task-contradiction judge's latest verdict "
                      f"on the case is {v['status']} — " if v.get("status")
                      else "), and no task-contradiction judge answered on "
-                     "the case — ")
+                     "the case (" + UNJUDGED_REASONS.get(
+                         str(v.get("unjudged")), "no reason recorded")
+                     + ") — ")
                   + "neither side is driven again")}
         rec.setdefault("conflicts", []).append(c_)
         declared.add(cid)
@@ -114694,7 +114715,9 @@ def _redrive_defect_pinned_cases(rec: object, path: str,
                     "status": v.get("status"),
                     "explanation": v.get("explanation") or "",
                     "key": v.get("key"), "rollbacks": len(es),
-                    "conflict": cid in declared})
+                    "conflict": cid in declared,
+                    **({"unjudged": v["unjudged"]}
+                       if v.get("unjudged") else {})})
     return out
 
 

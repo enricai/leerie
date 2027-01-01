@@ -207,9 +207,11 @@ class TestAProbePullingAgainstAKeptProbeIsATradeoff:
         _stub(leerie, monkeypatch, st, leerie.WorkerError("the CLI died"))
         gate, _row0, smp = _detect(leerie, st, caps)
         assert smp["confirmed"] is True
-        assert smp["tradeoff"]["status"] == "unsettled"
+        # No judge answered: no status, on the record or the sample (DESIGN
+        # §8 *A record says whether a judge answered*, #1556).
+        assert smp["tradeoff"]["status"] is None
         (v,) = st.data["probe_tradeoffs"]
-        assert "the CLI died" in v["error"]
+        assert "the CLI died" in v["error"] and "status" not in v
         assert [u["item_index"] for u in gate["unmet_final"]] == [0]
 
 
