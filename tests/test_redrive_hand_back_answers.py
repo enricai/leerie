@@ -237,8 +237,8 @@ def test_a_defect_no_repair_wrote_and_no_worker_saw_is_given_back(
     missed_key = leerie._solution_defect_key(missed)
     head = run_git_repo_first(w.repo, "rev-parse", "HEAD").stdout.strip()
     # Over the whole round its line is the round's own ...
-    assert leerie._defect_writers(leerie._git_at(leerie._run_repo(w.st)),
-                                  head, missed, f"{w.pre}..{head}")
+    assert leerie._range_wrote_defect(
+        leerie._git_at(leerie._run_repo(w.st)), head, missed, w.pre, head)
     # ... but not the repair's.
     assert leerie._own_defects_rewritten(w.st, w.ge, [missed], head) == []
     # ... nor the handed defect's lines.

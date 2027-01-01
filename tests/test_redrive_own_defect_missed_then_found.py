@@ -2,7 +2,9 @@
 lines the round's drive wrote, is given back — never a conflict no worker
 saw (DESIGN §8 *A defect the group's own lines introduce is judged, and
 given back, in the round*: *Written anew means written by the repair*;
-#1534).
+#1534) — and written is judged on the repair's net change, so a repair
+that reformats a file and puts it back wrote none of its other lines
+(rule 1 *A commit range wrote what its net change wrote*; #1565).
 
 Measured (a target repository, TypeScript, leerie 0.113.463): a round's
 first commit wrote lines the first in-round judgment missed; that judgment
@@ -70,7 +72,7 @@ def _put(w, n: int, text: str, msg: str) -> None:
 
 
 def _run(leerie, tmp_path, monkeypatch, *, repair_writes_slip: bool,
-         cut_second_judgment: bool = False):
+         cut_second_judgment: bool = False, repair_churns: bool = False):
     """s2 owns b.ts with ONE re-drive round. The round is handed LATE.
 
     Without `repair_writes_slip` (#1534's shape): LATE's fix — the round's
@@ -80,7 +82,13 @@ def _run(leerie, tmp_path, monkeypatch, *, repair_writes_slip: bool,
     the first time. When handed SLIP, the worker fixes it.
 
     With it: LATE's fix writes NEW only; the repair of NEW writes SLIP — a
-    defect the repair's own commit wrote anew."""
+    defect the repair's own commit wrote anew.
+
+    With `repair_churns` (#1565's shape): the repair is two commits, the
+    first reformatting every line of b.ts (a trailing blank each) along
+    with its fix, the second restoring the format — a formatter's churn.
+    Each commit of the pair wrote every line; on net the repair wrote only
+    its fix (and SLIP, with `repair_writes_slip`)."""
     w, wk, m, e = _world(leerie, tmp_path, monkeypatch,
                          [LATE["quote"], FILLER, GOOD_N],
                          first_review=[dict(LATE)])
@@ -99,7 +107,11 @@ def _run(leerie, tmp_path, monkeypatch, *, repair_writes_slip: bool,
         lines[2] = GOOD_N
         if repair_writes_slip:
             lines[1] = SLIP["quote"]
-        _commit(w, "src/b.ts", "\n".join(lines) + "\n", "s2: n")
+        if repair_churns:
+            _commit(w, "src/b.ts", "\n".join(f"{x}  " for x in lines)
+                    + "\n", "s2: n, reformatted")
+        _commit(w, "src/b.ts", "\n".join(lines) + "\n",
+                "s2: format restored" if repair_churns else "s2: n")
     wk.fixes[LATE["explanation"]] = late_fix
     wk.fixes[NEW["explanation"]] = new_fix
     fixes = ({} if repair_writes_slip
@@ -234,6 +246,88 @@ def test_a_resume_after_the_second_judgment_hands_it_back_once(
     # handed-back SLIP was fixed there. (The outcome after a resume is not
     # read here: this harness's resume re-runs no final detection, so
     # `_finalize_tail` reads a stale delivery verdict on main alike.)
+    shipped = w.st.data["conformance"]["_shipped"]
+    assert shipped["sha"] == g["post_sha"]
+    assert shipped["residual_defects"] == []
+
+
+def _handed_back_after_churn(leerie, w, g, rec) -> None:
+    """SLIP, the drive's line the reformatting repair put back, was handed
+    back — the round's second own-defect hand-back — and fixed: no
+    conflict, and the repair's pair of commits sits between the two
+    hand-backs' judged commits."""
+    _late, new_key, slip_key = _keys(leerie)
+    assert not g.get("rolled_back"), g.get("rollback_reason")
+    assert not rec.get("conflicts"), rec.get("conflicts")
+    assert slip_key not in leerie._redrive_conflicted(rec)
+    first, second = g["own_defect_reasks"]
+    assert first["defects"] == [new_key]
+    assert second["defects"] == [slip_key]
+    assert second["answers"] == {slip_key: {"answer": "fixed"}}
+    assert _git(w.staging, "log", "--format=%s",
+                f"{first['post_sha']}..{second['post_sha']}").split("\n") == [
+        "s2: format restored", "s2: n, reformatted"]
+    assert (w.staging / "src/b.ts").read_text() == "\n".join(
+        [GOOD_B, FILLER, GOOD_N]) + "\n"
+
+
+def test_a_repair_that_reformats_and_restores_leaves_the_drives_defect_owed(
+        leerie, tmp_path, monkeypatch):
+    """#1565: the repair of NEW reformats every line of b.ts and then puts
+    the format back. SLIP's line — the drive's, missed by the first
+    judgment — is on net untouched by the repair, though each of its two
+    commits rewrote it. Written anew is judged on the repair's net change:
+    SLIP was shown to no worker and written by no repair, so it is handed
+    back, never a conflict, and the run ends `done`. Per-commit blame named
+    the restoring commit and declared it the repair's own conflict."""
+    w, wk, m, e, _seen = _run(leerie, tmp_path, monkeypatch,
+                              repair_writes_slip=False, repair_churns=True)
+    rec = w.st.data["delivery_redrive"]
+    g = _group(w)
+    _handed_back_after_churn(leerie, w, g, rec)
+    out, reasons, _after = _finalize_tail(leerie, w, wk, m, e)
+    assert w.st.data["conformance"]["_shipped"]["residual_defects"] == []
+    assert reasons == [] and out == "done", w.st.data["outcome_reasons"]
+
+
+def test_a_reformatting_repair_that_really_writes_the_defect_is_a_conflict(
+        leerie, tmp_path, monkeypatch):
+    """The other side with the same churn: the repair's net change writes
+    SLIP on a line the drive left clean. It is the repair's own, written
+    anew: a conflict with what the round fixed, never handed."""
+    w, wk, m, e, seen = _run(leerie, tmp_path, monkeypatch,
+                             repair_writes_slip=True, repair_churns=True)
+    rec = w.st.data["delivery_redrive"]
+    late_key, new_key, slip_key = _keys(leerie)
+    g = _group(w)
+    [reask] = g["own_defect_reasks"]
+    assert reask["defects"] == [new_key]
+    [c] = rec["conflicts"]
+    assert c["own_defect"] is True
+    assert c["pairs"] == [[slip_key, late_key]]
+    assert slip_key not in rec["defects_handed"]
+    assert not any(SLIP["explanation"] in x["prompt"] for x in seen
+                   if x["sid"].startswith("delivery-redrive"))
+    out, reasons, _after = _finalize_tail(leerie, w, wk, m, e)
+    assert out == "unconverged"
+    assert c["reason"] in reasons
+
+
+def test_a_resume_after_a_reformatting_repair_hands_it_back_once(
+        leerie, tmp_path, monkeypatch):
+    """Stopped right after the judgment that first reports SLIP, with the
+    reformat-and-restore pair between the hand-back and it: the resumed
+    verdict reads the same net change from git (its synthetic commits are
+    the same commits), so SLIP is handed back once, to a fresh session."""
+    w, wk, m, e, seen = _run(leerie, tmp_path, monkeypatch,
+                             repair_writes_slip=False, repair_churns=True,
+                             cut_second_judgment=True)
+    rec = w.st.data["delivery_redrive"]
+    g = _group(w)
+    _handed_back_after_churn(leerie, w, g, rec)
+    slips = [c for c in seen if c["sid"].startswith("delivery-redrive")
+             and SLIP["explanation"] in c["prompt"]]
+    assert len(slips) == 1 and slips[0]["resume"] is None
     shipped = w.st.data["conformance"]["_shipped"]
     assert shipped["sha"] == g["post_sha"]
     assert shipped["residual_defects"] == []

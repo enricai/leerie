@@ -3574,7 +3574,8 @@ quotes `        return None` and line 3, in another function, is `    return
 None`: a commit rewrites line 46 (still the defect) and adds two lines
 above — the row is placed at 48 (`_code_placed`, the diff first), a `holds`
 quoting line 48 verifies and `_standing_defect_cleared` keeps the defect,
-a `holds` quoting line 3 does not, and `_defect_writers` names that commit.
+a `holds` quoting line 3 does not, and `_range_wrote_defect` credits that
+commit's range.
 Code moved to another file is unplaced (no line), a `holds` quoting it in
 the new file keeps the defect, and blame reads the whole old file; a line
 deleted outright is unplaced, never put on identical text or on the line
@@ -3628,7 +3629,8 @@ All three files fail on 4fe6eb133 (#1507's first draft): 8 of 16, 7 of 7
 and 5 of 5. Mutations, each failing its file: quote placed before the carry
 5; first match instead of one place 1; an ambiguous review finding dropped
 1; a record row in the restatement prompt 4; the report bypassed 4; no
-deleted-run check 1; a newline-translating read in `_defect_writers` 1;
+deleted-run check 1; a newline-translating read in `_defect_writers` (now
+`_range_wrote_defect`) 1;
 review spans in the `holds` check not confirmed by their quote 1 (in
 `tests/test_standing_defect_holds_at_location.py`); a finding's own numbers
 not compared 2 (same file); no tree-wide `holds` with the file gone 1.
@@ -4107,7 +4109,7 @@ again, 4 and 2.
 
 ### Written anew means written by the repair (#1534)
 
-`tests/test_redrive_own_defect_missed_then_found.py` (3 of its 5 tests) pins DESIGN
+`tests/test_redrive_own_defect_missed_then_found.py` (3 of its 8 tests) pins DESIGN
 §8 *Written anew means written by the repair* on the real re-drive path
 (`tests/test_redrive_own_defect_in_round.py`'s harness: real git, State, run
 repository, re-decision, verdict, hand-back, continuation and resume; only
@@ -4126,7 +4128,7 @@ fail; the owed hand-back never given, 2 of these 3.
 ### Already handed back is a location, not a wording (#1534's review)
 
 Two more tests in `tests/test_redrive_own_defect_missed_then_found.py` (5
-in all) pin DESIGN §8 *Already handed back is a location, not a wording* on
+of its 8) pin DESIGN §8 *Already handed back is a location, not a wording* on
 the same real re-drive path, with every judgment that reports the drive's
 missed slip wording it afresh (a new key, the same line) and a worker
 handed it answering `not_attempted` while committing on another line. With
@@ -4142,6 +4144,35 @@ fail on the branch's earlier head, c2a9f92 (each new wording owed again:
 seven hand-backs in the first). Mutations:
 `_own_defects_located` returning nothing fails the first (seven hand-backs);
 the cap check removed fails the second (a second hand-back).
+
+### A commit range wrote what its net change wrote (#1565)
+
+Three more tests in `tests/test_redrive_own_defect_missed_then_found.py` (8
+in all) pin DESIGN §8 rule 1 *A commit range wrote what its net change
+wrote* on the same real re-drive path, with the repair of the handed defect
+made as two commits — one reformatting every line of the file (a trailing
+blank each) with its fix, the next restoring the format. The drive's slip,
+on a line the pair rewrote and put back, is handed back (a second
+`own_defect_reasks` entry), fixed, and the run `done`; the same churn with
+the repair's net change writing the slip is still a conflict, never handed;
+stopped right after the judgment that first reports the slip, the resume
+hands it back once, to a fresh session. Four unit tests in
+`tests/test_defect_cause_attribution.py` pin `_range_wrote_defect` on real
+git: a line the pair rewrote and restored is not the range's, its real edit
+is (a span holding it is, one ending before it is not); a file reformatted
+and restored is no line-less row's writer nor a cause path's, a file
+changed on net is; judged on a later commit, the range's line is read where
+it stands (shifted by three), a line rewritten after the range is not the
+range's; `_net_change_commit` makes the same two commits every time, of the
+right trees and parents. On origin/main the first and third real-path tests
+fail (the slip declared the repair's own conflict) and the second passes;
+the unit tests fail on the missing function. Mutation: `_range_wrote_defect`
+reading per-commit blame and `rev-list -- <path>` again, 5 of the 7 fail
+(all but the still-a-conflict and the same-commits tests). The existing
+assertions of the returned commit set (`== {sha}`, `== set()`) in
+`tests/test_defect_cause_attribution.py`, `tests/test_defect_located_on_tree.py`
+and `tests/test_redrive_hand_back_answers.py` read the boolean now; beside five
+that named one commit, a range that excludes it reads false.
 
 ### A conflict stops exactly what it is between (#1480, #1551)
 
@@ -19881,10 +19912,11 @@ resolver; no row of any other kind goes through this step.
 fix*, *A defect the group's own lines introduce is judged, and given back,
 in the round*, and §9 *A defect's location is typed* / *The location is of
 the tree judged*. Real git, the real functions; only the run repository's
-location is pointed at the test's repository. `_defect_writers`: a row
-with no line is written by the commit that changed one of its
-`cause_paths`, or its own `file`; a cause changed only outside the range
-names no writer; a row with a line is still decided by blame of that line
+location is pointed at the test's repository. `_range_wrote_defect` (then
+`_defect_writers`): a row with no line is written by the range whose net
+change touched one of its `cause_paths`, or its own `file`; a cause changed
+only outside the range names no writer; a row with a line is still decided
+by blame of that line
 alone. `_redrive_defect_introduced_by` and `_redrive_own_defects` name the
 group for a line-less row it caused; `_redecision_introduced_by` records a
 row with no typed path `unlocated`, apart from one no group wrote;

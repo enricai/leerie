@@ -20567,16 +20567,36 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    new key, even when its lines are the very lines a kept group's commit
    wrote to fix another defect. Who wrote a defect is mechanical, and read
    from its typed paths (§9 *A defect's location is typed*), never from its
-   words: on the commit it judged, the commits that wrote a defect are those
-   git blame names for its lines on that commit (§9 *A location is of one
-   tree; on another it is where its code is*), and those that added,
-   changed or deleted one of its `cause_paths` — or its `file`, when it is
-   at no line there, since then the whole file is where it is
-   (`_defect_writers`). A kept
-   group whose commit range holds one of them introduced it. Every rule
+   words. *A commit range wrote what its net change wrote.* A range
+   `pre..post` wrote a defect on the commit it judged when one of the
+   defect's lines there (§9 *A location is of one tree; on another it is
+   where its code is*) is a line that differs between `pre`'s tree and
+   `post`'s — the range's net change, whatever its commits did in between —
+   and still stands on the judged commit; and, for each of its
+   `cause_paths` — or its `file`, when it is at no line there, since then
+   the file is where it is — when the net change of `pre..post` touched
+   lines of that path (added, changed or deleted any; the path made or
+   removed). Git answers it: blame of the defect's lines on a history of
+   two synthetic commits, `post`'s tree on `pre` and the judged commit's tree
+   on that, names the first exactly for the lines the net change wrote that
+   survive (moved, shifted or renamed the way blame follows them), and a
+   diff of `pre` against `post` names the paths it touched
+   (`_range_wrote_defect`). Never per commit: a commit that rewrote a whole
+   file and a later one that put it back — a formatter's churn — wrote
+   nothing on net, yet each commit of the pair wrote every line, and blame
+   of the later one names it for all of them. Every rule
    that asks who wrote a defect reads this one answer (rule 1 here, and
    *A defect the group's own lines introduce is judged, and given back, in
-   the round*). Measured (#1176, leerie 0.113.282, a TypeScript
+   the round*, and its *Written anew means written by the repair*).
+   Measured (#1565, leerie 0.113.478, a TypeScript repository): a round's
+   repair after its first own-defect hand-back was two commits, one
+   reformatting a whole 28,900-line file along with a fix of 11 lines
+   (9 added, 2 removed), the next restoring its format; blame per commit
+   named the restoring commit for a
+   defect about 6,500 lines from the fix — on net untouched by the repair
+   and by the whole round — so a defect no worker was shown was declared
+   the repair's own conflict with one of two hand-backs unused, and the run
+   ended `unconverged`. Measured (#1176, leerie 0.113.282, a TypeScript
    repository): attribution read typed lines only, and 37 of the run's 45
    solution-defect rows had none; a re-drive group's repair wrote 4 new
    defects — in a build configuration, a CI workflow and a test file, made
@@ -22762,9 +22782,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    the defect it reports, so every defect a re-decision first reports has a
    key no worker was handed — including one in lines a kept re-drive group
    of this run wrote, which the re-decision has already established
-   mechanically (git blame of its typed lines lands in that group's
-   `pre_sha..post_sha`; `introduced_by`, rule 1 *A defect a kept fix wrote
-   is handed with that fix*). Read per key, the exception gave each such
+   mechanically (its typed lines are among those the net change of that
+   group's `pre_sha..post_sha` wrote; `introduced_by`, rule 1 *A defect a
+   kept fix wrote is handed with that fix*). Read per key, the exception
+   gave each such
    defect a swing past the counter, and each kept swing whose own lines
    carried the next defect bought another: measured on a target repository
    (leerie 0.113.208–0.113.223, #1033), rounds 6 and 7 of a cap of 2 were
@@ -28351,8 +28372,8 @@ driven only while one of its owners had a round left. On the owners' last
 round none had, and the defect shipped with the re-drive budget mostly
 unspent. Measured (target repositories, TypeScript, leerie 0.113.253 and
 0.113.255): two runs ended `unconverged` on one defect each, its lines
-written by the last kept round (`introduced_by` naming it, git blame in its
-commits), no worker ever handed it, with 427 s and 6,038 s of 14,400 s
+written by the last kept round (`introduced_by` naming it, its lines its
+commits wrote), no worker ever handed it, with 427 s and 6,038 s of 14,400 s
 spent; the same shape on 0.113.223 shipped two.
 
 *Root cause.* A defect in a round's own lines is the round's own result, as
@@ -28439,12 +28460,15 @@ question built for exactly those lines was never asked — the one fix every
 worker and review agreed on could never be kept.
 
 *Written anew means written by the repair.* *Issue #1534.* **Invariant:**
-*no own defect is a conflict unless a worker was shown it or a repair's own
-commit wrote it.* The repair's commits are those the round made after its
+*no own defect is a conflict unless a worker was shown it or the repair's
+net change wrote it.* The repair's commits are those the round made after its
 first own-defect hand-back — from the commit that hand-back was judged on to
-the commit judged now — and an own defect is written anew only when one of
-them wrote it, by the one mechanical attribution rule 1 uses (git blame of
-its typed lines, its cause paths). An own defect no hand-back named whose
+the commit judged now — and an own defect is written anew only when the
+repair wrote it, by the one mechanical attribution rule 1 uses (*A commit
+range wrote what its net change wrote*: its typed lines, its cause paths,
+read on the repair's net change, never per commit — a repair that reformats
+a file and puts it back wrote none of its other lines; #1565). An own
+defect no hand-back named whose
 lines a commit before the first hand-back wrote — the round's own drive,
 whose judgment missed it and a later judgment found — was shown to no
 worker and written by no repair: it is given back, in the round, as the
@@ -32989,7 +33013,8 @@ Two further disciplines sit at the §12 axis:
   that stands at neither (in several places and not at its lines, or not
   at all) anchors nothing: the row is recorded without `lines_of`.
   Every mechanism that reads a row's lines on another tree — who wrote it
-  (git blame, §8 *Delivery re-drive* rule 1), whether it is in a test the
+  (blame of a range's net change, §8 *Delivery re-drive* rule 1), whether
+  it is in a test the
   run wrote, where a `holds` quote must stand, the lines the round is
   shown, where a report names it — places it there by one rule
   (`_code_placed`), and the diff decides first: its lines are carried from
@@ -33030,8 +33055,8 @@ Two further disciplines sit at the §12 axis:
   deleted (nothing replaced it there; its code is never put onto identical
   text elsewhere), or when no carry can be made and its quote is in several
   places or none. Unplaced, it is at no line of its file, and the whole
-  file is its location (a blame of who wrote it reads the whole file; a
-  `holds` may quote any line of it, and, with the file gone, any file of
+  file is its location (who wrote it reads the net change of the whole
+  file; a `holds` may quote any line of it, and, with the file gone, any file of
   the tree, as for a defect with no file). Unplaced is never gone and
   never fixed: no exit reads it. A row recorded without `lines_of` — one an
   operator's answer adds to a record, or one recorded before rows carried
