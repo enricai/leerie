@@ -12,7 +12,11 @@ ended unmet on exactly them. The rule scopes the contest to the probe it
 named and the defect's lines: a later probe failing elsewhere is driven; one
 the runner says fails in those lines is not; no round may change those
 lines; and a round whose fix of the item still writes its own defect is
-rolled back (no second trade, #1480's class).
+rolled back (no second trade, #1480's class). Another item the conflicted
+group fixed is held to the same rule by its own contest (#1561): its later
+probe failing elsewhere is driven in conflict, its named probe and one
+failing in the defect's lines are not, and an item the round did not make
+pass is driven free of the conflict.
 
 The end-to-end tests drive the real `_run_delivery_redrive` over
 `tests/test_shown_probe_contest.py`'s World (a real git repository, a real
@@ -231,6 +235,173 @@ def test_an_item_in_conflict_gets_no_second_trade(leerie, tmp_path,
             for c in rec["contested_probes"]] == [
         (OTHER_PROBE_KEY, ["solution-defect-conf"]), (key, [nkey])]
     assert _unmet(w) == [0]
+
+
+# --- another item the same group fixed (#1561) -----------------------------------
+#
+# A group handed items X (0) and Y (1) makes both probes pass; its own defect
+# sits in X's lines (`conftest.py:1`). The contests are what the round
+# records, built by the real `_redrive_own_defect_contests` from the round's
+# notes: one per item it made pass, each keyed by that item's own probe. X's
+# is its current probe, so X stays stopped in every test; Y's is the probe Y
+# was handed then (`Y_OLD_SRC`), unless a test says otherwise.
+
+Y_ITEM = "add(1, 4) returns 5"
+Y_REL = "falsify_probe/test_add_probe_y.py"
+Y_SRC = ("from calc import add\n\n\n"
+         "def test_add_of_one_and_four():\n"
+         "    assert add(1, 4) == 5\n")
+Y_OLD_SRC = ("from calc import add\n\n\n"
+             "def test_add_of_two_and_two_is_four():\n"
+             "    assert add(2, 2) == 4\n")
+X_PROBE = "falsify_probe/test_add_probe.py"
+
+
+def _add_item_y(w: World, sites: list | None = None) -> None:
+    """Item 1, unmet on a confirmed falsifier probe `Y_SRC`, claimed by s1;
+    with `sites`, the runner's failure sites on the commit it ran on."""
+    d = w.st.run_dir / "acceptance" / "probes" / "i1"
+    (d / Y_REL).parent.mkdir(parents=True)
+    (d / Y_REL).write_text(Y_SRC)
+    ev = f'a falsifier probe of the item\'s words "{Y_ITEM}" fails'
+    smp = {"sample": 0, "confirmed": True, "lead_sets": [1],
+           "item_span_quote": Y_ITEM,
+           "case_name": "test_add_of_one_and_four",
+           "assertion_quote": "    assert add(1, 4) == 5",
+           "reason": "add subtracts",
+           "probe_saved": {"dir": str(d), "file": Y_REL}}
+    if sites is not None:
+        smp.update(confirmed_sha=w.head, failure_sites=sites)
+    dg = w.st.data["delivery_gate"]
+    dg["unmet_final"].append({"item_index": 1, "item": Y_ITEM,
+                              "evidence": ev, "by": ["falsifier"],
+                              "evidence_by": {"falsifier": ev}})
+    dg["items"].append({"item_index": 1, "verdict": "unmet",
+                        "by": ["falsifier"], "falsifier": {
+                            "item_index": 1, "confirmed": True,
+                            "samples": [smp]}})
+    w.st.data["required_items"].append(
+        {"item": Y_ITEM, "span": "S2", "verifiability": "tree"})
+    w.st.save()
+    plan_path = w.st.run_dir / "plan.json"
+    plan = json.loads(plan_path.read_text())
+    plan["subtasks"]["s1"]["claims"]["items"].append(
+        {"item_index": 1, "kind": "deliverable"})
+    plan_path.write_text(json.dumps(plan))
+
+
+def _key(leerie, d, text: str) -> str:
+    (d / Y_REL).parent.mkdir(parents=True, exist_ok=True)
+    (d / Y_REL).write_text(text)
+    return leerie._redrive_probe_key({"falsifier": {"samples": [
+        {"confirmed": True, "probe_saved": {"dir": str(d), "file": Y_REL}}]}})
+
+
+def _seed_round(leerie, w: World, y_key: str, y_after: str = "pass"
+                ) -> list[dict]:
+    """The contests the conflicted round recorded: X's and Y's notes as it
+    was handed them, Y's probe `y_after` on its commit."""
+    x_key = leerie._redrive_probe_key(w.st.data["delivery_gate"]["items"][0])
+    live = [{"kind": "unmet_item", "item_index": 0,
+             "probe": {"file": X_PROBE}, "evidence_keys": [x_key]},
+            {"kind": "unmet_item", "item_index": 1,
+             "probe": {"file": Y_REL}, "evidence_keys": [y_key]}]
+    own = {k: v for k, v in _defect(w.head).items() if k != "key"}
+    made = leerie._redrive_own_defect_contests(
+        {"probes_after": {"0": "pass", "1": y_after}}, {"live": live},
+        [own], rnd=1, gi=0)
+    _seed(w, *made)
+    return made
+
+
+def _handed_x(w: World) -> bool:
+    return any(X_PROBE in c["prompt"] for c in w.calls)
+
+
+def test_another_items_later_probe_failing_elsewhere_is_driven_in_conflict(
+        leerie, tmp_path, monkeypatch):
+    """The cross-item shape: Y's probe confirmed since the conflict fails on
+    `calc.py:2`, outside X's conflicted line. It is handed — X is not —
+    carrying the conflict (`IN CONFLICT:`, the defect's row), and
+    converges: the group is kept, Y is met, and both contests stay on
+    record."""
+    w = World(leerie, tmp_path, pinned=False)
+    _add_item_y(w, sites=[["calc.py", 2]])
+    y_old = _key(leerie, tmp_path / "old", Y_OLD_SRC)
+    made = _seed_round(leerie, w, y_old)
+    x_key = leerie._redrive_probe_key(w.st.data["delivery_gate"]["items"][0])
+    assert [(c["item_index"], c["probe_key"]) for c in made] == [
+        (0, x_key), (1, y_old)]
+    w.edits = [lambda w: w.commit({"calc.py": HONEST})]
+    rec = w.run(monkeypatch)
+    assert len(w.calls) == 1 and not _handed_x(w)
+    prompt = w.calls[0]["prompt"]
+    assert Y_REL in prompt
+    assert "IN CONFLICT:" in prompt
+    shown = prompt[prompt.index('"conflicted_defects"'):]
+    shown = shown[:shown.index("]") + 1]
+    assert '"file": "conftest.py"' in shown and '"line": 1' in shown
+    [g] = _groups(rec)
+    assert g["probes_after"] == {"1": "pass"}
+    assert not g.get("rolled_back")
+    # Y only: X, never handed, is met by the post-round re-check of its probe
+    # on the fixed tree, since the seeded contest left no earlier kept fix.
+    assert 1 not in _unmet(w)
+    assert [(c["item_index"], c["probe_key"])
+            for c in rec["contested_probes"]] == [(0, x_key), (1, y_old)]
+
+
+def test_another_items_named_probe_stays_stopped(leerie, tmp_path,
+                                                 monkeypatch):
+    """Y's contest named the probe Y still fails on: neither item is handed,
+    both stay unmet."""
+    w = World(leerie, tmp_path, pinned=False)
+    _add_item_y(w)
+    y_key = leerie._redrive_probe_key(w.st.data["delivery_gate"]["items"][1])
+    _seed_round(leerie, w, y_key)
+    w.edits = [lambda w: w.commit({"calc.py": HONEST})]
+    rec = w.run(monkeypatch)
+    assert w.calls == []
+    assert _groups(rec) == []
+    assert _unmet(w) == [0, 1]
+
+
+def test_another_items_probe_failing_in_the_conflicted_lines_stays_stopped(
+        leerie, tmp_path, monkeypatch):
+    """Mode 1 guard: Y's later probe whose runner places a failure in X's
+    conflicted line is the conflicted part, though the defect is X's: never
+    handed."""
+    w = World(leerie, tmp_path, pinned=False)
+    _add_item_y(w, sites=[[CONF_REL, 1], ["calc.py", 2]])
+    _seed_round(leerie, w, _key(leerie, tmp_path / "old", Y_OLD_SRC))
+    w.edits = [lambda w: w.commit({"calc.py": HONEST})]
+    rec = w.run(monkeypatch)
+    assert w.calls == []
+    assert _groups(rec) == []
+    assert _unmet(w) == [0, 1]
+
+
+def test_an_item_the_conflict_does_not_name_is_driven_free_of_it(
+        leerie, tmp_path, monkeypatch):
+    """A handed item whose probe the conflicted round did not make pass paid
+    nothing for the defect: only X is contested, and Y is driven as any item
+    is — no `IN CONFLICT:`, no conflicted lines."""
+    w = World(leerie, tmp_path, pinned=False)
+    _add_item_y(w, sites=[["calc.py", 2]])
+    made = _seed_round(leerie, w, _key(leerie, tmp_path / "old", Y_OLD_SRC),
+                       y_after="fail")
+    assert [c["item_index"] for c in made] == [0]
+    w.edits = [lambda w: w.commit({"calc.py": HONEST})]
+    rec = w.run(monkeypatch)
+    assert len(w.calls) == 1 and not _handed_x(w)
+    prompt = w.calls[0]["prompt"]
+    assert Y_REL in prompt
+    assert "IN CONFLICT:" not in prompt
+    assert '"conflicted_defects"' not in prompt
+    [g] = _groups(rec)
+    assert g["probes_after"] == {"1": "pass"}
+    assert not g.get("rolled_back")
+    assert 1 not in _unmet(w)
 
 
 # --- the rule's parts, over real git ---------------------------------------------
