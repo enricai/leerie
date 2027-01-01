@@ -103754,6 +103754,8 @@ async def _redrive_judge_base_form_trades(st: "State", caps: dict,
     requires to change conflicts with no item*). A failed call (`error`)
     leaves the trade undecided — asked at the next round's start, if one
     follows; a trade whose probe a fixer may not be shown is not judged.
+    A decided trade also records `answered` (`_contradiction_answered`) and,
+    when no judge answered, `unread` (the verdict's `failures`; #1539).
     Returns the cases this call settled task-required."""
     base = _diff_base(st) or ""
     if not base:
@@ -103779,6 +103781,12 @@ async def _redrive_judge_base_form_trades(st: "State", caps: dict,
         await _contradiction_intent(st, caps, models, efforts, v)
         t["status"] = v["status"]
         t["rule"] = _contradiction_rule(v)
+        # Whether a judge answered, beside the status it gave: an
+        # `unsettled` recorded with no call is no verdict, and its words
+        # must say so (#1539).
+        t["answered"] = _contradiction_answered(v)
+        if not t["answered"]:
+            t["unread"] = [str(f) for f in v.get("failures") or []]
         if t["rule"] == "task_required":
             settled.append(t["case"])
     if settled:
@@ -104058,8 +104066,7 @@ def _contradiction_question(v: dict, item: str,
                    "it is a special case written for these two tests, not "
                    "a reason to keep this test case."
                    if v.get("status") == "both_can_hold" else
-                   "An independent judge could not settle whether one "
-                   "implementation can pass both.")
+                   _contradiction_judge_words(v))
                 + (" The task's required items: "
                    + "; ".join(f"({k}) \"{t}\"" for k, t in enumerate(listed))
                    + "." if listed else "")
@@ -104079,10 +104086,25 @@ def _contradiction_question(v: dict, item: str,
             + str(v.get("file")) + "`, pins behaviour the repository has at "
             "the run's base"
             + (f", asserting: \"{pinned}\"" if pinned else "") + ". "
-            + probe_part + "An "
-            "independent judge could not settle whether one implementation "
-            "can pass both. Does the task ask to change the behaviour this "
-            "existing test case pins?")
+            + probe_part + _contradiction_judge_words(v)
+            + " Does the task ask to change the behaviour this existing "
+            "test case pins?")
+
+
+def _contradiction_judge_words(v: dict) -> str:
+    """What an `unsettled` contradiction verdict says of its judge, for the
+    intent question it raises: that the judge could not settle the pair when
+    one answered (`_contradiction_answered`), else that no judge's verdict
+    could be read and why (its `failures`) — an `unsettled` recorded with no
+    call is no verdict, never one a judge could not settle (DESIGN §8 *A
+    pinned case no verdict reads is no evidence either way*; #1539)."""
+    if _contradiction_answered(v):
+        return ("An independent judge could not settle whether one "
+                "implementation can pass both.")
+    why = "; ".join(str(f) for f in v.get("failures") or [])
+    return ("No independent judge's verdict on whether one implementation "
+            "can pass both could be read"
+            + (f" ({why})" if why else "") + ".")
 
 
 async def _contradiction_intent(st: "State", caps: dict, models: dict,
@@ -109675,31 +109697,61 @@ def _base_form_reason(changed: list[dict]) -> str:
             + (f" (+{more} more)" if more > 0 else ""))
 
 
+# What a base-form trade's verdict says, by its typed `status`, for one a
+# judge answered whose `rule` is not `task_required`
+# (`_base_form_trade_text`), in the order shown. A base-form `exclusive` is
+# always task-required (`_contradiction_rule`), so it has no words.
+# `unsettled` is no finding: words claiming the judge found both can hold
+# would report a verdict nobody reached (#1539).
+_BASE_FORM_TRADE_WORDS = {
+    "both_can_hold": ("{case} can hold beside {sides} (the contradiction "
+                      "judge's verdict), and no re-drive change kept both"),
+    "unsettled": ("the contradiction judge could not settle whether {case} "
+                  "can hold beside {sides} (a person decides)"),
+}
+
+
 def _base_form_trade_text(changed: list[dict], trades: object) -> str:
     """What the re-drive's contradiction judge read of each case of
     `changed` (rows still failing in their base form on a tree) that a
     group traded for a probe its commit flipped (`delivery_redrive.
     base_form_trades`, DESIGN §8 point 5; #1531), as words appended to
-    `_base_form_reason`: a decided trade not task-required says the case
-    and the probe can both hold and no change kept both; an undecided one
-    whose probe a fixer may be shown says no verdict read it. A
-    task-required case is not in `changed`. Empty when none applies;
+    `_base_form_reason`. A decided trade not task-required is worded by
+    whether a judge answered it (`answered`; absent is no answer) first and
+    its `status` second: an answered one in its status's words
+    (`_BASE_FORM_TRADE_WORDS`), one no judge answered — an `unsettled`
+    recorded with no call — as no verdict read, with why (`unread`; #1539).
+    An undecided one whose probe a fixer may be shown says no verdict read
+    it. A task-required case is not in `changed`. Empty when none applies;
     at most `_BASE_FORM_SHOWN` cases."""
     ids = {str(r.get("id")) for r in changed if isinstance(r, dict)}
-    held: dict[str, list[str]] = {}
+    decided: dict[str, dict[str, list[str]]] = {
+        s: {} for s in _BASE_FORM_TRADE_WORDS}
+    no_call: dict[tuple[str, str], list[str]] = {}
     unread: dict[str, list[str]] = {}
     for t in trades if isinstance(trades, list) else []:
         if not isinstance(t, dict) or str(t.get("case")) not in ids:
             continue
         side = f"item {t.get('item_index')}'s confirmed probe"
         if "status" in t:
-            if t.get("rule") != "task_required":
-                held.setdefault(str(t["case"]), []).append(side)
+            if t.get("rule") == "task_required":
+                continue
+            if t.get("answered") is True:
+                decided[t["status"]].setdefault(
+                    str(t["case"]), []).append(side)
+            else:
+                why = "; ".join(str(f) for f in t.get("unread") or [])
+                no_call.setdefault(
+                    (str(t["case"]), why or "no judge's answer recorded"),
+                    []).append(side)
         elif isinstance(t.get("probe"), dict):
             unread.setdefault(str(t["case"]), []).append(side)
-    parts = ([f"{c} can hold beside {' and '.join(held[c])} (the "
-              "contradiction judge's verdict), and no re-drive change kept "
-              "both" for c in sorted(held)]
+    parts = ([_BASE_FORM_TRADE_WORDS[s].format(
+                 case=c, sides=" and ".join(by[c]))
+              for s, by in decided.items() for c in sorted(by)]
+             + [f"no contradiction verdict was read for {c} against "
+                f"{' and '.join(no_call[(c, why)])} ({why}) — a person "
+                "decides" for c, why in sorted(no_call)]
              + [f"no verdict read {c} against {' and '.join(unread[c])} "
                 "its restoring change flipped" for c in sorted(unread)])
     shown = parts[:_BASE_FORM_SHOWN]
