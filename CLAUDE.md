@@ -480,8 +480,13 @@ inventory itself.
   runs only if the pytest process lives to run it, the session's watchdog
   (`_no_process_outlives_its_session`, `tests/process_marker.py`) kills
   every process carrying the session's marker once that process is gone,
-  however it went (#1451), and `_quiet_host_pressure`
-  makes the B* confirm gate's default read a quiet host (opt out:
+  however it went (#1451). No thread outlives its test in leerie's code
+  either: teardown waits (up to `HANG_SEC`) for every thread the test
+  started to leave it, else fails naming it — a live thread writes module
+  state after the next test's reset (#1540) — and the services a run keeps
+  for its life stop at its exit, which a test's end runs.
+  `_quiet_host_pressure` makes the B* confirm gate's default read a quiet
+  host (opt out:
   `@pytest.mark.real_host_pressure`); `_no_tree_build_backoff` likewise
   drops the 30 s/60 s held-out tree-build backoff waits (opt out:
   `@pytest.mark.real_tree_build_backoff`). See `docs/TESTING.md` *CI time*.

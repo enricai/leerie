@@ -86,7 +86,6 @@ def test_stopping_with_live_connections_leaves_nothing_pending(
         leerie, monkeypatch, live):
     got = _unraisable(monkeypatch)
     lst, port, held = _listener(live)
-    monkeypatch.setattr(leerie, "_EGRESS", None)
     p = leerie._egress_server()
     path = p.forward(port)
     clients = []
@@ -113,7 +112,6 @@ def test_stopping_ends_a_connection_still_being_made(leerie, monkeypatch):
     lst, port, held = _listener(1)
     monkeypatch.setattr(leerie, "_egress_proxy",
                         lambda host: ("127.0.0.1", port, ""))
-    monkeypatch.setattr(leerie, "_EGRESS", None)
     p = leerie._egress_server()
     c = socket.socket(socket.AF_UNIX)
     c.connect(str(p.socket_path))
@@ -165,7 +163,6 @@ def test_a_connection_that_reaches_its_splice_after_the_stop_began_is_closed(
     the upstream connection is made: the splice closes both sockets and
     pipes nothing, so the stop never waits on a served connection."""
     lst, port, held = _listener(1)
-    monkeypatch.setattr(leerie, "_EGRESS", None)
     p = leerie._egress_server()
     path = p.forward(port)
     real = asyncio.open_connection

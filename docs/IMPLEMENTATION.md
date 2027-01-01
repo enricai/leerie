@@ -7464,15 +7464,18 @@ network*):
   _tasks)`, `loop.stop`s and joins the `leerie-egress` thread
   (`_EGRESS_START_TIMEOUT_SEC` each); `serve()` closes the loop when
   `run_forever` returns. It is a no-op in a process that did not start the
-  proxy, and nothing in a run calls it: the proxy ends with the process
-  (DESIGN §6 *A confined process has its own network*, §14 *A fan-out owns
-  every task it starts*; #1351).
+  proxy and once its thread has ended (a proxy already stopped), and the
+  process's exit calls it: `_egress_server` registers it with `atexit` once
+  the proxy has started (DESIGN §6 *A confined process has its own
+  network*, §14 *A fan-out owns every task it starts*, *A companion is
+  started by the block whose exit ends it*; #1351, #1540).
 - `_own_addresses() -> set[str]` — the `/32 host LOCAL` entries of
   `/proc/net/fib_trie` and every address in `/proc/net/if_inet6`.
 - `_egress_server() -> _EgressProxy` — this process's proxy (module
   `_EGRESS`, under `_EGRESS_LOCK`), started on first use in
   `_new_private_tmp("egress-")`; a forked child starts its own; a start
-  failure `die()`s.
+  failure `die()`s; a start that succeeds registers `proxy.stop` with
+  `atexit`.
 - `_new_private_tmp(prefix: str) -> Path` — `_own_private_dir(PRIVATE_TMP_ROOT)`
   then `tempfile.mkdtemp(prefix=prefix, dir=PRIVATE_TMP_ROOT)`
   (`/tmp/l/<prefix><random>/`, 0700, made by this call so no existing path
@@ -14171,7 +14174,12 @@ environment limit*.
     `claim_cpus(path)` claims for every command but leerie's hooks, pins
     itself, sets `PYTHON_CPU_COUNT` and keeps the connection inheritable
     across its `exec`; a claim it cannot make exits 126, a pin the kernel
-    refuses is logged on stderr and the command runs.
+    refuses is logged on stderr and the command runs. A start that succeeds
+    registers `srv.stop` with `atexit`: in the process that started it only
+    (`pid`), it shuts the listener down (`shutdown(SHUT_RDWR)`, which wakes
+    the accept loop's `accept()`), closes it and joins the
+    `leerie-cpu-claims` accept thread; a second stop does nothing (DESIGN
+    §14 *A companion is started by the block whose exit ends it*; #1540).
   - Shim `--cpus LIST` (`scripts/landlock_exec.py`): `sched_setaffinity(0,
     LIST)` first, then `PYTHON_CPU_COUNT=len(LIST)`; a refused pin is
     logged on stderr and the command runs.

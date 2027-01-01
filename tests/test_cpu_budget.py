@@ -974,7 +974,6 @@ def test_a_workers_command_claims_its_cpus_through_its_shell(
     background child included."""
     _fix_budget(ledger, 4)
     monkeypatch.setattr(leerie, "_WORKER_CPU_WIDTH", 3)
-    monkeypatch.setattr(leerie, "_CPU_SERVER", None)
     srv = leerie._cpu_claim_server()
     env = {leerie._CPU_SOCKET_ENV: str(srv.path)}
     p = _worker_shell(
@@ -1005,7 +1004,6 @@ def test_a_workers_command_waits_its_turn_however_long_it_takes(
     _fix_budget(ledger, 2)
     monkeypatch.setattr(leerie, "_WORKER_CPU_WIDTH", 2)
     monkeypatch.setattr(leerie, "_CPU_CLAIM_REQUEST_SEC", 0.3)
-    monkeypatch.setattr(leerie, "_CPU_SERVER", None)
     srv = leerie._cpu_claim_server()
     held = leerie._cpu_claim("held", None)
     mark = tmp_path / "ran"
@@ -1037,7 +1035,6 @@ def test_a_waiting_workers_command_that_goes_away_leaves_the_queue(
     """A command killed while it waits for its turn takes its place in the
     queue with it."""
     _fix_budget(ledger, 1)
-    monkeypatch.setattr(leerie, "_CPU_SERVER", None)
     srv = leerie._cpu_claim_server()
     held = leerie._cpu_claim("held", None)
     try:

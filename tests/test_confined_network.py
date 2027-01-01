@@ -56,13 +56,10 @@ DEV = ["--rw", "/dev/null", "--rw", "/dev/urandom"]
 def proxy(leerie):
     """A fresh egress proxy of this process's, in its own 0700 directory
     (each test starts with none: `tests/conftest.py`'s
-    `pytest_runtest_setup`). Stopped, and its directory removed, at
-    teardown."""
-    p = leerie._egress_server()
-    yield p
-    p.stop()
-    leerie._rmtree_owned(p.dir)
-    leerie._PRIVATE_TMPS.pop(str(p.dir), None)
+    `pytest_runtest_setup`). It stops and its directory goes as the test
+    ends, as with the process the test stands for: by the exit duties its
+    start registered (`pytest_runtest_teardown`)."""
+    return leerie._egress_server()
 
 
 def _ask(sock_path: str, request: bytes, *, read_all: bool = False) -> bytes:
@@ -255,24 +252,18 @@ def test_a_second_proxy_never_takes_the_first_ones_socket(leerie,
     order-dependent `ConnectionResetError` in a later test. Each proxy makes
     its own directory now; the first keeps serving."""
     made = []
-    try:
-        for _ in range(2):
-            monkeypatch.setattr(leerie, "_EGRESS", None)
-            made.append(leerie._egress_server())
-        first, second = made
-        assert first.dir != second.dir
-        for p in made:
-            st_ = os.lstat(p.dir)
-            assert st_.st_uid == os.geteuid()
-            assert st_.st_mode & 0o777 == 0o700
-        got = _ask(str(first.socket_path), b"GET / HTTP/1.1\r\n\r\n",
-                   read_all=True)
-        assert got.startswith(b"HTTP/1.1 400 "), got
-    finally:
-        for p in made:
-            p.stop()
-            leerie._rmtree_owned(p.dir)
-            leerie._PRIVATE_TMPS.pop(str(p.dir), None)
+    for _ in range(2):
+        monkeypatch.setattr(leerie, "_EGRESS", None)
+        made.append(leerie._egress_server())
+    first, second = made
+    assert first.dir != second.dir
+    for p in made:
+        st_ = os.lstat(p.dir)
+        assert st_.st_uid == os.geteuid()
+        assert st_.st_mode & 0o777 == 0o700
+    got = _ask(str(first.socket_path), b"GET / HTTP/1.1\r\n\r\n",
+               read_all=True)
+    assert got.startswith(b"HTTP/1.1 400 "), got
 
 
 def test_only_grants_with_egress_name_the_proxy(leerie, proxy, monkeypatch):

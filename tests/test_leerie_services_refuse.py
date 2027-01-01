@@ -114,11 +114,6 @@ def test_a_forward_to_a_port_nothing_listens_on_is_closed(leerie, proxy):
 
 # --- the CPU claim socket: only `claim` is served ---------------------------
 
-def _claim_server(leerie, monkeypatch):
-    monkeypatch.setattr(leerie, "_CPU_SERVER", None)
-    return leerie._cpu_claim_server()
-
-
 @pytest.mark.parametrize("sent", [b"nope\n", b"claim-all\n", b"",
                                   b"CLAIM\n"],
                          ids=["other-word", "longer-word", "nothing",
@@ -129,7 +124,7 @@ def test_the_claim_socket_answers_only_a_claim(leerie, ledger, monkeypatch,
     nothing; `claim` itself is answered `OK <cpus>` (the control)."""
     _fix_budget(ledger, 2)
     monkeypatch.setattr(leerie, "_CPU_CLAIM_REQUEST_SEC", 2)
-    srv = _claim_server(leerie, monkeypatch)
+    srv = leerie._cpu_claim_server()
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(20)
     s.connect(str(srv.path))
@@ -152,7 +147,7 @@ def test_a_client_that_never_asks_is_closed_after_the_request_deadline(
         leerie, ledger, monkeypatch):
     _fix_budget(ledger, 2)
     monkeypatch.setattr(leerie, "_CPU_CLAIM_REQUEST_SEC", 0.5)
-    srv = _claim_server(leerie, monkeypatch)
+    srv = leerie._cpu_claim_server()
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(20)
     s.connect(str(srv.path))
@@ -172,7 +167,6 @@ def test_a_service_that_cannot_listen_stops_the_run_and_is_not_kept(
         leerie, monkeypatch, tmp_path, capsys, starter, cached, said):
     """Its directory gone before it binds: `die`, nothing cached as
     started, and the next call (with a directory) starts it."""
-    monkeypatch.setattr(leerie, cached, None)
     real = leerie._new_private_tmp
     monkeypatch.setattr(leerie, "_new_private_tmp",
                         lambda prefix: tmp_path / "gone" / prefix)
@@ -184,13 +178,9 @@ def test_a_service_that_cannot_listen_stops_the_run_and_is_not_kept(
     assert getattr(leerie, cached) is None
     monkeypatch.setattr(leerie, "_new_private_tmp", real)
     started = getattr(leerie, starter)()
-    try:
-        assert getattr(leerie, cached) is started
-        assert os.path.exists(getattr(started, "path", None)
-                              or started.socket_path)
-    finally:
-        if starter == "_egress_server" and started._loop is not None:
-            started._loop.call_soon_threadsafe(started._loop.stop)
+    assert getattr(leerie, cached) is started
+    assert os.path.exists(getattr(started, "path", None)
+                          or started.socket_path)
 
 
 # --- a process a service does not serve cannot name its socket --------------
@@ -232,7 +222,7 @@ def test_only_the_processes_a_service_serves_can_name_its_socket(
         pytest.skip("a held-out view must lie outside /tmp")
     _fix_budget(ledger, 2)
     monkeypatch.setenv(leerie.ISOLATE_ENV, "1")
-    cpu = str(_claim_server(leerie, monkeypatch).path)
+    cpu = str(leerie._cpu_claim_server().path)
     egress = str(proxy.socket_path)
     view = tmp_path / "view"
     view.mkdir()

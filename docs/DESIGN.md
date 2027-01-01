@@ -7818,7 +7818,9 @@ commands, and the shim carries it only into a worker's CLI
 sandbox or a repository command leerie runs. A service leerie offers to
 confined processes follows this rule: reached through something carried
 into the process that may use it, never a path a process it does not
-serve can name.
+serve can name. Both are the process's for its life, started on first use,
+and each start hands the process's exit the service's stop (*A companion is
+started by the block whose exit ends it*, §14).
 
 ### No database server leerie starts is ever unconfined
 
@@ -41672,6 +41674,16 @@ on a loop that had closed (#1433; #621 was the same gap for an execution-lock
 hold). So each is a block of its own (`_loop_watching`, `_owned_tasks`,
 `_strict_output_proxy`), and `_orchestrate` is those blocks around the
 phases.
+
+A service the process keeps for its life, started on first use (the egress
+proxy, the CPU claim socket, §6), has the process as its block: the start
+that succeeds hands the process's exit the service's stop, which closes its
+listener and ends its thread, in the process that started it only (a forked
+child inherits the exit, never the service). A process's exit would end a
+daemon thread anyway, so the stop changes nothing a run sees; what it makes
+true is that a process standing for a run — one test — ends with nothing of
+the service still running: without it the claim socket's accept loop outlived
+every test that started one, holding its listener (#1540).
 
 ### A step waits only for what it reads
 

@@ -24,6 +24,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 import weakref
@@ -33,7 +34,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.model_time import ModelTime
+from tests.model_time import HANG_SEC, ModelTime
 from tests.process_marker import (TEST_PROCESS_ENV, kill_marked,
                                   processes_marked)
 
@@ -340,6 +341,48 @@ def fresh_environ() -> None:
     os.environ.update(_SESSION_ENV)
 
 
+# The threads alive as the current test began (`pytest_runtest_setup`), and
+# the clock and sleep a wait for the rest reads, bound at import: the wait
+# runs once the test's monkeypatches are undone, but a fake clock of its own
+# making (`model_time`) must never be what it reads.
+_THREADS_AT_START: set[int] = set()
+_perf_counter, _sleep = time.perf_counter, time.sleep
+
+
+def _module_code_frame(thread: threading.Thread) -> str | None:
+    """The innermost frame of `thread` that runs code of a module that
+    outlives a test (`_MODULE_STARTS`), as `name (file:line)`; else None."""
+    owned = [vars(m) for m, _n, _h in _MODULE_STARTS.values()]
+    frame = sys._current_frames().get(thread.ident)
+    while frame is not None:
+        if any(frame.f_globals is g for g in owned):
+            code = frame.f_code
+            return (f"{code.co_name} "
+                    f"({Path(code.co_filename).name}:{frame.f_lineno})")
+        frame = frame.f_back
+    return None
+
+
+def threads_in_module_code(before: set[int]) -> list[str]:
+    """Every thread not among `before` (idents) that is running code of a
+    module that outlives a test, as `thread-name: frame`. A thread of other
+    code (an executor's idle worker, the runner's own) is none of them: what
+    it runs cannot write the state a test starts from."""
+    return [f"{t.name}: {where}" for t in threading.enumerate()
+            if t.ident not in before and t.is_alive()
+            and (where := _module_code_frame(t)) is not None]
+
+
+def threads_left_running(before: set[int]) -> list[str]:
+    """`threads_in_module_code(before)` once it is empty, or as it stands
+    after `HANG_SEC`: a thread a test started is waited for until it has
+    left that code, and only one that never does is left."""
+    end = _perf_counter() + HANG_SEC
+    while (left := threads_in_module_code(before)) and _perf_counter() < end:
+        _sleep(0.01)
+    return left
+
+
 class _ModuleStartReader:
     """Reads the import state of every module that outlives a test before
     any test has run in it: as collection ends, the repository's own in
@@ -399,21 +442,35 @@ def pytest_runtest_teardown(item, nextitem):
     """A test ends as the process it stands for does: after every fixture
     is torn down, what a module a test loaded registered to do at exit
     runs -- the private temp directories its tree made go, the run
-    directories it owned are released -- before the next test's start
-    empties the registries those duties read (`pytest_runtest_setup`)."""
+    directories it owned are released, the services it started stop --
+    before the next test's start empties the registries those duties read
+    (`pytest_runtest_setup`). Then every thread the test started has left
+    the code of those modules, or the test fails naming it: a thread still
+    running there writes their state after the next test's start has put
+    it back (#1540: a CPU ledger's last step cached the next test's quota
+    as None before that test began)."""
     yield
     duties = list(_EXIT_DUTIES.values())
     _EXIT_DUTIES.clear()
-    for fn, args, kwargs in duties:
+    for fn, args, kwargs in reversed(duties):   # last in, first run: atexit's
         fn(*args, **kwargs)
+    left = threads_left_running(_THREADS_AT_START)
+    if left:
+        pytest.fail("a thread this test started is still running leerie's "
+                    f"code past the test, after {HANG_SEC:g} s: "
+                    + "; ".join(left), pytrace=False)
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item):
     """Before every test, ahead of every fixture, so none has patched
-    anything yet: each module a test loaded and the environment as a run
-    starts with them (`fresh_module_state`, `fresh_environ`). A hook, not
+    anything yet: the threads already running noted (a thread the test
+    starts is waited for at its end, `pytest_runtest_teardown`), and each
+    module a test loaded and the environment as a run starts with them
+    (`fresh_module_state`, `fresh_environ`). A hook, not
     an autouse fixture: it is the runner's, part of no test's reading."""
+    _THREADS_AT_START.clear()
+    _THREADS_AT_START.update(t.ident for t in threading.enumerate())
     fresh_environ()
     for mod, _names, _held in list(_MODULE_STARTS.values()):
         fresh_module_state(mod)
