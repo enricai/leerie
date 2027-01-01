@@ -34,10 +34,10 @@ import pytest
 from tests.test_probe_objection_ruling import WRONG, Ruled
 from tests.test_shown_probe_contest import _quiet_host  # noqa: F401
 
-CASE = "tests/test_widget.py::test_keeps_the_old_total"
+CASE = "tests/test_ledger.py::test_keeps_the_old_total"
 DEFECT = {"kind": "solution_defect", "key": "solution-defect-k1",
-          "file": "src/widget.py", "where": "src/widget.py:3-4"}
-ROW = {"id": CASE, "file": "tests/test_widget.py"}
+          "file": "src/ledger.py", "where": "src/ledger.py:3-4"}
+ROW = {"id": CASE, "file": "tests/test_ledger.py"}
 ANSWERED = {"case": CASE, "status": "both_can_hold",
             "mutually_exclusive": False, "same_behaviour": True,
             "explanation": "the total and the new rounding can both hold",
