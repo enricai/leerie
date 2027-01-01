@@ -41,9 +41,13 @@ def _failing_cases(prompt: str) -> list[dict]:
     return json.loads(body[:body.index("\n\n")])
 
 
-def _auditor(verdict: str, quote: str):
+def _auditor(verdict: str, quote: str, prod: str = "return a - b"):
     """A set_auditor answering every failing case with `verdict`; a
-    `set_defect` is a `test_bug` quoting `quote` from the case's file."""
+    `set_defect` is a `test_bug` quoting `quote` from the case's file and
+    `prod` from `calc.py`: every case asked passed on the round's start, so
+    an excuse names the line the round's change added there (DESIGN §8 *A
+    case the set passed on an earlier commit fails only through what
+    changed*; #1583)."""
     calls: list[dict] = []
 
     def answer(kw: dict) -> dict:
@@ -57,7 +61,8 @@ def _auditor(verdict: str, quote: str):
                 "defect_kind": "test_bug" if typed else "none",
                 "test_quote": ({"file": c["file"], "quote": quote} if typed
                                else {"file": "", "quote": ""}),
-                "prod_quote": {"file": "", "quote": ""},
+                "prod_quote": ({"file": "calc.py", "quote": prod} if typed
+                               else {"file": "", "quote": ""}),
                 "task_quote": "", "failure_quote": "",
                 "reason": "only a stub could satisfy it" if typed
                           else "the change broke the reported behaviour"})
@@ -172,8 +177,8 @@ def test_the_audit_is_read_not_taken_again_and_is_shown_the_leads(run):
     models = {"set_auditor": "sonnet"}
     efforts = {"set_auditor": None}
     got = asyncio.run(c._audit_heldout_breaks(
-        st, caps, models, efforts, keys, broken, head, label="t",
-        handed=leads))
+        st, caps, models, efforts, keys, broken, head, start=start,
+        label="t", handed=leads))
     assert [e["break"] for e in got] == sorted(broken) and len(got) == 4
     assert {e["defect_kind"] for e in got} == {"test_bug"}
     assert {e["test_quote"] for e in got} == {"assert add(2, 3) == 5"}
@@ -182,10 +187,22 @@ def test_the_audit_is_read_not_taken_again_and_is_shown_the_leads(run):
                and "drops the third argument" in kw["user_prompt"]
                for kw in calls)
     again = asyncio.run(c._audit_heldout_breaks(
-        st, caps, models, efforts, keys, broken, head, label="t",
-        handed=leads))
+        st, caps, models, efforts, keys, broken, head, start=start,
+        label="t", handed=leads))
     assert again == got
     assert len(calls) == n
+    # A verdict depends on the round's start (what counts as changed,
+    # #1583): another start audits again, and its record replaces the
+    # first's.
+    other = asyncio.run(c._audit_heldout_breaks(
+        st, caps, models, efforts, keys, broken, head, start=head,
+        label="t", handed=leads))
+    assert len(calls) == 2 * n
+    # From the round's own commit nothing the round changed is new, so no
+    # excuse counts.
+    assert other == []
+    assert {v["start"] for v in st.data["acceptance"]["break_audits"]
+            .values()} == {head}
 
 
 MIXED_CASES = ("from calc import add\n\n"
@@ -211,7 +228,8 @@ def test_an_acceptance_repair_round_break_is_audited(
     (Path(sets[0]["dir"]) / "acc" / "test_defect_1.py").write_text(
         MIXED_CASES)
     st.data["acceptance"] = {"sets": sets}
-    answer, calls = _auditor(verdict, "assert add(3, 0) == 3")
+    answer, calls = _auditor(verdict, "assert add(3, 0) == 3",
+                             prod="return a + b if a == 2 else a * b")
     def trade(p: Path) -> None:
         (p / "calc.py").write_text(TRADE_FIX)
         _git(p, "commit", "-qam", "conformer: trade")

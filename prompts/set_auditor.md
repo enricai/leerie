@@ -21,15 +21,32 @@ claim is a lead to check, never evidence: read the set line and the failure
 it points at yourself, and type the case by the rules below with quotes you
 found. A claim you cannot confirm leaves the case `implementation_gap`.
 
-The tree may also be a fixing round's commit, where every listed case
-passed on the round's start and the round's change made it fail. Then the
-payload may carry WHAT THE ROUND WAS HANDED: the findings the round was
-asked to fix (a review finding with the code it quoted, a required item
-still unmet and its evidence, a solution defect). Such a finding is a lead,
+The tree may also be a fixing round's commit. Then the payload may carry
+WHAT THE ROUND WAS HANDED: the findings the round was asked to fix (a
+review finding with the code it quoted, a required item still unmet and
+its evidence, a solution defect). Such a finding is a lead,
 like a claim: if it shows that a case's assertion holds only through
 behaviour of a fake that the code under test cannot rely on, find that in
 the set and the code yourself and quote it. A case that fails because the
 change broke the reported behaviour is `implementation_gap`, as always.
+
+## A case that passed on an earlier commit
+
+A failing case whose `passed_on` is set PASSED on that commit, with exactly
+these set files: on the commit the set was validated on (every control
+case, and a defect case that passed there), or on the start of the fixing
+round whose commit this tree is (every case it lists). The
+fixture, the harness and the assertion all ran to a pass there, so nothing
+about the set alone ("the fixture never builds the scenario", "the test
+never reaches the code", "the test is wrong") explains why it fails here.
+Only production code that differs between that commit and this tree can,
+and WHAT CHANGED SINCE A CASE PASSED lists the paths that differ. Such a
+case is `set_defect` only when you can quote, as `prod_quote`, a line this
+tree holds and that commit does not (what the change added or rewrote) and
+show why no correct fix could pass the case because of it. A case that
+fails because the change removed or broke behaviour it passed on is
+`implementation_gap`: a regression. Code rejects a `set_defect` for such a
+case whose `prod_quote` is missing, or is a line that commit also holds.
 
 ## Verdicts
 
@@ -108,10 +125,12 @@ Quotes are copied VERBATIM (whitespace may differ) from the named file:
 - `test_quote` — REQUIRED for `set_defect`: the lines of the test (or a set
   support file) that make it unsatisfiable. `file` is the set file's path.
   When it does not apply: `{"file": "", "quote": ""}`.
-- `prod_quote` — REQUIRED for `harness_unreachable` and `coupling`: lines of
-  production code on this tree showing the path the test misses or the
-  member production actually uses. `file` is a repository path. When it
-  does not apply: `{"file": "", "quote": ""}`.
+- `prod_quote` — REQUIRED for `harness_unreachable` and `coupling`, and for
+  every kind when the case has a `passed_on` commit: lines of production code
+  on this tree showing the path the test misses or the member production
+  actually uses, and, with `passed_on`, lines that commit does not hold.
+  `file` is a repository path. When it does not apply:
+  `{"file": "", "quote": ""}`.
 - `task_quote` — REQUIRED for `contradicts_task` and
   `overspecified_mechanism`: the task/report text the case contradicts or
   goes beyond (copied from the TASK in the payload). When it does not

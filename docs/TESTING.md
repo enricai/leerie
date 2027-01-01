@@ -19048,6 +19048,43 @@ fails 5; the held-out rollback continuing the pass fails 2 here and the replay;
 `_redrive_verdict` ignoring `excused` fails its test; auditing a settled bar
 fails its test; the re-drive's verdict not passing `excused` fails the
 excused re-drive case, and so does recording no set objection.
+Since #1583 the auditor's excuse names the line the round's change added
+(`prod_quote` `calc.py` `return a - b`, or the trade fix's line): every case
+a break audit asks about passed on the round's start. The record keeps that
+`start`. A second `_audit_heldout_breaks` of the same commit and cases from
+another start audits again (with the commit itself as start, nothing counts
+as changed and nothing is excused), and its record replaces the first's.
+
+## A case the set passed on an earlier commit fails only through what changed (#1583)
+
+A held-out control case passed on the validity base and failed on the head.
+Three audit samples typed it the set's own: a fixture claim with no
+production line, and two reachability claims quoting lines the base holds
+too. The union counted them and the set was marked broken.
+`tests/test_set_audit_base_passed_case.py` (6 tests) drives the real
+`_acceptance_audit_on_rev`, `_acceptance_audit_in`, `_verify_set_audit_case`
+and `_acceptance_audit_and_rewrite` on real git and real pytest sets, with
+`claude_p` answering the `set_auditor`. The head fixes `add(2, 3)` and breaks
+`add(0, 0)`. Pinned by value:
+- The #1583 samples (`test_bug` with no production line, `harness_unreachable`
+  on a line both commits hold, then a gap) count nothing. The verdict is
+  `implementation_gap`, `failing_cases` carries `passed_on` = the validity
+  base, and the payload shows the same value and `{base: ["calc.py"]}` as
+  what changed.
+- Through the gate's audit and rewrite, the set is neither rewritten nor
+  broken and its control still fails.
+- An audit recorded on the commit before the rule is audited again rather
+  than acted on: it has a counted control-case finding and no `passed_on`.
+  A record taken under the rule is read, with no auditor call.
+- A `coupling` finding quoting the line the head added counts.
+- A break audit's `passed_on=` holds a defect case to the round's start: no
+  finding without the changed line, a counted `test_bug` with it.
+- `_verify_set_audit_case(earlier=)` by value, for a missing quote, a shared
+  one, an added one, and an absent earlier file.
+
+On origin/main 5 of the 6 fail; the added-line test passes on both. The
+mutation ignoring `earlier` fails the same 5, and the mutation dropping
+the reuse check on `passed_on` fails the record test.
 
 ## A final-conformer round's start is measured only for the sets its commit fails (#1390)
 
