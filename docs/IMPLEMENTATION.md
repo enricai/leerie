@@ -9739,11 +9739,16 @@ Where it runs:
   round ledger's end reads too) or `not_kept` after, spending the set —
   a later break whose cases that swing was told to keep gets no swing again,
   and contests only on a verdict that calls a case irreconcilable. Until
-  then its item's `unmet_item` note is
-  open at no group's start (`keep_both_open` of `_redrive_open_at_start`):
-  no other group is handed the item, so none can contest it first. A swing
-  is its item's turn too (`item_asks` on its live note; *Turns taken*
-  below). The swing draws on no owner's
+  then its item's `unmet_item` note is handed to no group with its probe:
+  `_redrive_swing_withheld(n, keep_both_open) -> dict | None` gives it
+  without `probe`, its probe evidence keys, `falsifier` in `by` and the
+  probe's evidence — `evidence` rebuilt from the note's `evidence_by` (each
+  of its sources' own evidence, which `_redrive_item_notes` carries) — and
+  None (it waits whole) when its probe was its only source. So no other
+  group can contest the item first, while its judge parts and a ruling's
+  lines stay driveable (#1576). A swing's turn answers its item's probe
+  asks alone (`item_asks = {ask: reading}` over `_redrive_probe_asks` of
+  the item's current note; *Turns taken* below). The swing draws on no owner's
   `subtask_redrive_rounds`: the group is admitted while `_redrive_time_left`
   (`escalation_swing`, DESIGN §8 rule 8's second exception). The swing's item joins `routed_items`, so the
   round's `_redrive_recheck_items` re-reads it: a kept swing credits the item
@@ -9844,7 +9849,7 @@ came first.
 | `_ruling_decision(st, qid) -> str` | The question's `verdict.decision` when its `verdict.answer` equals `_intent_decision(st, qid)` (the resolver's answer is the one that stands), else `""`. The one source of a ruling's reasons for every later question and hand-off: `_split_carry_question`, `_settle_reading_splits`' `yes` evidence, `_ruling_record` (DESIGN §8 *A ruling on an item is one record, shown whole wherever the item goes*, #1567). |
 | `_ruling_record(st, qid) -> str` | A decided question as a later question about its item shows it (#1567). With `context.lines`: `[<qid>] asked of these lines[ in repository <repo>] at commit <sha[:12]> whether the task requires the run not to do what they do, so the code must change:`, then each line `  (<mark>) <path>[:<first>]: <text stripped>`, `mark` from `_ruled_scope(st, qid).lines` — on a `yes` "the task requires it changed" for a ruled line, else "fine as written"; on a `no` "fine as written" for a ruled line, else "shows the item unmet at other code" (a `lines_witness` line). Otherwise (a reading): `[<qid>] asked whether the task requires the behaviour a probe asserts — its case "<case_name>", its failing assertion: <assertion_quote>` from `context.sample`. Last line `  answered <decision> by <_intent_decided_by>` + `: <_ruling_decision>` when non-empty, else `.`. |
 | `_item_rulings(st, i, exclude=(), item_text=None) -> list[str]` | `_ruling_record` of every question, in qid order, whose `context.item_index` is the int `i`, whose `_intent_decision` is not None, not in `exclude` nor `_intent_replaced(st)`, and that has non-empty `context.lines` (a split, carried, widened or set-aside ruling) or is source `reading` with a `context.sample` and, when `item_text` is given, that `context.item_text` (a reading is of the item its words name); a carried question (`context.carries`) decided other than `yes` is left out (DESIGN §8 rule 5), and so is a `set_aside` question decided other than `no` (rule 6: only a set-aside's `no` is a ruling on its lines). Read by `_settle_intent_question` (the resolver prompt) and by `_falsify_items_holding`, whose sample of an item with any is the resolver's question (DESIGN §8 *A ruling on an item is one record, shown whole wherever the item goes*, #1567). |
-| `_settle_reading_splits(st, staging, normalized, item_votes, confirmed, details, record, cache, caps, models, efforts, phase_label) -> list[dict]` | `confirmed` unchanged when there are no votes or staging's HEAD cannot be read. Per item: the draw is `unmet` when it is in `confirmed`, else `met`; `cur = _judge_read(...)`. First, the item's questions (`context.item_index` the item, `context.repo` absent or the bound repository, `_BOUND_REPO`) are applied: every `split` question (qid order) first — the one `_split_standing` returns at HEAD, skipped when None, decided by `_decide_split` — then every `set_aside` question (qid order) that carries a reading (`_set_aside_reading`) whose `context.lines` are all `_lines_present_at` HEAD, decided by `_intent_decision` (never asked or stopped for here). A question applies when the decision is `no` and the draw is `met` or the draw's lines (not None) are a subset of the (standing) question's by `_line_places` at HEAD — never a carried question's `no` (`context.carries`). A `split` question also applies when its decision is `yes`; a `set_aside` question's `yes` never applies (DESIGN §8 rule 6; #1413). Else, when `item_reads[i]` holds a read of the other verdict and `_reads_split(unmet, met)`, the question `_split_qid(i, unmet.lines)` is registered (source `split`, text `_split_question`, context `{item_index, lines, unmet_parts, reads[{sha, verdict, phase}] (older first)}`) and decided. Else, when the draw is `unmet`, `i` is in `_process_items(st)`, `cur.lines` is non-empty and `_reads_widen(item_reads[i].unmet, cur)`, the question `_split_qid(i, cur.lines)` is registered (source `split`, text `_widen_question` with `on_base` = `_lines_on_base(staging, base, cur.lines)`, `base` being `_diff_base(st)`, or None for an unbound pass at several repositories, which has no one base and marks no line; context `{item_index, lines, unmet_parts, reads[{sha, verdict, phase}] (the previous unmet read first), widened_from: the previous read's lines}`) and decided by `_decide_split` (DESIGN §8 rule 7; #1472). A base line is never a trigger by itself. A question registered and decided in this pass (the split's or the widening's) decides an `unmet` draw `no` only when `cur.lines`' places are a subset of its `_ruled_scope` lines' places — the same cover a standing question needs — else the draw is decided by no question and those scope lines join the cleared ones (DESIGN §8 rule 3: a `no` never settles a `lines_witness` line). When no question decides an `unmet` draw, the detail's `unmet_parts` become `_parts_off_lines(unmet_parts, <the lines of every standing, non-carried question decided no that did not cover the draw>, staging, HEAD, record, cache, memo)`: a part resting only on them is no unmet evidence and is never handed (rule 4; #1472). Then `item_reads[i][draw] = cur`. Every question applied is read through `_ruled_scope` (the lines a `yes` binds; DESIGN §8 rule 3, #1449). A decision applies: `no` removes the item from `confirmed`; `yes`, on either draw, sets the item's entry (an unmet draw's other keys kept) to `{item_index, item, evidence: "intent ruling <qid>: …" + each ruled line (capped at 1200 characters) + " — the ruling's decision: " + `_ruling_decision(st, qid)` when that is non-empty}` (DESIGN §8 *A ruling on an item is one record, shown whole wherever the item goes*, #1567) and the detail's `unmet_parts` to the ruled scope's `unmet_parts` followed, on an unmet draw, by its own parts none of whose citations quotes a line the question asked (`_cite_on_lines`): new evidence stays, a line the ruling cleared is never handed (DESIGN §8 rules 3–4). The detail gets `reading_split = {qid, decision, reads, drawn, verdict}`. Saves state; returns the list by item index. |
+| `_settle_reading_splits(st, staging, normalized, item_votes, confirmed, details, record, cache, caps, models, efforts, phase_label) -> list[dict]` | `confirmed` unchanged when there are no votes or staging's HEAD cannot be read. Per item: the draw is `unmet` when it is in `confirmed`, else `met`; `cur = _judge_read(...)`. First, the item's questions (`context.item_index` the item, `context.repo` absent or the bound repository, `_BOUND_REPO`) are applied: every `split` question (qid order) first — the one `_split_standing` returns at HEAD, skipped when None, decided by `_decide_split` — then every `set_aside` question (qid order) that carries a reading (`_set_aside_reading`) whose `context.lines` are all `_lines_present_at` HEAD, decided by `_intent_decision` (never asked or stopped for here). A question applies when the decision is `no` and the draw is `met` or the draw's lines (not None) are a subset of the (standing) question's by `_line_places` at HEAD — never a carried question's `no` (`context.carries`). A `split` question also applies when its decision is `yes`; a `set_aside` question's `yes` never applies (DESIGN §8 rule 6; #1413). Else, when `item_reads[i]` holds a read of the other verdict and `_reads_split(unmet, met)`, the question `_split_qid(i, unmet.lines)` is registered (source `split`, text `_split_question`, context `{item_index, lines, unmet_parts, reads[{sha, verdict, phase}] (older first)}`) and decided. Else, when the draw is `unmet`, `i` is in `_process_items(st)`, `cur.lines` is non-empty and `_reads_widen(item_reads[i].unmet, cur)`, the question `_split_qid(i, cur.lines)` is registered (source `split`, text `_widen_question` with `on_base` = `_lines_on_base(staging, base, cur.lines)`, `base` being `_diff_base(st)`, or None for an unbound pass at several repositories, which has no one base and marks no line; context `{item_index, lines, unmet_parts, reads[{sha, verdict, phase}] (the previous unmet read first), widened_from: the previous read's lines}`) and decided by `_decide_split` (DESIGN §8 rule 7; #1472). A base line is never a trigger by itself. A question registered and decided in this pass (the split's or the widening's) decides an `unmet` draw `no` only when `cur.lines`' places are a subset of its `_ruled_scope` lines' places — the same cover a standing question needs — else the draw is decided by no question and those scope lines join the cleared ones (DESIGN §8 rule 3: a `no` never settles a `lines_witness` line). When no question decides an `unmet` draw, the detail's `unmet_parts` become `_parts_off_lines(unmet_parts, <the lines of every standing, non-carried question decided no that did not cover the draw>, staging, HEAD, record, cache, memo)`: a part resting only on them is no unmet evidence and is never handed (rule 4; #1472). Then `item_reads[i][draw] = cur`. Every question applied is read through `_ruled_scope` (the lines a `yes` binds; DESIGN §8 rule 3, #1449). A decision applies: `no` removes the item from `confirmed`; `yes`, on either draw, sets the item's entry (an unmet draw's other keys kept) to `{item_index, item, evidence: "intent ruling <qid>: …" + each ruled line (capped at 1200 characters) + " — the ruling's decision: " + `_ruling_decision(st, qid)` when that is non-empty}` (DESIGN §8 *A ruling on an item is one record, shown whole wherever the item goes*, #1567) and the detail's `unmet_parts` to the ruled scope's `unmet_parts`, each citation of a ruled line at that line's place at HEAD (`_ruled_parts_at(tree, ctx, sha, memo) -> list[dict]`: the line carried by `_line_carried`, its `line_start`/`line_end` rewritten; a citation of no ruled line, or of one that cannot be carried, kept; DESIGN §8 rule 4, #1576), followed, on an unmet draw, by its own parts none of whose citations quotes a line the question asked (`_cite_on_lines`): new evidence stays, a line the ruling cleared is never handed (DESIGN §8 rules 3–4). The detail gets `reading_split = {qid, decision, reads, drawn, verdict}`. Saves state; returns the list by item index. |
 
 The verdict ledger reads `reading_split` through `_row_reading_split`, `_verdict_checks` and `_verdict_pass_entries` (the tables under *Verdict ledger — `verdicts.ndjson`*).
 
@@ -18283,8 +18288,10 @@ nor void.
   count. The number dropped is recorded as `parts_not_owned`. When parts
   were dropped, `met` is read from the remaining owned parts alone: False
   when one is `unmet`, True when every one is `met`, otherwise None (no
-  vote, also when none remain). When none were dropped, every part `met`
-  makes it True. A verdict that came with no parts is unchanged (DESIGN §8 *The ratchet reads an item on its declared
+  vote, also when none remain). When none were dropped, that same reading
+  is the vote whenever it gives one (a part `unmet` makes it False however
+  the `met` flag reads, #1576), else the verdict is read as given. A
+  verdict that came with no parts is unchanged (DESIGN §8 *The ratchet reads an item on its declared
   parts*, #1014; *Delivery detection*, #669). `git diff pre post` (cut at
   `RATCHET_DIFF_MAX_BYTES` = 80,000 with a note) and its `--name-only` set;
   items cut by `_d1_judge_packs`. Per pack, sample 1
@@ -18879,10 +18886,11 @@ and saved as it finishes:
   `probed` when
   its only source is a falsifier whose probe is not shown — or nothing
   when its only source is a contested falsifier. Otherwise the note is
-  `{kind: "unmet_item", key: "item-<i>", item_index, item, evidence, by:
-  <reproducible sources>, claimed_by[], evidence_keys[], keys[],
-  undriven{reason, probed}, process?, probe?, locations?,
-  location_owners?}` (`probe` the shown probe when
+  `{kind: "unmet_item", key: "item-<i>", item_index, item, evidence,
+  evidence_by{}, by: <reproducible sources>, claimed_by[], evidence_keys[],
+  keys[], undriven{reason, probed}, process?, probe?, locations?,
+  location_owners?}` (`evidence_by` the entry's `evidence_by` of those
+  sources, `{}` when it has none; `probe` the shown probe when
   `falsifier` is among them; `evidence_keys` the
   `_redrive_evidence_keys({by: <its sources>}, row)`; `keys`, on a record
   too, every evidence key of the item, `_redrive_evidence_keys(entry, row,
@@ -18898,7 +18906,10 @@ and saved as it finishes:
   else `""` (code does not split the joined prose). The records are never
   routed or driven, are re-checked with the rest at the end
   (`start_items` holds them), and are accounted by
-  `_redrive_unrouted_items` — also when they are the only open work,
+  `_redrive_unrouted_items` — also when they are the only open work, and
+  whatever keys an earlier round was handed: a record's entry
+  (`_redrive_unrouted_entries`, `record: True`) is always listed, with its
+  own reason (DESIGN §8 *An unmet item reaches its owner*, #1576),
   where the re-drive ends before any round. Evidence keys
   (`_redrive_evidence_keys(u, row, *, contested=False) -> list[str]`): one
   per source of the entry's `by` (`["judge"]` when not a list); a
@@ -19500,13 +19511,14 @@ and saved as it finishes:
 
   A kind not in it is never routed and never open.
   `_redrive_open_at_start(n, *, failing, held, cleared, settled, readings,
-  answered, keep_both_open) -> bool` (pure) reads `open`: `failing`, the
+  answered) -> bool` (pure) reads `open`: `failing`, the
   key in `failing` (F's keys); `failing_file`, the note has a `file` and its
   key is in `failing`; `held`, the key in `held` (H's keys); `uncleared`,
   the key neither in `cleared` nor in `settled`; `read`, the note's
-  `reading` equals `readings[key]` and, for an `unmet_item`, its
-  `item_index` is not in `keep_both_open` (the `item_index` of every
-  keep-both note open now, `_redrive_keep_both_open(rec)`). Under every
+  `reading` equals `readings[key]`. A group's start first passes each note
+  through `_redrive_swing_withheld(n, keep_both_open)` (the `item_index` of
+  every keep-both note open now, `_redrive_keep_both_open(rec)`), dropping
+  None. Under every
   rule a note
   `_redrive_is_answered(n, answered)` is closed (below).
 - **Turns taken** (DESIGN §8 *Delivery re-drive* rule 3 *A turn is taken
@@ -19525,17 +19537,30 @@ and saved as it finishes:
     `reading` differs from `n`'s; `n` when the key is gone, the current note
     is an `escalation`, or its `claimed_by` names no member: its reading
     then mismatches and closes it.
-  - `_redrive_asks(n) -> list[str]`: what the note asks, the unit a turn
-    closes: the key, its sorted `evidence_keys` and `escalation` (when set)
-    joined by `:`, or one `<that>@<digest>` per shown location.
+  - `_redrive_source_asks(n) -> list[(evidence_key | None, ask)]`: what
+    the note asks, the unit a turn closes, one per source (DESIGN §8 rule 3
+    *An item is driveable until every source of its unmet reading reads
+    met*, #1576): for each sorted `evidence_keys` entry `k`, the key, `k`
+    and `escalation` (when set) joined by `:` — a non-probe `k` one
+    `<that>@<digest>` per shown location; with no evidence keys, `(None,
+    <key[:escalation]>)` or one per shown location.
+    `_redrive_asks(n) -> list[str]` is its asks;
+    `_redrive_probe_asks(n) -> list[str]` those on a probe key
+    (`_redrive_is_probe_source(key) -> bool`: `key` starts `falsifier`;
+    `_redrive_is_probe_key` reads an answer key `"<item_index>:<key>"`
+    through it).
   - `_redrive_record_turn(ge, live, run_test)`: at the group's verdict,
     unless its call failed and it made no commit. `ge["unmoved"]`, when `no_change`:
     every ask of `live`, sorted. `ge["answered"] = {ask: reading}`, for the
-    notes with a `reading`: nothing for a group rolled back with a commit; a
-    note with a `probe` only when `probes_after` reads the item `pass`; with
-    a commit, not a `solution_defect` (`defects_driven` holds it) nor an
-    item with a reading key (`_redrive_reading_keys`) in `untried.items`. A `keep_both_case` adds its
-    `item_asks` (`{ask: reading}` of the item's current note) to both.
+    notes with a `reading`: nothing for a group rolled back with a commit;
+    with a commit, nothing of a `solution_defect` (`defects_driven` holds
+    it). Per source ask: a probe key's only when `probes_after` reads the
+    item `pass`; another key's unless the group committed and
+    `"<item_index>:<key>"` is in `untried.items`; a keyless ask's when the
+    note has no `probe` or it passed, and not (with a commit) when a reading
+    key (`_redrive_reading_keys`) is untried. A `keep_both_case` adds its
+    `item_asks` to `unmoved`, and to `answered` only when its probe
+    passed.
     `roll_back_kept_from` drops `answered` of a group whose commit it
     undoes.
   - `_redrive_answered(rec, at, turns, rnd=None) -> set[(ask, reading |
@@ -19693,8 +19718,12 @@ and saved as it finishes:
   reason; empty when there are none; the pass's
   start line, whose notes count reads `<n> unmet item(s) to drive`,
   ends with the same)
-  (`_redrive_log_skip(rnd, gi, reason, live, unmet, rd)`; DESIGN §8 rule 8;
-  #1002, #1553);
+  (`_redrive_log_skip(rnd, gi, reason, live, unmet, rd, *, held=())`;
+  DESIGN §8 rule 8; #1002, #1553): its unmet item indices are its live
+  `unmet_item` notes' and `held`, `_redrive_group_unmet_items(g["notes"],
+  unmet_items())` — the items of its routed `unmet_item` /
+  `keep_both_case` notes that `_unmet_item_ledger(unmet, ())["items"]`
+  holds — each `held` item not live named as closed for it (#1576);
   a group that drives adds its items to
   `items_driven`; each member's
   counter is drawn in one group charge (`_charge_round(st,
