@@ -20326,10 +20326,15 @@ consulted. So:
    rollback — its own, or a flip rollback of it once kept — each case it
    restored (`base_form_fixed`, measured whatever it was handed: *A
    restore is the group's whoever was handed the case*) is paired with each probe its commit flipped (`base_form_trades`, and
-   the pair in `trade_pairs`), and at the next round's start, before any
+   the pair in `trade_pairs`). A case a later commit of its round gave
+   back while that commit made a probe pass pairs the same way, with that
+   probe, the round kept (*A restore is the group's whoever was handed the
+   case*: a give-back that bought something is a trade; #1547), and the
+   outcome words it as given back for the probe, not flipped by it. At
+   the next round's start, before any
    base-form note is built — and once more when the re-drive ends, before
    its outcome is decided — each pair not yet decided goes to the
-   contradiction judge, the case against the flipped probe, as a broken
+   contradiction judge, the case against its probe, as a broken
    pinned case is judged against a probe a round made pass (*Every broken
    pinned case is judged against the task before anything restores it*):
    - `exclusive` (or an `unsettled` verdict the intent resolver answers
@@ -22054,15 +22059,82 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    they cost less*). A kept group's restores join their file's `fixed`,
    so no later group is handed a case already passing, without spending
    the case's attempt budget, which counts only the rounds it was driven
-   on. And a run-written test never outranks a case its own round
-   restored: the same-round follow-up's commit is measured from the start
-   (above), and when a case the group's commit restored is no longer
-   reported restored there — given back, or unmeasured (recorded as
-   unmeasured, never as a failure: §9) — the follow-up is
-   void and the round rolls back, as one that lost a case it was to keep
-   does (*A run-written case the sides keep is handed back, not a veto*).
-   The follow-up's note names those cases to keep passing; the
-   measurement, not the note, decides.
+   on. And no later step of the round undoes a restore without it
+   counting: what the round's commits restored is the round's, and every
+   later commit of the round is measured against all of it before the
+   round is decided — the same-round follow-up's (a run-written test never
+   outranks a case its own round restored), a hand-back's (*A round's
+   worker sees the existing test cases its commit broke*, *A defect the
+   group's own lines introduce is judged, and given back, in the round*),
+   and one any later step moved the round to (the comment restore, *And
+   the round's comments go back, unless a merge check needs them*). The
+   paths are found by what they do — a step that moves the group's head,
+   or a hand-back that drives its worker again — never by a list: the
+   commit the round is decided on is the commit last measured against its
+   restores, measured again when a step moved it since and the round has
+   restored a case (with none, nothing can be given back) — measured by the
+   pass that decides, so a resume walking the round again reads that
+   measurement from its record and decides what the first pass did. A move
+   that changed nothing but comments in test-case files (every file it
+   changed is a comment-only change, read mechanically from the two
+   commits' blobs) is not measured again: a base-form run puts every
+   test-case file in its base form, so such a move cannot change what it
+   reports. The cost is one more base-form measurement of the round's
+   decided commit, paid only by a round that restored a case and whose head
+   a step moved by more than comments after its last base-form measurement.
+   Restores add up
+   over the round's commits: a case the hand-back's commit restored is the
+   round's too, so a follow-up after it may not give that back either.
+   What happens to a case the round restored that a later commit no longer
+   reports restored depends on what that commit's measurement says:
+   - *No verdict is no loss.* A case the later commit's base-form run gave
+     no verdict on (its file unmeasured, or B\* left it unsettled — a
+     timeout among them) is recorded unmeasured with its typed reason
+     (`not_run`, the run's own reason beside it, or `unsettled`) and
+     disclosed, never as a failure and never as a cause to roll the round
+     back (§9 *A timeout is no verdict*). It is not credited restored
+     either: it stays open base-form work, and the next group's
+     measurement of every open case decides it. Nor does it make the round
+     one that fixed nothing: a restore with no verdict now is no evidence
+     either way, as a set with no verdict is.
+   - *A give-back that bought something is a trade.* A case measured
+     failing again on the commit the round is decided on, while that
+     commit holds measured progress over the round's start — a probe it
+     made pass, a set case it fixed, or a base-form case it restores — is a
+     base-form trade, not a loss: the round is decided on that commit as
+     any round is, the case is recorded traded (with what it was traded
+     for) and stays open base-form work, never credited. Each (case, probe
+     made pass) pair is a base-form trade of point 5 (*A confirmed probe's
+     reading is the task's to settle*; #1521), recorded and judged by the
+     contradiction judge where every such trade is — the next round's or
+     pass's start, or the re-drive's end (#1537): `exclusive` puts the case
+     in the run's task-required set, `both_can_hold` keeps both as targets.
+     A case traded for a set case or another base-form case has no side a
+     judge can weigh it against (both passed at the base); it stays work,
+     and its attempt budget bounds how often it is driven again (*A fix
+     that keeps both, on opus when sonnet could not*), so two cases that
+     trade converge or ride within the caps rather than roll back round
+     after round. Measured on PR #1564's first form (review, #1547): a
+     commit restoring case A whose hand-back restored case B by giving A
+     back rolled the whole round back, B's restore with it; two cases that
+     keep trading would have rolled every round back.
+   - *A give-back that bought nothing is a loss.* A case measured failing
+     again on a decided commit with no measured progress over the round's
+     start — a handed solution defect or an item on a reading is progress
+     no test has measured yet, so it buys no give-back — rolls the round
+     back, as one that lost a case it was to keep does (*A run-written case
+     the sides keep is handed back, not a veto*; *A hand-back keeps what
+     the round fixed* is the same rule for probes and set cases). #1528's
+     follow-up, which reverted its group's own commit, is this case.
+   Found by review (issue #1547): the rule was the
+   follow-up's alone, and the restores it was held
+   to were recorded afresh on each pass of the group's verdict that had not
+   followed, so a hand-back's commit, read as a first commit, replaced
+   them with its own — and a repair that gave a restored case back was kept
+   unchecked. A keep-both swing is not such a step: it is a later round's
+   own group, its commit measured against every open case as any group's.
+   The follow-up's note names the cases to keep passing; the measurement,
+   not the note, decides.
 
    *A solution defect the latest judgment found outranks a test the run
    wrote.* The same rule has a second kind of side: a solution defect the

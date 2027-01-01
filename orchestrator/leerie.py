@@ -104006,7 +104006,10 @@ def _redrive_base_form_flip_trades(rec: dict, ge: dict, rnd: int, gi: int,
 
 def _redrive_base_form_trades_record(rec: dict, trades: Iterable[dict],
                                      trade_pairs: set) -> list[dict]:
-    """Record base-form trades (`_redrive_base_form_flip_trades`): each
+    """Record base-form trades (`_redrive_base_form_flip_trades`, a probe
+    the restoring commit flipped; `_redrive_base_form_give_back_trades`, a
+    probe a later commit of its round made pass while giving the case back,
+    #1547): each
     joins `rec["base_form_trades"]` unless a trade of the same case, item
     and probe key is there already, and its pair `("base-form:<case>",
     "<item_index>:<probe_key>")` joins `trade_pairs` (updated in place, and
@@ -105824,10 +105827,11 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
     each of which must be reported passed on its commit
     (`_redrive_kept_run_cases`; *A run-written case the sides keep is
     handed back, not a veto*). `restored`: the cases of existing tests the
-    group's commit restored in their base form; those no licence names as a
-    side are named in the note to keep passing — the caller's measurement
-    of the follow-up's commit, not the note, voids one that gives a case
-    back (*A restore is the group's whoever was handed the case*, #1528).
+    round's commits restored in their base form (`base_form_restores`);
+    those no licence names as a side are named in the note to keep passing
+    — the caller's measurement of the follow-up's commit, not the note,
+    rolls back a round that gives a case back (*A restore is the group's
+    whoever was handed the case*, #1528, #1547).
     Recorded in
     `ge["run_test_change"]`. Returns staging's new head for the caller to
     measure from the start, or None: no new commit (the cases stay new
@@ -110041,19 +110045,23 @@ _BASE_FORM_TRADE_WORDS = {
 def _base_form_trade_text(changed: list[dict], trades: object) -> str:
     """What the re-drive's contradiction judge read of each case of
     `changed` (rows still failing in their base form on a tree) that a
-    group traded for a probe its commit flipped (`delivery_redrive.
-    base_form_trades`, DESIGN §8 point 5; #1531), as words appended to
+    group traded for a probe — one its commit flipped, or one a later
+    commit of its round made pass while giving the case back (`via:
+    give_back`, #1547) — (`delivery_redrive.base_form_trades`, DESIGN §8
+    point 5; #1531), as words appended to
     `_base_form_reason`. A decided trade (`_base_form_trade_decided`: a
     judge answered it) not task-required is worded by its `status`
     (`_BASE_FORM_TRADE_WORDS`; #1539); an undecided one whose probe a fixer
-    may be shown says no verdict read it — a verdict no judge answered
+    may be shown says no verdict read it, naming how the case was traded
+    for the probe — a verdict no judge answered
     decides no trade (DESIGN §8 *A record says whether a judge answered*).
     A task-required case is not in `changed`. Empty when none applies; at
     most `_BASE_FORM_SHOWN` cases."""
     ids = {str(r.get("id")) for r in changed if isinstance(r, dict)}
     decided: dict[str, dict[str, list[str]]] = {
         s: {} for s in _BASE_FORM_TRADE_WORDS}
-    unread: dict[str, list[str]] = {}
+    # Undecided sides by case and by how the case was traded for them.
+    unread: dict[tuple[str, str], list[str]] = {}
     for t in trades if isinstance(trades, list) else []:
         if not isinstance(t, dict) or str(t.get("case")) not in ids:
             continue
@@ -110063,12 +110071,16 @@ def _base_form_trade_text(changed: list[dict], trades: object) -> str:
                 decided[t["status"]].setdefault(
                     str(t["case"]), []).append(side)
         elif isinstance(t.get("probe"), dict):
-            unread.setdefault(str(t["case"]), []).append(side)
+            unread.setdefault((str(t["case"]), str(t.get("via") or "")),
+                              []).append(side)
     parts = ([_BASE_FORM_TRADE_WORDS[s].format(
                  case=c, sides=" and ".join(by[c]))
               for s, by in decided.items() for c in sorted(by)]
-             + [f"no verdict read {c} against {' and '.join(unread[c])} "
-                "its restoring change flipped" for c in sorted(unread)])
+             + [f"no verdict read {c} against "
+                f"{' and '.join(unread[(c, via)])} "
+                + ("its round gave the case back for" if via == "give_back"
+                   else "its restoring change flipped")
+                for c, via in sorted(unread)])
     shown = parts[:_BASE_FORM_SHOWN]
     more = len(parts) - len(shown)
     return ("" if not parts else "; of these, " + "; ".join(shown)
@@ -110132,7 +110144,9 @@ async def _redrive_base_form_measure(st: "State", caps: dict, staging: Path,
     `unmeasured`), `failing` the cases B* confirmed changed (`changed`),
     `passed` the cases its report records passing, `unknown` the cases B*
     left unsettled, `changed` the rows of `failing` (`{id, file, message,
-    line}`). A raise, or a run that measured nothing, measured no file."""
+    line}`), and `unmeasured_reason` when the run gave one (a raise's
+    names its type). A raise, or a run that measured nothing, measured no
+    file."""
     sha = await _branch_head_sha(str(staging)) or ""
     empty = {"sha": sha, "files": [], "failing": [], "passed": [],
              "unknown": [], "changed": []}
@@ -110146,10 +110160,13 @@ async def _redrive_base_form_measure(st: "State", caps: dict, staging: Path,
     except Exception as e:
         log(f"  {label}: base-form check raised {type(e).__name__}: {e} — "
             "no case of it measured")
-        return empty
-    if out.get("unmeasured_reason") and not out.get("files"):
-        return empty
-    return {"sha": str(out.get("after") or sha),
+        return {**empty, "unmeasured_reason":
+                f"the base-form check raised {type(e).__name__}"}
+    why = ({"unmeasured_reason": str(out["unmeasured_reason"])}
+           if out.get("unmeasured_reason") else {})
+    if why and not out.get("files"):
+        return {**empty, **why}
+    return {**why, "sha": str(out.get("after") or sha),
             "files": sorted(set(out.get("files") or [])
                             - set(out.get("unmeasured") or [])),
             "failing": sorted({str(r.get("id"))
@@ -113928,6 +113945,132 @@ def _redrive_base_form_measured_notes(st: "State", rec: dict,
     return [out[k] for k in sorted(out)]
 
 
+def _redrive_round_restores(vrec: dict) -> list[dict]:
+    """What a re-drive round's commits restored, in the order they were
+    measured: `vrec["base_form_restores"]`, `[{sha, fixed}]`. A verdict
+    record written before it (#1528's fix) kept only `base_form_restored_own`
+    — what the commit before a hand-back restored — read as one entry of no
+    commit."""
+    if "base_form_restores" in vrec:
+        return list(vrec["base_form_restores"])
+    old = vrec.get("base_form_restored_own")
+    return [{"sha": None, "fixed": list(old)}] if old else []
+
+
+def _redrive_restored_cases(held: Iterable[dict]) -> list[str]:
+    """Every case the entries `held` (`_redrive_round_restores`) restored,
+    sorted."""
+    return sorted({c for h in held for c in h["fixed"]})
+
+
+def _redrive_restores_kept(vrec: dict, ge: dict, bf: dict,
+                           bf_open: list[dict], sha: str) -> bool:
+    """Hold one base-form measurement `bf` (`{fixed, now}`, the verdict's
+    `base_form` step) of a re-drive group's commit `sha` to what the round's
+    commits before it restored (`_redrive_round_restores`): no later step of
+    the round — its run-test follow-up, a hand-back, a step that moved its
+    head — undoes a restore without it counting (DESIGN §8 *A restore is the
+    group's whoever was handed the case*; #1528, #1547). Restores add up
+    over the round's commits: `sha` joins the record with what it restored,
+    after them. A commit already on record (a resume walking the verdict's
+    recorded steps again) is held only to those before it, so a replay
+    decides what the first pass did. A case no longer in `bf["fixed"]` is
+    lost on this commit: measured failing there (its `bf_open` file in
+    `now.files`, in `now.failing`, not `unknown`) it is given back
+    (`ge["base_form_given_back"]`, which the verdict decides: a trade or a
+    loss), else it has no verdict there (`ge["base_form_restore_unmeasured"]`,
+    `[{case, reason}]`: `unsettled` when B* left it so, else `not_run` — its
+    file unmeasured or its report silent on it — with the run's `detail`
+    when it gave one; never a failure, DESIGN §9). Both
+    are this commit's, the one the round is decided on once it is the last
+    measured: each call replaces them. The one writer of
+    `base_form_restores`. Returns whether a case was lost."""
+    held = _redrive_round_restores(vrec)
+    at = next((i for i, h in enumerate(held) if h["sha"] == sha), None)
+    fixed = sorted(set(bf["fixed"]))
+    if at is None:
+        before = held
+        held.append({"sha": sha, "fixed": fixed})
+    else:
+        before = held[:at]
+    vrec["base_form_restores"] = held
+    lost = sorted(set(_redrive_restored_cases(before)) - set(fixed))
+    now = bf["now"]
+    of = {c: n["file"] for n in bf_open for c in n["cases"]}
+    measured = set(now.get("files") or ())
+    unknown = set(now.get("unknown") or ())
+    given = [c for c in lost
+             if of.get(c) in measured
+             and c in (now.get("failing") or ())
+             and c not in unknown]
+    unmeasured = [
+        {"case": c, "reason": "unsettled"}
+        if of.get(c) in measured and c in unknown else
+        {"case": c, "reason": "not_run",
+         **({"detail": str(now["unmeasured_reason"])}
+            if now.get("unmeasured_reason") else {})}
+        for c in lost if c not in given]
+    for k, v in (("base_form_given_back", given),
+                 ("base_form_restore_unmeasured", unmeasured)):
+        if v:
+            ge[k] = v
+        else:
+            ge.pop(k, None)
+    return bool(lost)
+
+
+def _redrive_base_form_give_back_trades(bf_open: list[dict],
+                                        given: Iterable[str],
+                                        live: Iterable[dict],
+                                        probes: Iterable[int], rnd: int,
+                                        gi: int) -> list[dict]:
+    """The base-form trades of a give-back (DESIGN §8 *A restore is the
+    group's whoever was handed the case*: a give-back that bought something
+    is a trade; point 5, #1521): each case of `given` — restored by a commit
+    of round `rnd`'s group `gi` and measured failing again on the commit the
+    round is decided on — against each confirmed falsifier probe that commit
+    made pass (`probes`, item indices) whose `unmet_item` note of `live`
+    carries a shown probe: `{case, file, item_index, probe_key, case_id,
+    probe, round, group, via: "give_back"}` (`via` words it in
+    `_base_form_trade_text`), the shape `_redrive_base_form_trades_record`
+    records and `_redrive_judge_base_form_trades` judges, `file` the case's
+    `bf_open` note's, `probe_key` the note's `falsifier:` evidence key,
+    sorted by case, item and key."""
+    of = {str(c): str(n.get("file") or "") for n in bf_open
+          for c in n.get("cases") or []}
+    made = set(probes)
+    out: dict[tuple[str, int, str], dict] = {}
+    for n in live:
+        if (n.get("kind") != "unmet_item" or n.get("item_index") not in made
+                or not isinstance(n.get("probe"), dict)):
+            continue
+        i = n["item_index"]
+        for k in n.get("evidence_keys") or ():
+            if not str(k).startswith("falsifier:"):
+                continue
+            for c in given:
+                out[(str(c), i, str(k))] = {
+                    "case": str(c), "file": of.get(str(c), ""),
+                    "item_index": i, "probe_key": str(k),
+                    "case_id": str(n["probe"].get("case_name") or ""),
+                    "probe": n["probe"], "round": rnd, "group": gi,
+                    "via": "give_back"}
+    return [out[t] for t in sorted(out)]
+
+
+def _redrive_comment_only_move(repo: str | Path, a: str, b: str,
+                               globs: list[str] | None = None) -> bool:
+    """Whether every file changed between commits `a` and `b` is a
+    comment-only change of a test-case file (`_comment_only_files`): a move
+    a base-form run, which puts every test-case file in its base form,
+    cannot tell from no move (DESIGN §8 *A restore is the group's whoever
+    was handed the case*; #1547)."""
+    changed = {f for f in _redrive_git(repo, "diff", "--name-only",
+                                       "--no-renames", "-z", a, b).split("\0")
+               if f}
+    return changed <= set(_comment_only_files(repo, a, b, globs))
+
+
 def _redrive_base_form_attempt(rec: dict, notes: list[dict], *, rnd: int,
                                group: int, model: str,
                                effort: str | None) -> None:
@@ -113958,9 +114101,10 @@ def _redrive_base_form_settled(rec: dict, notes: list[dict], ge: dict,
     with cited parts, records those cases (`held`) and items (`unmet`,
     `_redrive_rollback_unmet`): evidence about the cases (DESIGN §8 *A
     keep-both round the required items rolled back is evidence about the
-    case*). Held is what the group's own commit restored, a case a
-    follow-up gave back or left unmeasured (`base_form_given_back`,
-    `base_form_unmeasured_on_follow_up`) included.
+    case*). Held is what the group's commits restored, a case a later
+    commit of the round gave back or left unmeasured
+    (`base_form_given_back`, the cases of `base_form_restore_unmeasured`)
+    included.
 
     What its commit restored of the notes it was measured against
     (`measured`, `_redrive_base_form_measured_notes`) is the group's
@@ -113974,7 +114118,8 @@ def _redrive_base_form_settled(rec: dict, notes: list[dict], ge: dict,
     unmet = _redrive_rollback_unmet(ge) if ge.get("rolled_back") else []
     fixed_now = set(ge.get("base_form_fixed") or [])
     held_now = (fixed_now | set(ge.get("base_form_given_back") or [])
-                | set(ge.get("base_form_unmeasured_on_follow_up") or []))
+                | {u["case"] for u in
+                   ge.get("base_form_restore_unmeasured") or []})
     of_key = {m["key"]: set(m.get("cases") or []) for m in measured}
     handed = set()
     for n in notes:
@@ -119040,6 +119185,16 @@ def _redrive_rollback_why(ge: dict) -> list[tuple[str, str]]:
     why: list[tuple[str, str]] = []
     if (ge.get("run_test_change") or {}).get("void"):
         why.append(("test_gate_void", ge["run_test_change"]["void"]))
+    # A later commit of the round undid a restore the round's commits made
+    # and bought nothing measured for it (DESIGN §8 *A restore is the
+    # group's whoever was handed the case*: a give-back that bought
+    # something is a trade, never here; #1528, #1547).
+    if ge.get("base_form_given_back"):
+        why.append(("broke_existing_test",
+                    "a later commit of its round gave back existing test "
+                    "case(s) the round's commits restored in their base "
+                    "form, for no measured progress: " + ", ".join(
+                        ge["base_form_given_back"][:_BASE_FORM_SHOWN])))
     paid = bool(ge.get("restored")) and not ge.get("worse")
     if ge.get("committed_staged"):
         why.append(("evidence_leak",
@@ -119611,6 +119766,49 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         # keeps outranks a test the run wrote*, #750; *A solution defect
         # the latest judgment found outranks a test the run wrote*, #753).
         keeps: dict[str, dict] = dict(vrec.get("keeps") or {})
+        # The commit this pass of the verdict last measured in its base form:
+        # a resume walks the recorded steps again, so it is this pass's, never
+        # the record's.
+        bf_measured_at: str | None = None
+        # The measured progress of the commit the round is decided on over
+        # its start (`sets_verdict`): what a give-back may have bought.
+        gains: dict[str, list] = {}
+
+        async def base_form_held() -> None:
+            """The group's base-form measurement of the commit it stands on
+            (`post_sha`), a step on record, held to what the round's commits
+            restored: the group's own commit records its restores, and every
+            later commit of the round — its run-test follow-up's, a
+            hand-back's (on the record the verdict is read from, so a resume
+            reads it too), one a step moved its head to — is held to all of
+            it (DESIGN §8 *A restore is the group's whoever was handed the
+            case*; #1528, #1547)."""
+            nonlocal bf_measured_at
+            async def measure() -> dict:
+                bf_now: dict = {}
+                fixed = await _redrive_base_form_fixed(
+                    st, caps, staging, bf_open,
+                    label=f"redrive-r{rnd}g{gi}-base-form",
+                    log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
+                    start=bf_start, measured_out=bf_now)
+                return {"fixed": fixed, "now": bf_now}
+            bf = await _redrive_step(st, rec, vrec, "base_form", post_sha,
+                                    measure)
+            ge["base_form_fixed"] = bf["fixed"]
+            _redrive_base_form_remember(rec, bf["now"])
+            _redrive_restores_kept(vrec, ge, bf, bf_open, post_sha)
+            bf_measured_at = post_sha
+            if ge.get("base_form_restore_unmeasured"):
+                # No verdict is no loss (DESIGN §9 *A timeout is no
+                # verdict*): disclosed, never a rollback; a later
+                # measurement of the open case decides it.
+                log(f"  WARNING: delivery re-drive r{rnd} g{gi}: no verdict "
+                    f"on {post_sha[:12]} for case(s) its round restored in "
+                    "their base form — left open, not credited: " + "; ".join(
+                        f"{u['case']} ({u['reason']}"
+                        + (f": {u['detail']}" if u.get("detail") else "")
+                        + ")" for u in
+                        ge["base_form_restore_unmeasured"][:_BASE_FORM_SHOWN]))
         while True:
             # The anti-cheat history check, over the follow-up's commits
             # too (read at the group's own commit first,
@@ -119660,58 +119858,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 # (#1528). First: a group that restored a regression may be
                 # kept with a break, so it is measured as a kept group is
                 # (rule 4).
-                async def base_form() -> dict:
-                    bf_now: dict = {}
-                    fixed = await _redrive_base_form_fixed(
-                        st, caps, staging, bf_open,
-                        label=f"redrive-r{rnd}g{gi}-base-form",
-                        log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
-                        start=bf_start, measured_out=bf_now)
-                    return {"fixed": fixed, "now": bf_now}
-                bf = await _redrive_step(st, rec, vrec, "base_form", post_sha,
-                                        base_form)
-                ge["base_form_fixed"] = bf["fixed"]
-                _redrive_base_form_remember(rec, bf["now"])
-                if not followed:
-                    # What the group's own commit restored: a same-round
-                    # follow-up may give none of it back. On the record the
-                    # verdict is read from, so a hand-back that carries the
-                    # follow-up (`keeps`) and a resume read it too.
-                    vrec["base_form_restored_own"] = list(bf["fixed"])
-                else:
-                    # A run-written test never outranks a case its own
-                    # round restored: a follow-up whose commit no longer
-                    # has one reported restored — given back, or
-                    # unmeasured — is void, and the round rolls back
-                    # (DESIGN §8 *A restore is the group's whoever was
-                    # handed the case*; #1528).
-                    lost = sorted(set(vrec.get("base_form_restored_own")
-                                      or ()) - set(bf["fixed"]))
-                    # Measured failing there is given back; a case with no
-                    # verdict there is unmeasured, never a failure (DESIGN
-                    # §9 *A timeout is no verdict*), and voids it as unproven.
-                    now = bf["now"]
-                    of = {c: n["file"] for n in bf_open for c in n["cases"]}
-                    given = [c for c in lost
-                             if of.get(c) in (now.get("files") or ())
-                             and c in (now.get("failing") or ())
-                             and c not in (now.get("unknown") or ())]
-                    unmeasured = [c for c in lost if c not in given]
-                    if given:
-                        ge["base_form_given_back"] = given
-                    if unmeasured:
-                        ge["base_form_unmeasured_on_follow_up"] = unmeasured
-                    if lost:
-                        ge.setdefault("run_test_change", {})["void"] = (
-                            ("its run-test follow-up gave back existing "
-                             "test case(s) its group's commit restored in "
-                             "their base form: "
-                             + ", ".join(given[:_BASE_FORM_SHOWN])
-                             if given else
-                             "its run-test follow-up could not be measured "
-                             "on the existing test case(s) its group's "
-                             "commit restored in their base form: "
-                             + ", ".join(unmeasured[:_BASE_FORM_SHOWN])))
+                await base_form_held()
             may_keep = bool(ge.get("base_form_fixed"))
             # A test an earlier attempt broke is the round's to keep
             # passing, whatever its distance from this diff.
@@ -119960,7 +120107,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     keep=[c for c, v in licensed
                           if v.get("intent_decision") == "no"]
                     if bf_note else None,
-                    restored=ge.get("base_form_fixed") or None,
+                    restored=_redrive_restored_cases(
+                        _redrive_round_restores(vrec)) or None,
                     near_first=None if bf_open else lambda: _near_before_gate(
                         st, caps, staging, pre_sha, ids_before,
                         label=f"redrive-r{rnd}g{gi}",
@@ -120206,11 +120354,20 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             # of it, right after the group (rule 4; #1104).
             judge_items = sorted({n["item_index"] for n in live
                                   if _redrive_reading_keys(n)})
+            # A restore the round made that has no verdict now is no
+            # evidence either way, as a set with no verdict is (DESIGN §8 *A
+            # restore is the group's whoever was handed the case*; §9).
             no_case_fixed = bool(
                 (measured_live or measured_probes or bf_live or judge_items)
                 and not counted
                 and not held_counted and not probe_fixed
-                and not ge.get("base_form_fixed"))
+                and not ge.get("base_form_fixed")
+                and not ge.get("base_form_restore_unmeasured"))
+            gains.clear()
+            gains.update({k: list(x) for k, x in (
+                ("probes", probe_fixed),
+                ("fixed_cases", sorted({*counted, *held_counted})),
+                ("base_form", ge.get("base_form_fixed") or [])) if x})
             # A solution defect the group was handed is progress too, but no
             # test measures it: the next judgment is its verdict (rule 4;
             # #784), and the group waits for it, kept, rather than be rolled
@@ -120226,6 +120383,22 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             ge["zero_progress"] = (no_case_fixed and not handed_defects
                                    and not judge_items)
             return v
+        # The commit the round is decided on is held to the round's restores
+        # (DESIGN §8 *A restore is the group's whoever was handed the case*;
+        # #1547): when the round restored a case, one a step moved the
+        # group's head to after this pass's last base-form measurement — the
+        # comment restore, any later such step — is measured again here (a
+        # resume reads that step from the record), its restores read from
+        # that commit.
+        # A move of comments alone in test-case files is not measured: a
+        # base-form run puts every test-case file in its base form.
+        if (bf_open and _redrive_restored_cases(_redrive_round_restores(vrec))
+                and bf_measured_at != post_sha
+                and not (bf_measured_at and await _off_loop(
+                    _redrive_comment_only_move, _run_repo(st),
+                    bf_measured_at, post_sha,
+                    resolve_test_file_globs(st.repo_root)))):
+            await base_form_held()
         v = await audited(sets_verdict(), "break_audit")
         void = False
         if committed:
@@ -120243,9 +120416,31 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             {s_.get("index") for s_ in shown} - set(unm))
         if traded:
             ge["hand_back_traded"] = traded
+        # A case the round restored, measured failing again on the commit it
+        # is decided on: a trade when that commit holds measured progress over
+        # the round's start, each pair with a probe it made pass judged where
+        # every base-form trade is; a loss, rolling the round back, when it
+        # holds none (DESIGN §8 *A restore is the group's whoever was handed
+        # the case*; #1521, #1547).
+        given_back = list(ge.get("base_form_given_back") or [])
+        if given_back and gains:
+            ge.pop("base_form_given_back")
+            ge["base_form_traded"] = {"cases": given_back, **gains}
+            bft = _redrive_base_form_give_back_trades(
+                bf_open, given_back, live, gains.get("probes") or [],
+                rnd, gi)
+            if bft:
+                _redrive_base_form_trades_record(rec, bft, trade_pairs)
+            log(f"  delivery re-drive r{rnd} g{gi}: gave back "
+                f"{len(given_back)} case(s) its round restored in their base "
+                "form for measured progress — a trade, the case(s) left "
+                "open: " + ", ".join(given_back[:_BASE_FORM_SHOWN]))
+        else:
+            ge.pop("base_form_traded", None)
         void = (void or ge["zero_progress"] or bool(traded)
                 or bool((ge.get("run_test_change") or {})
                         .get("void"))
+                or bool(ge.get("base_form_given_back"))
                 or bool(ge.get("dropped_cases"))
                 or bool(ge.get("dropped_unmeasured"))
                 or bool(ge.get("test_closure_breach"))
