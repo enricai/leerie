@@ -22389,8 +22389,7 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    regression is progress against the very failures that made the round
    worse, and the only safe one is where nothing weaker is. A group that
    restores no regression is judged exactly as before: any break is worse.
-   A held-back control that breaks is worse whatever was restored, and a
-   held-back round that restored regressions has not "fixed none" (below).
+   A held-back control that breaks is worse whatever was restored.
    A case is restored only when it was measured failing in its base form
    on the group's start and is measured passing on its commit. Passing on
    the commit alone is not enough: absent from the failures — its file no
@@ -22495,6 +22494,17 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    verdict is no evidence either way. Before this, progress read set
    notes only, so a group handed only a probe could never be
    zero-progress, and a commit that left its probe failing was kept.
+   A held-back case is a case here too, and only for a group handed it
+   (rule 6): in a held-back round each group is measured by what it was
+   handed, like any group, so a group handed held-back names that fixed
+   none of them and nothing else it was handed is zero-progress, and a
+   group handed none is never judged by them at all. Fixing no held-back
+   case is not on its own worse. Measured (#1566): a held-back round
+   rolled back both its groups as "worse" for fixing no held-back case —
+   one that made its item's probe pass and fixed a solution defect, and
+   one never handed a held-back case — each with nothing broken and a
+   reason that named no cause, and the item whose fix was thrown away was
+   then skipped for budget.
    A solution defect the group was handed (rule 1) is progress the same
    way, but no test measures it: its verdict is the next judgment of the
    solution defects. So a group handed one is never zero-progress at its

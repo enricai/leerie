@@ -108,8 +108,14 @@ def test_every_reason_a_group_can_be_rolled_back_for_is_named(leerie):
     # Several conditions: all of them, none hidden by the first.
     got = reason({"committed_staged": ["p"], "zero_progress": True})
     assert "p" in got and "fixed no failing case" in got
-    # `worse` from the held-back rule alone has no list of its own to read.
-    assert "held-back" in reason({"worse": True})
+    # `worse` is never a cause of its own: every break that makes it has
+    # its own list, so there is no generic text to fall back on — a
+    # held-back round's group that fixed no held-back case is not worse,
+    # and was rolled back with words that named nothing (#1566).
+    assert reason({"worse": True}) == ""
+    assert leerie._redrive_rollback_causes({"worse": True}) == []
+    assert "held-back" in reason({"worse": True,
+                                  "held_broke_cases": ["4:h::c"]})
 
 
 def test_a_zero_progress_group_says_why(leerie, tmp_path, monkeypatch):

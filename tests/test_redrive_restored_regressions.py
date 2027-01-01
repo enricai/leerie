@@ -99,7 +99,7 @@ def test_a_held_back_control_break_is_worse_whatever_was_restored(leerie):
     v = leerie._redrive_verdict({}, {}, [], held={}, held_after=held_after,
                                 restored=[f"r{i}" for i in range(10)])
     assert v["worse"]
-    # A held-back round that restored regressions has not "fixed none".
+    # Restored regressions and nothing broken: not worse.
     v = leerie._redrive_verdict({}, {}, [], held={}, held_after={},
                                 restored=["r0"])
     assert not v["worse"]
