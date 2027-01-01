@@ -78,7 +78,7 @@ class TestASelfSettledSampleIsMatchedAgainstTheDecidedReadings:
         assert DECLINED_CASE in asked["user_prompt"]
         # The question says why a self-settled sample is asked at all.
         assert ("the falsifier judged its reading settled, while the item "
-                "already has readings decided" in qs[q1]["question"])
+                "already has rulings decided" in qs[q1]["question"])
 
     def test_a_reversal_of_a_persons_no_is_asked_not_applied(
             self, leerie, tmp_path, monkeypatch):

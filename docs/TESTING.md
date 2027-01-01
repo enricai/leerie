@@ -10830,6 +10830,30 @@ resolver's message tells it to name in `lines_witness` the lines that need
 not change but show the requirement unmet at other code. All three fail on
 b843a6e26, and the `_ruled_scope` case fails with the narrowing mutant.
 
+`tests/test_item_ruling_one_record.py` (8 tests; DESIGN §8 *A ruling on an
+item is one record, shown whole wherever the item goes*, #1567) drives the
+real `_run_delivery_detection` / `_falsify_items` path on
+`test_falsifier_reading_settled.py`'s harness and the real
+`_delivery_judge_unmet` → `_settle_reading_splits` path on
+`test_split_ruling_binds_ruled_lines.py`'s, only `claude_p` (and the
+resolver's checkout) stubbed. It checks:
+- A sample that types its own reading settled, of an item with a decided
+  split ruling, is the resolver's question; the resolver's prompt lists the
+  ruling's lines marked "the task requires it changed" / "fine as written"
+  from `lines_required`, and its decision; a resolver that answers `no` with
+  that ruling in front of it leaves the probe unconfirmed, and
+  `_redrive_item_notes` hands no probe. With a ruling that agrees with the
+  probe the same listing keeps it confirmed; with no ruling nothing is asked.
+- A `yes` ruling's unmet evidence ends with the ruling's decision; a
+  person's answer hands no resolver reasoning (`_ruling_decision`).
+- A split question asked after a decided reading of its item lists that
+  reading; a `no` ruling's record marks its `lines_witness` line as showing
+  the item unmet at other code; a set-aside is listed only on a `no`.
+On origin/main 6 of the first 7 fail (the no-ruling control passes).
+Mutants: no rulings in the resolver prompt 2 fail; forcing only on decided
+readings 2 fail; no decision in the evidence 1 fails; a set-aside listed
+whatever its answer 1 fails.
+
 `tests/test_ruled_line_is_a_place.py` (4 tests; DESIGN §8 *Reads that split
 on unchanged lines are a reading of the task, asked once*, rules 1, 2, 4 and
 5, #1448), on `test_split_ruling_follows_its_code.py`'s harness (real
