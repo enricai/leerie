@@ -421,7 +421,7 @@ def test_a_trade_the_last_round_made_judged_both_can_hold_stays_a_change(
     rec = w.run()
     t = _the_trade(rec)
     assert (t["status"], t["rule"]) == ("both_can_hold", "regression")
-    assert t["answered"] is True and "unread" not in t
+    assert t["answered"] is True
     assert len(w.judged) == 1 and w.models == ["sonnet"]
     assert CASE not in leerie._task_required_cases(w.r.st)
     reason = _changed_reason(leerie, w.r.st)
@@ -449,7 +449,7 @@ def test_a_trade_the_last_round_made_judged_unsettled_is_named_unsettled(
     rec = w.run()
     t = _the_trade(rec)
     assert (t["status"], t["rule"]) == ("unsettled", "regression")
-    assert t["answered"] is True and "unread" not in t
+    assert t["answered"] is True
     assert len(w.judged) == 1 and len(asked) == 1
     assert CASE not in leerie._task_required_cases(w.r.st)
     reason = _changed_reason(leerie, w.r.st)
@@ -465,13 +465,12 @@ def test_a_trade_no_judge_answered_is_named_as_no_verdict_read(
         leerie, tmp_path, monkeypatch):
     """The pair's facts cannot be read (`_contradiction_facts` errs, as for
     any language the facts script does not parse): `_contradiction_verdict`
-    records `unsettled` with no judge call. That is no verdict (DESIGN §8
-    *A pinned case no verdict reads is no evidence either way*): the trade
-    records that no judge answered and why, the intent question says no
-    judge's verdict could be read, and the real `_decide_outcome`'s reason
-    names the case as one no contradiction verdict was read for, with the
-    reason — never that the judge could not settle it, nor that it found
-    both can hold (#1539)."""
+    records no status, only why no judge was asked (`unjudged`). That is no
+    verdict (DESIGN §8 *A record says whether a judge answered*): the intent
+    question says no judge's verdict could be read and why, the resolver's
+    `no` leaves the trade undecided, and the real `_decide_outcome`'s reason
+    names the case as one no verdict read — never that the judge could not
+    settle it, nor that it found both can hold (#1539, #1543)."""
     async def facts(*a, **kw):
         return {"error": "no parse"}
     monkeypatch.setattr(leerie, "_contradiction_facts", facts)
@@ -484,23 +483,22 @@ def test_a_trade_no_judge_answered_is_named_as_no_verdict_read(
     w = World(leerie, tmp_path, monkeypatch, BOTH_CAN_HOLD)
     _last_round(leerie, monkeypatch, w)
     rec = w.run()
-    t = _the_trade(rec)
-    why = ["the pinned case's facts could not be read",
-           "the independent case's facts could not be read"]
+    (t,) = rec["base_form_trades"]
     assert w.judged == []
-    assert (t["status"], t["rule"]) == ("unsettled", "regression")
+    assert ("status" in t, "rule" in t, "answered" in t) == (
+        False, False, False)
     assert CASE not in leerie._task_required_cases(w.r.st)
     reason = _changed_reason(leerie, w.r.st)
     assert reason.endswith(
-        f"; of these, no contradiction verdict was read for {CASE} against "
-        f"item 0's confirmed probe ({'; '.join(why)}) — a person decides")
+        f"; of these, no verdict read {CASE} against item 0's confirmed "
+        "probe its restoring change flipped")
     assert "could not settle" not in reason
     assert "can hold beside" not in reason
     (question,) = asked
     assert ("No independent judge's verdict on whether one implementation "
-            f"can pass both could be read ({'; '.join(why)}).") in question
+            "can pass both could be read (the facts script could not read a "
+            "case's assertions).") in question
     assert "judge could not settle" not in question
-    assert (t["answered"], t["unread"]) == (False, why)
 
 
 def test_a_failed_call_at_the_end_stays_undecided_and_never_task_required(
@@ -623,21 +621,17 @@ def test_the_trade_words_name_only_cases_still_failing(leerie):
 
 def test_a_trade_no_judge_answered_is_worded_as_none_whatever_its_status(
         leerie):
-    """`_base_form_trade_text` words a decided trade by whether a judge
-    answered it first (#1539): one recorded with no call (`answered`
-    False) is "no contradiction verdict was read", with its `unread`
-    reasons, per case and reason; a trade with no `answered` (recorded
-    before the field) is no answer either — a status alone does not tell an
-    answer from none. An answered `unsettled` keeps the judge's words."""
+    """`_base_form_trade_text` words a trade by whether a judge answered it
+    (`_base_form_trade_decided`): one recorded with `answered` False, or with
+    no `answered` at all (an earlier release's record, whose status may be a
+    no-call `unsettled`), is undecided — "no verdict read" — whatever its
+    status (#1543); an answered `unsettled` keeps the judge's words."""
     changed = [{"id": "a"}, {"id": "b"}, {"id": "c"}]
-    why = ["the pinned case's facts could not be read"]
     trades = [
         {"case": "b", "item_index": 1, "status": "unsettled",
-         "rule": "regression", "answered": False, "unread": why,
-         "probe": {}},
+         "rule": "regression", "answered": False, "probe": {}},
         {"case": "b", "item_index": 2, "status": "unsettled",
-         "rule": "regression", "answered": False, "unread": why,
-         "probe": {}},
+         "rule": "regression", "answered": False, "probe": {}},
         {"case": "a", "item_index": 0, "status": "unsettled",
          "rule": "regression", "probe": {}},
         {"case": "c", "item_index": 3, "status": "unsettled",
@@ -645,11 +639,9 @@ def test_a_trade_no_judge_answered_is_worded_as_none_whatever_its_status(
     assert leerie._base_form_trade_text(changed, trades) == (
         "; of these, the contradiction judge could not settle whether c "
         "can hold beside item 3's confirmed probe (a person decides); no "
-        "contradiction verdict was read for a against item 0's confirmed "
-        "probe (no judge's answer recorded) — a person decides; no "
-        "contradiction verdict was read for b against item 1's confirmed "
-        "probe and item 2's confirmed probe (the pinned case's facts could "
-        "not be read) — a person decides")
+        "verdict read a against item 0's confirmed probe its restoring "
+        "change flipped; no verdict read b against item 1's confirmed probe "
+        "and item 2's confirmed probe its restoring change flipped")
 
 
 def test_the_intent_question_names_a_judge_only_when_one_answered(leerie):

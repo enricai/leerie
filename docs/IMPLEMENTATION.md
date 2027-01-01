@@ -9430,10 +9430,10 @@ against the task before anything restores it*; rows below).
 | `_base_form_recorded_files(st) -> list[str]` | The sorted files of every pinned case the run's record names broken (DESIGN §8 *A case once broken stays measured*): each `delivery_redrive.base_form_open[*].file`, each `delivery_redrive.base_form_driven[*].file`, and each row `file` of `existing_behaviour`'s `changed` and `task_required`. Read from the recorded case IDs' files alone, no import or name analysis. |
 | `_base_form_regressions(st, caps, staging, before, *, label, log_path, reach_of=None, also=())` | Base `_diff_base(st)`, after staging's branch head. Files: `_base_form_files` plus `_base_form_unchanged(repo, base, after, also)` — of `also`, the test-case files the base had that `after` leaves unchanged (a reported language, read with `--literal-pathspecs`), each its own base form (DESIGN §8 *A file the run left as the base had it is its own base form*), and likewise of `_base_form_recorded_files(st)` (DESIGN §8 *A case once broken stays measured*). `reach_of` (a round's start): files narrowed to those `reach_of..after` touched or `_change_reach` reaches, all of them when its reach is unknown; a file of `_base_form_recorded_files(st)` is never narrowed away. One `_capture_failing_test_ids(staging, test cmd, files=<the files not taken>, replace=<pairs>, remove=removed[after])` on staging's committed view, not serial (it only finds the candidates B\* reruns serially; DESIGN §9 *Which failures are new*, step 2), in a held-out sandbox (the base form is never on disk). No failing ID: done. Else a tree of the run's measurement pool at `before` with `_ensure_worktree_deps` (`_confirm_against_base`: a free tree at `before`, else one moved there with its install reused when the install key is unchanged; DESIGN §9 *The base-form check's base confirm worktree is kept too*), and B\* over the failing IDs, every run of either side with all the pairs and that side's `removed`, whichever files it runs (`_confirm_sized` when every ID has a file, else `_confirm_new_failures` over all of them; a failed checkout or install gives every candidate `no_verdict`). Returns `{base, before, after, files, unsupported, changed: [{id, file, message, line}], pre_existing: [{id, file, message, line}] (B\*'s `pre_existing`, the same rows: cases that fail on `before` too), unmeasured: [file], unsettled: [id], passed: [id], load_error: [id], verdict, unmeasured_reason?}`: `passed` the cases the first run's report records `passed` (`[]` with no report), `load_error` those it records `load_error`, `changed` is B\*'s `new` (`message` `_base_form_row_message(id, <the runner's>)`; `line` `_evidence_line(<the whole message>, file)`), IDs as the report names them (the file runs at its own path), `unmeasured` the taken files (`unmeasured_reason` "the base form's path is a link or not a file"), every file when no test or scoped command resolves or the first run gave no report (`unmeasured_reason` "the base-form run gave no report"), every file it ran when the task forbids that run (its `why` `forbidden_by_task`: `unmeasured_reason` "not run: the task forbids `<hit>`" and `forbidden_by_task: {command: <hit>, files}`, DESIGN §6 *`done` rests on measurements that ran*), and the files of `no_verdict` IDs; `unsettled` the `budget_short_unsettled` IDs, with `budget_sec` (the `confirm_budget_sec` it ran with) when there are any; `verdict` keeps B\*'s `candidates`, `new`, `pre_existing`, `no_verdict`, `resource_affected`, `budget_short`, `budget_short_unsettled`, `sized_out`, `pairs_required`, `pairs_run`, `budget_exhausted` and `gate`. A load failure (`<file> :: (file failed to load)`) is a case like any other. |
 | `_base_form_reason(changed)` | `"N case(s) an existing test pinned on the base fail when the base's own test file is run against this tree (existing_behaviour_changed): …"`, at most `_BASE_FORM_SHOWN` (5) IDs, each prefixed by its file when the ID does not name it, and `(+k more)`. |
-| `_base_form_trade_text(changed, trades) -> str` | What the re-drive's contradiction judge read of each `changed` case a group traded for a probe its commit flipped (`delivery_redrive.base_form_trades`; DESIGN §8 point 5, #1531): `"; of these, "` then the words of each trade whose `rule` is not `task_required`: first whether a judge answered it (`answered`, absent read as no answer), then its own `status` (`_BASE_FORM_TRADE_WORDS`, never by its having one; #1539). An answered trade, per case (sorted) within each status in this order: `both_can_hold` — `"<case> can hold beside item <i>'s confirmed probe (the contradiction judge's verdict), and no re-drive change kept both"`; `unsettled` — `"the contradiction judge could not settle whether <case> can hold beside item <i>'s confirmed probe (a person decides)"`; then a decided trade no judge answered (an `unsettled` recorded with no call), per case and reason (sorted), `"no contradiction verdict was read for <case> against item <i>'s confirmed probe (<its `unread`, joined by `; `, or "no judge's answer recorded">) — a person decides"`; then, for one with no `status` and a `probe` dict, `"no verdict read <case> against item <i>'s confirmed probe its restoring change flipped"` (several items joined by ` and `). A base-form trade's `exclusive` is always `task_required` (`_contradiction_rule`), so it has no words here; at most `_BASE_FORM_SHOWN` (5) and `(+k more)`; `""` when none applies. Wording of V7 only: it is appended to `_base_form_reason`'s text, never a reason of its own. |
+| `_base_form_trade_text(changed, trades) -> str` | What the re-drive's contradiction judge read of each `changed` case a group traded for a probe its commit flipped (`delivery_redrive.base_form_trades`; DESIGN §8 point 5, #1531): `"; of these, "` then the words of each trade whose `rule` is not `task_required`: each decided one (`_base_form_trade_decided`: a judge answered it) by its own `status` (`_BASE_FORM_TRADE_WORDS`, never by its having one; #1539), per case (sorted) within each status in this order: `both_can_hold` — `"<case> can hold beside item <i>'s confirmed probe (the contradiction judge's verdict), and no re-drive change kept both"`; `unsettled` — `"the contradiction judge could not settle whether <case> can hold beside item <i>'s confirmed probe (a person decides)"`; then, for an undecided one with a `probe` dict — a verdict no judge answered decides no trade (DESIGN §8 *A record says whether a judge answered*, #1543) — `"no verdict read <case> against item <i>'s confirmed probe its restoring change flipped"` (several items joined by ` and `). A base-form trade's `exclusive` is always `task_required` (`_contradiction_rule`), so it has no words here; at most `_BASE_FORM_SHOWN` (5) and `(+k more)`; `""` when none applies. Wording of V7 only: it is appended to `_base_form_reason`'s text, never a reason of its own. |
 | `_check_existing_behaviour(leerie_dir, st, caps, models, efforts)` | Run by the final conformance on each tree a round starts from and leaves (`_final_base_form_notes`; DESIGN §9 *An existing test's base-form verdict reaches the final conformer*), before the delivery re-drive, and as phase 5's last step before `phase_finalize`, after the final `_refresh_shipping_test_id_diff`. `also` = `_unchanged_new_failure_files(st, tree_sha)` — the files of `test_id_diff.new_files` when that diff is of the same tree, else none. Reuses `existing_behaviour` when it is of staging's tree (`tree_sha`, `_view_tree_sha`), has no `error`, and every file of `also` is in its `also`; otherwise measures: `_base_form_regressions(staging, before=_diff_base(st), also=also)` — a raise is `{error, changed: [], …}` — and stores it as `existing_behaviour` with `tree_sha` and `also` (sorted), with `classify_pending: True` when it has `changed` and no `error`, and saves state before any worker reads it (DESIGN §8 *The record is saved before anything consumes it*). Then, while `classify_pending`: `_base_form_classify(...)` then `_base_form_questions(..., models, efforts)` (a raise of either is logged; a cause already found stays, its question open), `classify_pending` removed and state saved. Then `_apply_base_form_rulings`, `_existing_behaviour_task_required`, and, without `error`, `_judge_existing_behaviour(st, caps, models, efforts, rec)` (`_task_required_broken_cases(..., "phase 5")`, a raise logged and every case left `changed`; a recorded verdict makes no call) and `literal_restored` = `_base_form_literals_restored(st, rec)`; saved, then `_set_base_form_gap`. On a reused record these steps run again from state (an answer given since applies; a case moved out of `unsettled` leaves the "Not verified" line), and the commit is never measured again. |
 | `_task_required_broken_cases(st, caps, models, efforts, rec, label, defects=()) -> int` | `defects` passed to every `_task_contradiction_verdict`; a moved row whose `item_index` is in the verdict's `evidence_items` also carries `evidence_defects` when the verdict has it, and its PR entry then adds "the fix of a solution defect on required item N broke it" when it has no `evidence_rounds`. Otherwise: | For each row of `rec["changed"]` whose id is not in `rec["causes"]`: `_task_contradiction_verdict(..., base=rec["base"] or _diff_base(st), head=rec["after"])`, logged; an `exclusive` one moves to `rec["task_required"]` as `{**row, task_quote, term, line}`, plus `item_index` and `evidence_rounds` when the verdict's `item_index` is in its `evidence_items`. Saves state; how many moved. Called by `_judge_existing_behaviour` and by `_ratchet_exec(base_form=True)` (with `models`) after `_apply_base_form_rulings`, a raise there logged and every case left the round's change. |
-| `_task_contradiction_verdict(st, caps, models, efforts, row, *, base, head, defects=(), pinned_text=None) -> dict` | The runner's `row["line"]` names the pinned file's failing line only when `_runner_lines(pinned, n)` is that one line; otherwise it is "no failing line of the base form" (DESIGN §12 *A line number is git's*). `pinned_text` (a held-out control file as its set holds it, #1068): used as the pinned file in place of `file`'s `base` blob, `("heldout", sha256(pinned_text))` joins the key last, the verdict records `form: "heldout"` (it judged the set's file, never the base's: `_task_required_cases` does not read it), and the system prompt gets `\n\n` + `prompts/_task_contradiction_heldout.md` appended after any other addendum. At several repositories every verdict records `repo` = `_repo_alias()` (`_task_required_cases` reads the bound repository's only). `d_ev` = `_task_contradiction_defect_evidence(st, case id, defects)`; when non-empty its ints `item` join `evidence_items`, `("defects", json.dumps(d_ev, sort_keys=True))` joins the key after the evidence, the prompt gets `defects=d_ev`, the system prompt `prompts/_task_contradiction_defects.md` appended, and the verdict `evidence_defects` (its length) and `item_index` (DESIGN §8 rule 8 *A defect's fix that breaks a pinned case is one question*; #1001). Otherwise: | `{case, file, status, line, line_text, key, …}`. No call (`unsettled`, `failures` ["no failing line of the base form, or no task"], not recorded) when `st.data["task"]` is blank or `row["line"]` is not a non-blank line of `file`'s `base` blob. `evidence` = `_task_contradiction_evidence(st, case id)`. `key` = sha256(case id, file, base, the failing line, the task[, `json.dumps(evidence, sort_keys=True)` when `evidence` is non-empty])[:16]; a recorded verdict with that key and no `error` is returned, moved to the end of `task_contradiction_verdicts` (the list is in the order its verdicts were last read, so a reused verdict is its case's latest: `_task_required_cases`, `_redrive_restored_sides`, `_redrive_defect_case_record`). With `evidence`: the verdict records `evidence_items` (the evidence's item indices, sorted), `evidence_rounds` (`r<round>g<group>`) and the answer's `item_index`; the user prompt gets `evidence=`; the system prompt is `task_contradiction_judge.md` + `\n\n` + `_task_contradiction_evidence.md`; `_task_contradiction_check` gets `evidence_items=`. Else one `claude_p(user_prompt=_task_contradiction_prompt(...), schema_key="task_contradiction_judge", cwd=_payload_only_cwd(st), allowed_tools=PAYLOAD_ONLY_TOOLS, max_turns=TASK_CONTRADICTION_MAX_TURNS, autonomous=False, sid="task_contradiction_judge-<key[:8]>")`; a `WorkerError`/`TimeoutExpired` is recorded as `error` (asked again next time). The answer's `same_behaviour`, `mutually_exclusive`, `task_quote` (whitespace collapsed), `term`, `explanation`, `failures` (`_task_contradiction_check`) and `status` (`_task_contradiction_status`) are recorded in `task_contradiction_verdicts`. |
+| `_task_contradiction_verdict(st, caps, models, efforts, row, *, base, head, defects=(), pinned_text=None) -> dict` | The runner's `row["line"]` names the pinned file's failing line only when `_runner_lines(pinned, n)` is that one line; otherwise it is "no failing line of the base form" (DESIGN §12 *A line number is git's*). `pinned_text` (a held-out control file as its set holds it, #1068): used as the pinned file in place of `file`'s `base` blob, `("heldout", sha256(pinned_text))` joins the key last, the verdict records `form: "heldout"` (it judged the set's file, never the base's: `_task_required_cases` does not read it), and the system prompt gets `\n\n` + `prompts/_task_contradiction_heldout.md` appended after any other addendum. At several repositories every verdict records `repo` = `_repo_alias()` (`_task_required_cases` reads the bound repository's only). `d_ev` = `_task_contradiction_defect_evidence(st, case id, defects)`; when non-empty its ints `item` join `evidence_items`, `("defects", json.dumps(d_ev, sort_keys=True))` joins the key after the evidence, the prompt gets `defects=d_ev`, the system prompt `prompts/_task_contradiction_defects.md` appended, and the verdict `evidence_defects` (its length) and `item_index` (DESIGN §8 rule 8 *A defect's fix that breaks a pinned case is one question*; #1001). Otherwise: | `{case, file, status, line, line_text, key, …}`; `status` only on an answer (DESIGN §8 *A record says whether a judge answered*). No call (`unjudged: "no_failing_line"`, no `status`, not recorded) when `st.data["task"]` is blank or `row["line"]` is not a non-blank line of `file`'s `base` blob. `evidence` = `_task_contradiction_evidence(st, case id)`. `key` = sha256(case id, file, base, the failing line, the task[, `json.dumps(evidence, sort_keys=True)` when `evidence` is non-empty])[:16]; a recorded verdict with that key and no `error` is returned, moved to the end of `task_contradiction_verdicts` (the list is in the order its verdicts were last read, so a reused verdict is its case's latest: `_task_required_cases`, `_redrive_restored_sides`, `_redrive_defect_case_record`). With `evidence`: the verdict records `evidence_items` (the evidence's item indices, sorted), `evidence_rounds` (`r<round>g<group>`) and the answer's `item_index`; the user prompt gets `evidence=`; the system prompt is `task_contradiction_judge.md` + `\n\n` + `_task_contradiction_evidence.md`; `_task_contradiction_check` gets `evidence_items=`. Else one `claude_p(user_prompt=_task_contradiction_prompt(...), schema_key="task_contradiction_judge", cwd=_payload_only_cwd(st), allowed_tools=PAYLOAD_ONLY_TOOLS, max_turns=TASK_CONTRADICTION_MAX_TURNS, autonomous=False, sid="task_contradiction_judge-<key[:8]>")`; a `WorkerError`/`TimeoutExpired` is recorded as `error`, with no `status` (asked again next time). The answer's `same_behaviour`, `mutually_exclusive`, `task_quote` (whitespace collapsed), `term`, `explanation`, `failures` (`_task_contradiction_check`) and `status` (`_task_contradiction_status`) are recorded in `task_contradiction_verdicts`. |
 | `_task_contradiction_check(res, *, task, line, case, rel, evidence_items=()) -> list[str]` | Failures; none is verified. `task_quote` non-empty, in `_ws_norm(task)`, at most `_TASK_CONTRADICTION_QUOTE_MAX` (300) characters; then, when `res["item_index"]` is an int in `evidence_items`, no term check; else `term` at least `_TASK_CONTRADICTION_TERM_MIN` (3) characters with a letter or digit, `_bounded_occurs` in `task_quote` and in `line` or `_case_own_name(case, rel)`; a word of `rel` is no failure of its own (#1113). |
 | `_case_own_name(case, rel) -> str` | `case` less its leading segments that `rel` names: `case` split at `.`, `::`, `/` and `#` (separators kept); a segment is dropped while it is not the last one and its words (`_identifier_words`) equal those of a non-empty part of `rel` split at `/` and `.`; the rest of `case` from the first kept segment, as written. `tests.test_client.TestClient.test_x` with `tests/test_client.py` → `test_x`; `does not retry a 502` with `test/retry-policy.test.ts` → unchanged. |
 | `_identifier_words(text) -> list[str]` | `text`'s words, lower-cased: runs of letters and digits, split at every `_identifier_part_edge`. |
@@ -9683,8 +9683,8 @@ Where it runs:
   (`_redrive_contest_items(rec, items, pinned)`, pure: an item with a
   verdict on one of `pinned` that `_redrive_adjudicated(rec, i, pinned)`
   keeps — one a judge answered (`"mutually_exclusive" in v`: no `error`,
-  and no `unsettled` recorded with no call because a side's source or facts
-  could not be read), and not one `_contradiction_rule` makes
+  and not an `unjudged` record, made with no call because a side's source
+  or facts could not be read), and not one `_contradiction_rule` makes
   task-required, which an earlier group may have recorded on a case a later
   break reaches without judging it again — whose `status` is other than
   `both_can_hold`); one with none — its break read only by `both_can_hold`
@@ -9865,7 +9865,7 @@ The verdict ledger reads `reading_split` through `_row_reading_split`, `_verdict
 | `_standing_defect_finding(j, d) -> dict` | Standing defect `j` as the finding its set-aside question names: `{finding_id: "defect-<j>", kind, item (its int `item`, else None), where, quote: "", text: _defect_words(<its row>) + (when it has `member_claims`) ` Other checks reported this same defect in their own words: (1) "<claim>" (2) …`, **_finding_location(<its row>)}` from `_defect_prompt_row(d)`, its `quote` "" — so its `incorrect` or re-drive claim question asks of every finding grouped into it (DESIGN §9 *Every row the pass adds is asked too*; #1376). |
 | `async _adjudicate_standing_incorrect(st, j, d, entry, about, commit, caps, models, efforts) -> str` | Registers `_standing_defect_qid(d, about)` (source `set_aside`, text `_set_aside_question(_standing_defect_finding(j, d), entry, st)` — the question whether the code still has the defect, since the reason is `incorrect` — context `{finding, reason_kind: "incorrect", reason_kind_known: True, quote, shipping_tree: True, standing_defect: <its key>, about, at: commit}`, `commit` the shipped commit, which the resolver reads) and settles it (`_settle_intent_question`, which asks the resolver only when it has no decision or verdict yet). Returns that qid (DESIGN §9 *One claim, one decision*; #885, #962). |
 | `_set_aside_pinned(st, finding, entry) -> list[dict]` | `[]` when `_set_aside_claims_code(entry)`; else `[{case, status, explanation, key}]` of `_redrive_defect_pinned_cases(st.data["delivery_redrive"], finding["file"])` (#1001). |
-| `_set_aside_pinned_text(pinned) -> str` | "" for none; else, per case, a sentence naming it, that a fix of a defect in the file broke it and was rolled back, and the judge's status and explanation. |
+| `_set_aside_pinned_text(pinned) -> str` | "" for none; else, per case, a sentence naming it, that a fix of a defect in the file broke it and was rolled back, and the judge's status and explanation; a case whose `status` is None (no judge answered) says "no independent judge answered whether the task requires changing it" in place of the status. |
 | `_set_aside_reading(st, finding, entry) -> dict` | The reading a set-aside of a required item's unmet verdict is asked of (DESIGN §8 *Reads that split on unchanged lines*, rule 6; #1413). Returns `{item_index, lines, unmet_parts, reads: [{sha, verdict, phase}]}`, taken from `item_reads[str(i)].unmet`, when all of these hold: the finding's `kind` is `unmet_required_item`; its `item` is an int `i`; the entry's reason is not about the code (`_set_aside_claims_code` False); and that read's `lines` are non-empty. Otherwise `{}`. |
 | `_set_aside_question(finding, entry, st) -> str` | The task form inserts `_set_aside_pinned_text(_set_aside_pinned(st, finding, entry))` after the fixer's reason (the code form gets none). After that comes, when `_set_aside_reading(st, finding, entry)` has lines, "The reads that found it unmet rest on these lines:" and each line as `path: text`. Otherwise: The question for a set-aside of a shown finding, or of a standing defect (`_standing_defect_finding`), on `finding["item"]` (a required item's text, the defect contract, or this run's change), naming the finding's text, `where`, quote and the fixer's `entry.quote`. When `_set_aside_claims_code(entry)`: whether the code in the resolver's working directory (the commit the claim is about, the question's `at`) still has the defect the finding reports; an entry with `redrive_answer` (`_redrive_defect_claims`) names the claim as a re-drive fixer's typed answer (`fixed`, `already_fixed`, `not_reproduced`), with what it ran (`ran`) when it gives one (#979); an entry with `unanswered` (`_adjudicate_set_asides(unanswered=...)`) says the re-decision's round neither reported nor set the finding aside, and that its silence says nothing about the code (#1381). Otherwise: whether the task requires the run to resolve what the finding reports, in whatever way the task allows, rather than leave the code as it is (DESIGN §9 *One claim, one decision*, §11 source (b); #962). |
 | `_final_conformer_prompt(st, leerie_dir, working_branch, rules_paths_str, pre, unmet_required_items, contract_unmet, blt_feedback, defect_feedback, keep_pr_ids=None, extra_findings=None, tree_sha=None, ci_unmet=None, base_form=None, unmet_read_on=None) -> list[str]` | One final-conformer round's user prompt, as lines: the framing, `RULES_FILES`, `DIFF_BASE`, the unmet-items section when items or a contract are given (`_format_unmet_required_items_section(unmet_required_items, contract_unmet, read_on=unmet_read_on)`), `_format_pr_review_section(st, keep_pr_ids, extra_findings)`, `_append_conformer_context_sections(pre, tree_sha=tree_sha)` (its `BLT_RESULTS:` tests cases typed by the failing-test-ID diff of `tree_sha`, see *`BLT_RESULTS:` tests cases*; its BASELINE section rendered from `_baseline_for(st, pre["tests"])`, so a scoped replacement's base side is the one the round's checks read), then the two feedback notes, then `_format_ci_unmet_feedback(ci_unmet)` when `ci_unmet` names a red merge check, then `_format_base_form_feedback(base_form)` when `base_form` holds a `base_form_case` note. `_run_final_conformance` calls `_measure_base_files` over `_base_files_to_measure(st, pre["tests"])` before the prompt, and sets `baseline` to `_baseline_for(st, pre["tests"])` (and `clean_baseline` to it, or to `_baseline_with_red_tests` of it when the previous round's diff had already found nothing new). Built here for `_run_final_conformance`'s rounds (`keep_pr_ids` the `pr-*` ids of that round's `_set_aside_findings`, computed per round on the commit the round starts from, `before_sha`, reading staging's own repository by `_tree_blob` — a round's commit reaches the run repository only by `_bring_commit` — so a finding an earlier round removed the code of is not shown again) and `_redecide_final_defects` (`keep_pr_ids` the findings on a still-unmet item, `extra_findings` the shipped tree's review's new findings, the standing defects as `defect_feedback`). |
@@ -17662,7 +17662,8 @@ Functions:
   `live` — the sides no check of a commit measures; a group with any never
   has its breaks handed back.
 - `_redrive_weighed_verdicts(rec, cases, sides) -> (weighed, contested)`:
-  over `rec["contradiction_verdicts"]` without `error`, for each case in
+  over `rec["contradiction_verdicts"]` a judge answered
+  (`_contradiction_answered`: no `error`, no `unjudged`), for each case in
   `cases` (the broken ids) whose verdict's side is one of the round's —
   its `set_case` in `sides["set"]`, else its `item_index` in
   `sides["probe"]` — the latest verdict per (case, side) (a reused verdict
@@ -18913,12 +18914,13 @@ and saved as it finishes:
   `(rnd, gi)`, it appends `{round, group, pre_sha, commit, test_file,
   defects: [{key, **_task_contradiction_defect_row(note)}], verdict:
   {status (the case's latest answered task_contradiction_verdicts entry's,
-  "unsettled" when none), explanation, key}}` to
+  None when none: no judge answered), explanation, key}}` to
   `delivery_redrive.defect_case_rollbacks[<case id>]`; the second entry of
   a case not yet in a conflict appends `{pairs: [[defect key, case id]…
   over every entry's defects, sorted], round, defect_case, files, reason}`
   (`reason` naming each defect's `where` — else its `file`, else its key —
-  the case, the rolled-back rounds and the latest verdict's status)
+  the case, the rolled-back rounds and the latest verdict's status, or
+  "no task-contradiction judge answered on the case" when it is None)
   to `delivery_redrive.conflicts` (an outcome reason through
   `_redrive_conflicts`), logged as a WARNING and returned.
   `_redrive_defect_pinned_cases(rec, path, key="") -> list[dict]`: for
@@ -18935,8 +18937,8 @@ and saved as it finishes:
   `_redrive_open_at_start`) is passed through it again, dropping None, so a
   pair a rollback earlier in the same round recorded is read. `_redrive_note` renders `pinned_cases`
   as `[{case, test_file, judge_verdict, judge_explanation}]`
-  (explanation cut to `_REDRIVE_EVIDENCE_MAX`) with a `PINNED CASES:`
-  paragraph, and a group with such a note drives on
+  (explanation cut to `_REDRIVE_EVIDENCE_MAX`; `judge_verdict` null when no
+  judge answered) with a `PINNED CASES:` paragraph, which says so, and a group with such a note drives on
   `MODEL_KEEP_BOTH_ESCALATION` / `EFFORT_KEEP_BOTH_ESCALATION`.
   `open_defects()` also adds to each `solution_defect` note
   `redecision_changes: _redrive_redecision_changes(st, key)` when non-empty
@@ -19267,17 +19269,24 @@ and saved as it finishes:
   trade the last round made is judged before the outcome and a resume of
   an unfinished re-drive judges it too (DESIGN §8 point 5; #1531): for
   each trade
-  with no `status` and a `probe`, `_contradiction_verdict(st, caps,
+  `_base_form_trade_decided` calls undecided and with a `probe`,
+  `_contradiction_verdict(st, caps,
   models, efforts, staging, rec, base=_diff_base(st), case={"id": case,
   "file": file}, item_index, probe, rnd=round, gi=group)`, logged
   ("delivery re-drive: contradiction judge on <case> (restored by
   r<round>g<group>) vs item <i>'s probe its commit flipped: <status>");
-  a verdict with `error` leaves the trade undecided (asked again at the
-  next round's start, if one follows); else `_contradiction_intent` and
-  the trade records `status`, `rule` (`_contradiction_rule`) and
-  `answered` (`_contradiction_answered(v)`: whether a judge answered), and,
-  when no judge answered (an `unsettled` recorded with no call), `unread`
-  (the verdict's `failures`, why no verdict was read; #1539). When it
+  every verdict goes through `_contradiction_intent`; one a judge did not
+  answer (`_contradiction_answered` false: `error`, or `unjudged`) whose
+  rule is not `task_required` leaves the trade undecided (asked again at
+  the next round's start, if one follows); else the trade records `status`
+  (`v.get("status")`, None for an unanswered one the resolver settled),
+  `rule` (`_contradiction_rule`) and `answered`
+  (`_contradiction_answered(v)`). `_base_form_trade_decided(t) -> bool`:
+  a `status` key with `answered` True or `rule` `task_required` — the
+  judging gate (a trade it calls undecided is judged; one a run before
+  #1543 decided on a no-call verdict, or recorded before `answered`, is
+  asked again, a recorded answer reused with no call) and the outcome
+  words' (DESIGN §8 *A record says whether a judge answered*). When it
   ruled any case `task_required` it then runs
   `_off_loop(_redrive_redecide_contests, st, rec, rnd=None, gi=None)`. It
   returns the cases ruled `task_required`, which
@@ -20080,8 +20089,9 @@ and saved as it finishes:
   number of `_redrive_newly_judged` cases' fresh records with this round
   and group that asked the judge — `_contradiction_called(v)`, a verdict
   carrying the judge's answer, or the `error` of an attempt — and `contradiction_pending`,
-  the sorted ids of the breaks less `held` that hold no verdict of this
-  run, when any), given the breaks less `held` (a case
+  the sorted ids of the breaks less `held` that no judge of this run
+  answered (`_contradiction_answered`: a case with only an `error` or
+  `unjudged` record is pending too), when any), given the breaks less `held` (a case
   of the set is not judged again, nor counted in the group's batch),
   asks the contradiction judge (DESIGN §8 *Delivery re-drive*
   rule 4, *A pinned case a required item's probe contradicts is
@@ -20099,7 +20109,8 @@ and saved as it finishes:
   order, items ascending, `_contradiction_verdict` until one is
   task-required (`_contradiction_rule`; a settled case is not judged for
   the items after it); it returns every case some verdict settled, the
-  first such verdict each. The first case with none ends the judging
+  first such verdict each. The first case a judge answered on some side
+  that none settles ends the judging
   unless every case so far has a `both_can_hold` verdict (one
   `_contradiction_rule` made task-required counts), when the next is
   judged too; what it returns then is the cases settled so far. Every
@@ -20114,7 +20125,10 @@ and saved as it finishes:
   `_contradiction_verdict(..., fresh=False)`, which returns the item's own
   or a reusable verdict and else `None` with no record and no call. A case
   with no verdict that way on any side is pending: it neither settles nor
-  ends the judging. No `_diff_base`, or no probe in either map and no set
+  ends the judging; nor does a case whose every side's verdict no judge
+  answered (`_contradiction_answered` false: `error`, `unjudged`) unless
+  `_contradiction_rule` makes it task-required (the intent resolver's
+  `yes`) (DESIGN §8 *A record says whether a judge answered*). No `_diff_base`, or no probe in either map and no set
   side, is `{}` with no call. A raise is logged and is `{}`. The group's `found` is
   `{**held, **that map}`; its `settled` is `found` when it names every
   break, else `{}` (the task-required route is all-or-nothing). When
@@ -20387,17 +20401,27 @@ and saved as it finishes:
   `probe` a `_redrive_set_sides` entry for a held-out set side) appends to
   and returns from
   `rec["contradiction_verdicts"]` one `{case, file, item_index,
-  probe_test_file, set_case?, round, group, status, key?, model?, effort?,
+  probe_test_file, set_case?, round, group, status?, unjudged?, key?,
+  model?, effort?,
   code_files?, same_entry_point?, same_input_by_meaning?, same_observable?,
   mutually_exclusive?, needs_new_distinction?, evidence?[{test, quote}] (first
   `_CONTRADICTION_QUOTES_KEPT` = 12, each cut at `_CONTRADICTION_TEXT_MAX`
   = 1200), explanation?, failures[], quotes?{pinned, independent}, error?,
-  reused_from?{item_index, round, group}}`.
+  reused_from?{item_index, round, group}}`: `status` only when the judge
+  answered; a record it did not answer has none and carries `error` (the
+  call failed) or `unjudged` (no call: `source_unreadable`,
+  `facts_unreadable`) (DESIGN §8 *A record says whether a judge answered*).
+  `UNJUDGED_REASONS` maps each `unjudged` reason (these two and the
+  task-contradiction judge's `no_failing_line`) to its words;
+  `_judge_status_text(v) -> str` is a pinned-case judge record's `status`,
+  else "no judge answered (<the `unjudged` reason's words, or the
+  `error`>)", the one form every log line about such a record takes.
   `key` = sha256 of the case ID, `base`, the two paths and the probe's text
   — and, for a set side, its `set_case`, since a set file holds several
-  cases — (first 16 hex); a verdict with the same `key`, no `error` and the
-  same `item_index` is returned as is (no call). One with the same `key` and
-  no `error` recorded for another item (several items handed the same probe,
+  cases — (first 16 hex); a verdict with the same `key` that a judge
+  answered (`_contradiction_answered`) and the same `item_index` is returned
+  as is (no call); an unanswered one is never reused. One with the same
+  `key`, answered, recorded for another item (several items handed the same probe,
   DESIGN §8 *Delivery re-drive* rule 4, #1097) is the answer reused with no
   call, recorded for this item: a new entry appended with the answer's
   fields and this call's `_CONTRADICTION_ASKER_FIELDS` (`item_index`,
@@ -20407,7 +20431,7 @@ and saved as it finishes:
   returns that entry. The pinned file is `_git_blob_text(run repo, base,
   file)` — never a later form — and the probe is read with
   `_read_beneath(dir, dir/file, limit=READ_LIMIT_TEXT)`; either unreadable
-  is `unsettled` with no call. `_contradiction_code_files(g, [(path,
+  is `unjudged: "source_unreadable"`. `_contradiction_code_files(g, [(path,
   text), ...]) -> [path]` over `_js_source_graph(repo, base)`: each test's
   imports and mocks (`_JS_IMPORT_RE`, `_JS_MOCK_RE`, `_js_resolve`), then
   `g["imp"]` transitively, keeping only production files (in `g["files"]`,
@@ -20420,8 +20444,8 @@ and saved as it finishes:
   `_probe_case_facts_placed` over `_measured_tree(staging)` with the file
   placed beside `rel` (`_BASE_FORM_FACTS_PREFIX`), the pinned case named
   by its ID after ` :: `, the probe by its `case_name`; a facts error (a
-  file the TS parse cannot read: every other language) is `unsettled`
-  with no call. The call: `claude_p(user_prompt=
+  file the TS parse cannot read: every other language) is `unjudged:
+  "facts_unreadable"`. The call: `claude_p(user_prompt=
   _contradiction_user_prompt((file, title), (probe file, title), code),
   system_prompt=_load_prompt("contradiction_judge"),
   schema_key="contradiction_judge", cwd=<payload>,
@@ -20430,7 +20454,7 @@ and saved as it finishes:
   effort, sid="contradiction_judge-r<r>g<g>-i<i>-<key[:8]>"` — `-s<set
   index>-` in place of `-i<i>-` for a set side), titles the
   facts' `title` (else the name given); `WorkerError` or a timeout is
-  `unsettled` with `error`. `_contradiction_check(res, srcs, code,
+  `error`, with no `status`. `_contradiction_check(res, srcs, code,
   asserts) -> (failures, first)`: every quote `_ws_norm`ed is non-empty
   and a substring of its `test`'s file (`code`: of some code file); each of
   `pinned`/`independent` needs one quote with
@@ -20443,11 +20467,10 @@ and saved as it finishes:
   `_redrive_pinned_breaks`) is read at `rev` instead of `base`, with
   `_js_source_graph(repo, rev)`; its verdict carries `form: "run"` and
   `rev`, and its `key` uses `"run:" + sha256(the pinned text)` in place of
-  `base`, so it is reused while that text is unchanged; an unreadable file
-  is "the run's test file at the group's start or the probe is
-  unreadable".
+  `base`, so it is reused while that text is unchanged.
   `_contradiction_asks(verdict) -> bool` is whether a verdict without
-  `error` is handed to the intent resolver: `unsettled`; for `form: "run"`
+  `error` is handed to the intent resolver: `unsettled`, or `unjudged` (a
+  case no judge could be asked about); for `form: "run"`
   also `exclusive`, and `both_can_hold` when `same_entry_point` and
   `same_observable` are both true (#659) or `needs_new_distinction` is
   true (#665) (DESIGN §8
@@ -20466,8 +20489,8 @@ and saved as it finishes:
   (`_contradiction_question(v, item_text, items=())`: for `form: "run"`,
   with every required item's text, first 20 at 300 characters — on a
   `both_can_hold` saying the judge found both could pass only as it
-  explains, with its `explanation` cut at 600 characters, on `unsettled`,
-  the judge sentence below — "Does the
+  explains, with its `explanation` cut at 600 characters, on `unsettled`
+  or `unjudged`, the judge sentence below — "Does the
   task require the behaviour the probe asserts, so that this test case
   the run wrote must change to agree with it? Answer no if this test case
   asserts what the task requires — for this item or for any other
@@ -20480,12 +20503,14 @@ and saved as it finishes:
   held-out case"); for a base-form case, "An independent judge could not
   settle whether one implementation can pass both." then "Does the task ask
   to change the behaviour this existing test case pins?". The judge
-  sentence of an `unsettled` (either form) is `_contradiction_judge_words(v)`:
-  that one when a judge answered (`_contradiction_answered`), else "No
-  independent judge's verdict on whether one implementation can pass both
-  could be read (<the verdict's `failures`, joined by `; `; the parenthesis
-  only when it has any>)." — a record no
-  judge gave is no verdict, never one a judge could not settle (#1539)),
+  sentence of an `unsettled` or `unjudged` verdict (either form) is
+  `_contradiction_judge_words(v)`: that one when a judge answered
+  (`_contradiction_answered`), else "No independent judge's verdict on
+  whether one implementation can pass both could be read (<its `unjudged`
+  reason's words, `UNJUDGED_REASONS`, else — a no-call record written
+  before #1543 — its `failures`, joined by `; `; the parenthesis only when
+  there is one>)." — a record no judge gave is no verdict, never one a
+  judge could not settle (#1539, #1543)),
   settled by
   `resolve_intent_conflict`; an open one is asked at once
   (`_stop_for_intent_questions`); the verdict records `intent_qid` and

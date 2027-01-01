@@ -95851,10 +95851,13 @@ def _set_aside_pinned_text(pinned: list[dict]) -> str:
         return ""
     return " " + " ".join(
         f"A fix of a defect in this file broke the existing test case "
-        f"`{c['case']}` and was rolled back for it; an independent judge, "
-        "given the task, that case and the defect together, answered "
-        f"`{c.get('status')}`"
-        + (f": \"{c['explanation']}\"" if c.get("explanation") else "")
+        f"`{c['case']}` and was rolled back for it; "
+        + ("an independent judge, given the task, that case and the defect "
+           f"together, answered `{c['status']}`"
+           + (f": \"{c['explanation']}\"" if c.get("explanation") else "")
+           if c.get("status") else
+           "no independent judge answered whether the task requires "
+           "changing it")
         + "." for c in pinned)
 
 
@@ -103201,8 +103204,9 @@ def _redrive_break_judged(pinned: list[dict]) -> bool:
 def _redrive_newly_judged(rec: dict, rnd: int, gi: int) -> set[str]:
     """The cases re-drive group `gi` of round `rnd` newly adjudicated: those
     of its own `contradiction_verdicts` records (`round`, `group`) that are
-    not reused (`reused_from`) — answered, failed, or recorded unsettled
-    with no call. Its batch (`_REDRIVE_CONTEST_TESTS_MAX`) is spent on these,
+    not reused (`reused_from`) — answered, failed (`error`), or recorded
+    with no call (`unjudged`). Its batch (`_REDRIVE_CONTEST_TESTS_MAX`) is
+    spent on these,
     read from state so a resumed group spends no more (DESIGN §8 *A pinned
     case no verdict reads is no evidence either way*)."""
     return {str(v.get("case")) for v in rec.get("contradiction_verdicts")
@@ -103213,10 +103217,32 @@ def _redrive_newly_judged(rec: dict, rnd: int, gi: int) -> set[str]:
 def _contradiction_answered(v: dict) -> bool:
     """Whether a judge answered a contradiction verdict: it carries the
     judge's answer (`mutually_exclusive`, recorded only after a call
-    returns). A failed call (`error`) and an `unsettled` recorded with no
-    call — a side's source or facts unreadable — are no verdict (DESIGN §8
-    *A pinned case no verdict reads is no evidence either way*)."""
+    returns). A failed call (`error`) and a record no call was made for
+    (`unjudged`; before #1543 an `unsettled` with no answer) are no verdict
+    (DESIGN §8 *A record says whether a judge answered*)."""
     return "mutually_exclusive" in v and not v.get("error")
+
+
+# Why a pinned-case judge made no call (`unjudged`), in words (DESIGN §8 *A
+# record says whether a judge answered*).
+UNJUDGED_REASONS = {
+    "source_unreadable": "the pinned test file or the other side's test "
+                         "could not be read",
+    "facts_unreadable": "the facts script could not read a case's "
+                        "assertions",
+    "no_failing_line": "the failure names no line of the case's base form, "
+                       "or the run has no task",
+}
+
+
+def _judge_status_text(v: dict) -> str:
+    """A pinned-case judge record's `status`, or that no judge answered and
+    why — the form every log line about such a record takes."""
+    if "status" in v:
+        return str(v["status"])
+    why = (UNJUDGED_REASONS.get(str(v.get("unjudged")))
+           or str(v.get("error") or "no reason recorded"))
+    return f"no judge answered ({why})"
 
 
 def _contradiction_called(v: dict) -> bool:
@@ -103734,6 +103760,19 @@ def _redrive_base_form_trades_record(rec: dict, trades: Iterable[dict],
     return joined
 
 
+def _base_form_trade_decided(t: dict) -> bool:
+    """Whether a base-form trade is decided: its decision recorded
+    (`status`, None when the intent resolver settled a verdict no judge
+    answered), by a verdict a judge answered (`answered`) or settled
+    task-required. One given a status with neither — a no-call verdict's, as
+    a run before #1543 could record it, or one recorded before `answered`
+    was — is undecided: asked again (an answer already recorded is reused
+    with no call), and worded as no verdict read (DESIGN §8 *A record says
+    whether a judge answered*)."""
+    return "status" in t and (t.get("answered") is True
+                              or t.get("rule") == "task_required")
+
+
 async def _redrive_judge_base_form_trades(st: "State", caps: dict,
                                           models: dict, efforts: dict,
                                           staging: Path, rec: dict
@@ -103751,18 +103790,20 @@ async def _redrive_judge_base_form_trades(st: "State", caps: dict,
     (`_redrive_task_required_cases`, read by `_task_required_cases`) and any
     other excuses nothing. A case settled so leaves every recorded contest
     that named it (`_redrive_redecide_contests`; DESIGN §8 *A case the task
-    requires to change conflicts with no item*). A failed call (`error`)
-    leaves the trade undecided — asked at the next round's start, if one
-    follows; a trade whose probe a fixer may not be shown is not judged.
-    A decided trade also records `answered` (`_contradiction_answered`) and,
-    when no judge answered, `unread` (the verdict's `failures`; #1539).
+    requires to change conflicts with no item*). A verdict no judge
+    answered (`error`, `unjudged`) decides the trade only when the intent
+    resolver settles its case task-required; else the trade is undecided —
+    asked at the next round's start, if one follows (DESIGN §8 *A record
+    says whether a judge answered*); a trade whose probe a fixer may not be
+    shown is not judged. A decided trade also records `answered`
+    (`_contradiction_answered`); undecided is `_base_form_trade_decided`.
     Returns the cases this call settled task-required."""
     base = _diff_base(st) or ""
     if not base:
         return []
     settled: list[str] = []
     for t in rec.get("base_form_trades") or []:
-        if (not isinstance(t, dict) or "status" in t
+        if (not isinstance(t, dict) or _base_form_trade_decided(t)
                 or not isinstance(t.get("probe"), dict)):
             continue
         rnd, gi = int(t["round"]), int(t["group"])
@@ -103772,21 +103813,15 @@ async def _redrive_judge_base_form_trades(st: "State", caps: dict,
             item_index=t["item_index"], probe=t["probe"], rnd=rnd, gi=gi)
         log(f"  delivery re-drive: contradiction judge on {t['case']} "
             f"(restored by r{rnd}g{gi}) vs item {t['item_index']}'s probe "
-            f"its commit flipped: {v['status']}"
+            f"its commit flipped: {_judge_status_text(v)}"
             + (f" ({'; '.join(v['failures'][:2])})"
-               if v.get("failures") else "")
-            + (f" ({v['error']})" if v.get("error") else ""))
-        if v.get("error"):
-            continue
+               if v.get("failures") else ""))
         await _contradiction_intent(st, caps, models, efforts, v)
-        t["status"] = v["status"]
-        t["rule"] = _contradiction_rule(v)
-        # Whether a judge answered, beside the status it gave: an
-        # `unsettled` recorded with no call is no verdict, and its words
-        # must say so (#1539).
-        t["answered"] = _contradiction_answered(v)
-        if not t["answered"]:
-            t["unread"] = [str(f) for f in v.get("failures") or []]
+        rule = _contradiction_rule(v)
+        answered = _contradiction_answered(v)
+        if not answered and rule != "task_required":
+            continue
+        t.update(status=v.get("status"), rule=rule, answered=answered)
         if t["rule"] == "task_required":
             settled.append(t["case"])
     if settled:
@@ -103963,7 +103998,8 @@ def _contradiction_status(res: dict, failures: list[str]) -> str:
 
 def _contradiction_asks(verdict: dict) -> bool:
     """Whether a verdict is a question for the intent resolver (DESIGN §11
-    source (c)): `unsettled`; and for a case of a test the run itself wrote
+    source (c)): `unsettled`, or `unjudged` (no judge could be asked); and
+    for a case of a test the run itself wrote
     (`form: run`), `exclusive` too, and `both_can_hold` when both cases
     drive the same entry point and assert the same observable (#659), or
     when the joint implementation needs a distinction the production code
@@ -103976,7 +104012,7 @@ def _contradiction_asks(verdict: dict) -> bool:
     if verdict.get("error"):
         return False
     status = verdict.get("status")
-    if status == "unsettled":
+    if status == "unsettled" or verdict.get("unjudged"):
         return True
     if verdict.get("form") != "run":
         return False
@@ -104021,7 +104057,8 @@ def _contradiction_set_side(v: dict) -> tuple[str, str] | None:
 def _contradiction_question(v: dict, item: str,
                             items: Iterable[str] = ()) -> str:
     """The intent question a contradiction verdict hands on. For a case an
-    existing test pinned at the run's base (an `unsettled` verdict): does the
+    existing test pinned at the run's base (an `unsettled` or `unjudged`
+    verdict): does the
     task ask to change what that case pins? Not whether the item's probe may
     pass: a pair that can both hold answers that yes too, and the test would
     change for nothing (T9 bench 1). For a case of a test the run itself
@@ -104092,16 +104129,18 @@ def _contradiction_question(v: dict, item: str,
 
 
 def _contradiction_judge_words(v: dict) -> str:
-    """What an `unsettled` contradiction verdict says of its judge, for the
-    intent question it raises: that the judge could not settle the pair when
-    one answered (`_contradiction_answered`), else that no judge's verdict
-    could be read and why (its `failures`) — an `unsettled` recorded with no
-    call is no verdict, never one a judge could not settle (DESIGN §8 *A
-    pinned case no verdict reads is no evidence either way*; #1539)."""
+    """What a contradiction verdict handed to the intent resolver says of
+    its judge: that the judge could not settle the pair when one answered
+    (`_contradiction_answered`), else that no judge's verdict could be read
+    and why — its `unjudged` reason's words (`UNJUDGED_REASONS`), or the
+    `failures` a no-call record written before #1543 carries — never that a
+    judge could not settle it (DESIGN §8 *A record says whether a judge
+    answered*; #1539)."""
     if _contradiction_answered(v):
         return ("An independent judge could not settle whether one "
                 "implementation can pass both.")
-    why = "; ".join(str(f) for f in v.get("failures") or [])
+    why = (UNJUDGED_REASONS.get(str(v.get("unjudged")))
+           or "; ".join(str(f) for f in v.get("failures") or []))
     return ("No independent judge's verdict on whether one implementation "
             "can pass both could be read"
             + (f" ({why})" if why else "") + ".")
@@ -104369,7 +104408,10 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
     the evidence (`_contradiction_check`, over the facts script's assertion
     spans of each case) and decides (`_contradiction_status`). The spans
     come from a TS parse: a case whose facts cannot be read (any other
-    language) is `unsettled` before any call.
+    language) gets no call, recorded `unjudged: "facts_unreadable"`, and an
+    unreadable side `unjudged: "source_unreadable"`; such a record, like a
+    failed call's (`error`), has no `status` and is never reused (DESIGN §8
+    *A record says whether a judge answered*).
 
     A case of a test the run itself wrote (`case["form"] == "run"`,
     `_redrive_pinned_breaks`) is read at `case["rev"]`, the form the run
@@ -104390,7 +104432,7 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
     at = str(case["rev"]) if run else base
     out: dict = {"case": str(case.get("id") or ""), "file": rel,
                  "item_index": item_index, "probe_test_file": prel,
-                 "round": rnd, "group": gi, "status": "unsettled",
+                 "round": rnd, "group": gi,
                  **({"set_case": set_case} if set_case else {}),
                  **({"form": "run", "rev": at} if run else {})}
     verdicts = rec.setdefault("contradiction_verdicts", [])
@@ -104406,9 +104448,7 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
     if pinned_src is None or probe_src is None:
         if not fresh:
             return None
-        out["failures"] = [("the run's test file at the group's start"
-                            if run else "the pinned file at the base")
-                           + " or the probe is unreadable"]
+        out["unjudged"] = "source_unreadable"
         verdicts.append(out)
         return out
     form = ("run:" + hashlib.sha256(pinned_src.encode()).hexdigest()
@@ -104418,7 +104458,7 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
          *((set_case,) if set_case else ()))).encode()).hexdigest()[:16]
     out["key"] = key
     answered = [v for v in verdicts if isinstance(v, dict)
-                and v.get("key") == key and not v.get("error")]
+                and v.get("key") == key and _contradiction_answered(v)]
     own = next((v for v in answered if v.get("item_index") == item_index),
                None)
     if own is not None:
@@ -104466,8 +104506,7 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
         bad = [t for t, f in facts.items()
                if not isinstance(f, dict) or f.get("error")]
         if bad:
-            out["failures"] = [f"the {t} case's facts could not be read"
-                               for t in bad]
+            out["unjudged"] = "facts_unreadable"
             verdicts.append(out)
             return out
         titles = {t: str(f.get("title") or "") or name for (t, f), name in
@@ -104533,8 +104572,8 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
     commit only when the map names every pinned case), but a case settled
     for one item conflicts with no item, so the keep-both schedule and the
     contest leave it out either way (DESIGN §8 *A case the task requires to
-    change conflicts with no item*). A case no item settles ends the
-    judging, but while every case judged so far has a
+    change conflicts with no item*). A case a judge answered that no item
+    settles ends the judging, but while every case judged so far has a
     `both_can_hold` verdict the rest are judged too, so a later case some
     verdict settles task-required is left out of the keep-both swing's
     cases to keep (`_redrive_keep_both_schedule`; DESIGN §8 *A keep-both
@@ -104547,7 +104586,9 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
     neither settles nor ends the judging, contests nothing and blocks no
     swing, and a later group that breaks it judges it in its own batch
     (DESIGN §8 *A pinned case no verdict reads is no evidence either
-    way*). A case
+    way*). So is a case whose every side no judge answered (`error`,
+    `unjudged`), unless the intent resolver settles it (DESIGN §8 *A record
+    says whether a judge answered*). A case
     of a test the run wrote (`form: run`) is judged against `run_probes`
     when given (the group's
     keep-both probes too), a base case against `probes` only; a case with
@@ -104571,7 +104612,7 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
         cid = str(case.get("id"))
         batch = _redrive_newly_judged(rec, rnd, gi)
         fresh = cid in batch or len(batch) < _REDRIVE_CONTEST_TESTS_MAX
-        read = False
+        read = answered = False
         run = case.get("form") == "run"
         ps = run_probes if run and run_probes is not None else probes
         against = ([(i, ps[i]) for i in sorted(ps)]
@@ -104584,14 +104625,14 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
             if v is None:
                 continue
             read = True
+            answered = answered or _contradiction_answered(v)
             log(f"  delivery re-drive r{rnd} g{gi}: contradiction judge on "
                 f"{case.get('id')} vs "
                 + (f"item {i}'s probe" if i is not None
                    else f"held-out case {side['set_case']}")
-                + f": {v['status']}"
+                + f": {_judge_status_text(v)}"
                 + (f" ({'; '.join(v['failures'][:2])})"
-                   if v.get("failures") else "")
-                + (f" ({v['error']})" if v.get("error") else ""))
+                   if v.get("failures") else ""))
             await _contradiction_intent(st, caps, models, efforts, v)
             # Read before the break: a `both_can_hold` the resolver made
             # task-required (a run-written case, `_contradiction_asks`) keeps
@@ -104600,10 +104641,15 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
             if _contradiction_rule(v) == "task_required":
                 got = v
                 break
-        if got is None and not read and not fresh and against:
-            log(f"  delivery re-drive r{rnd} g{gi}: {cid} pending — the "
-                f"group's batch of {_REDRIVE_CONTEST_TESTS_MAX} newly "
-                "judged case(s) is spent; a later group judges it")
+        if got is None and not answered:
+            # No judge answered on any side — pending past the batch, a
+            # failed call, or no call: no verdict, so it neither settles nor
+            # ends the judging (DESIGN §8 *A record says whether a judge
+            # answered*).
+            if not read and not fresh and against:
+                log(f"  delivery re-drive r{rnd} g{gi}: {cid} pending — the "
+                    f"group's batch of {_REDRIVE_CONTEST_TESTS_MAX} newly "
+                    "judged case(s) is spent; a later group judges it")
             continue
         all_reconcilable = all_reconcilable and reconcilable
         if got is None:
@@ -109716,42 +109762,30 @@ def _base_form_trade_text(changed: list[dict], trades: object) -> str:
     `changed` (rows still failing in their base form on a tree) that a
     group traded for a probe its commit flipped (`delivery_redrive.
     base_form_trades`, DESIGN §8 point 5; #1531), as words appended to
-    `_base_form_reason`. A decided trade not task-required is worded by
-    whether a judge answered it (`answered`; absent is no answer) first and
-    its `status` second: an answered one in its status's words
-    (`_BASE_FORM_TRADE_WORDS`), one no judge answered — an `unsettled`
-    recorded with no call — as no verdict read, with why (`unread`; #1539).
-    An undecided one whose probe a fixer may be shown says no verdict read
-    it. A task-required case is not in `changed`. Empty when none applies;
-    at most `_BASE_FORM_SHOWN` cases."""
+    `_base_form_reason`. A decided trade (`_base_form_trade_decided`: a
+    judge answered it) not task-required is worded by its `status`
+    (`_BASE_FORM_TRADE_WORDS`; #1539); an undecided one whose probe a fixer
+    may be shown says no verdict read it — a verdict no judge answered
+    decides no trade (DESIGN §8 *A record says whether a judge answered*).
+    A task-required case is not in `changed`. Empty when none applies; at
+    most `_BASE_FORM_SHOWN` cases."""
     ids = {str(r.get("id")) for r in changed if isinstance(r, dict)}
     decided: dict[str, dict[str, list[str]]] = {
         s: {} for s in _BASE_FORM_TRADE_WORDS}
-    no_call: dict[tuple[str, str], list[str]] = {}
     unread: dict[str, list[str]] = {}
     for t in trades if isinstance(trades, list) else []:
         if not isinstance(t, dict) or str(t.get("case")) not in ids:
             continue
         side = f"item {t.get('item_index')}'s confirmed probe"
-        if "status" in t:
-            if t.get("rule") == "task_required":
-                continue
-            if t.get("answered") is True:
+        if _base_form_trade_decided(t):
+            if t.get("rule") != "task_required":
                 decided[t["status"]].setdefault(
                     str(t["case"]), []).append(side)
-            else:
-                why = "; ".join(str(f) for f in t.get("unread") or [])
-                no_call.setdefault(
-                    (str(t["case"]), why or "no judge's answer recorded"),
-                    []).append(side)
         elif isinstance(t.get("probe"), dict):
             unread.setdefault(str(t["case"]), []).append(side)
     parts = ([_BASE_FORM_TRADE_WORDS[s].format(
                  case=c, sides=" and ".join(by[c]))
               for s, by in decided.items() for c in sorted(by)]
-             + [f"no contradiction verdict was read for {c} against "
-                f"{' and '.join(no_call[(c, why)])} ({why}) — a person "
-                "decides" for c, why in sorted(no_call)]
              + [f"no verdict read {c} against {' and '.join(unread[c])} "
                 "its restoring change flipped" for c in sorted(unread)])
     shown = parts[:_BASE_FORM_SHOWN]
@@ -112029,7 +112063,7 @@ def _redrive_weighed_verdicts(rec: dict, cases: Iterable[str], sides: dict
     sets_ = set(sides.get("set") or ())
     last: dict[tuple[str, str], dict] = {}
     for v in rec.get("contradiction_verdicts") or []:
-        if (not isinstance(v, dict) or v.get("error")
+        if (not isinstance(v, dict) or not _contradiction_answered(v)
                 or str(v.get("case")) not in want):
             continue
         if v.get("set_case"):
@@ -113574,7 +113608,7 @@ def _redrive_adjudicated(rec: dict, i: int, pinned: list[dict]) -> list[dict]:
     pinned cases still in question (`pinned`): those this run recorded
     (`contradiction_verdicts`) for the item on one of those cases that a
     judge answered (`_contradiction_answered`) — a failed call (`error`) and
-    an `unsettled` recorded with no call (a side's source or facts
+    a record no call was made for (`unjudged`, a side's source or facts
     unreadable) adjudicated nothing — less one that settles its case
     task-required (`_contradiction_rule`), which conflicts with no item
     (DESIGN §8 *A case the task requires to change conflicts with no item*)
@@ -114278,7 +114312,9 @@ def _redrive_defect_case_record(st: "State", rec: dict, live: Iterable[dict],
     pinned case is one question*; #1001): `defect_case_rollbacks[<case>]`
     gets `{round, group, pre_sha, commit, test_file, defects, verdict}` —
     `verdict` the case's latest answered `task_contradiction_verdicts`
-    entry as `{status, explanation, key}`. A `(round, group)` already
+    entry as `{status, explanation, key}` (`status` None when no judge
+    answered: DESIGN §8 *A record says whether a judge answered*). A
+    `(round, group)` already
     recorded for a case adds nothing (a resume replaying the verdict). The
     second rollback of a case, whatever its defects' keys, declares a
     conflict naming both sides (`conflicts`, `defect_case`), once per case.
@@ -114305,7 +114341,7 @@ def _redrive_defect_case_record(st: "State", rec: dict, live: Iterable[dict],
             "defects": [{"key": n["key"],
                          **_task_contradiction_defect_row(n)}
                         for n in defects],
-            "verdict": {"status": v.get("status") or "unsettled",
+            "verdict": {"status": v.get("status"),
                         "explanation": str(v.get("explanation") or ""),
                         "key": v.get("key")}})
         if len(log_[cid]) < 2 or cid in declared:
@@ -114325,9 +114361,11 @@ def _redrive_defect_case_record(st: "State", rec: dict, live: Iterable[dict],
                   f"{len(log_[cid])} rolled-back rounds ("
                   + ", ".join(f"r{e['round']}g{e['group']}"
                               for e in log_[cid])
-                  + "), and the task-contradiction judge's latest verdict "
-                  f"on the case is {v.get('status') or 'unsettled'} — "
-                  "neither side is driven again")}
+                  + ("), and the task-contradiction judge's latest verdict "
+                     f"on the case is {v['status']} — " if v.get("status")
+                     else "), and no task-contradiction judge answered on "
+                     "the case — ")
+                  + "neither side is driven again")}
         rec.setdefault("conflicts", []).append(c_)
         declared.add(cid)
         out.append(c_)
@@ -114896,7 +114934,9 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
     for the same case, failing line and task (a call that failed is asked
     again). Only the task's text is the case's other side, never a test
     the run wrote. A case whose failure names no line of its base form
-    makes no call and is `unsettled`. `defects` (the solution defects the
+    makes no call: `unjudged: "no_failing_line"`, no `status`, not stored
+    (DESIGN §8 *A record says whether a judge answered*). `defects` (the
+    solution defects the
     group whose commit broke it was handed) and those recorded for the case
     are its defect side (`_task_contradiction_defect_evidence`; #1001).
     `pinned_text`: the pinned file when no commit has it — a held-out
@@ -114908,7 +114948,7 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
     cid = str(row.get("id") or "")
     case = cid.split(" :: ", 1)[-1]
     n = row.get("line")
-    out: dict = {"case": cid, "file": rel, "status": "unsettled"}
+    out: dict = {"case": cid, "file": rel}
     if pinned_text is not None:
         # The set's file was judged, never the base's: no verdict on the
         # base form (`_task_required_cases`).
@@ -114931,7 +114971,7 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
     if (not task.strip() or pinned is None or not isinstance(n, int)
             or isinstance(n, bool) or not 1 <= n <= len(lines)
             or not lines[n - 1].strip()):
-        out["failures"] = ["no failing line of the base form, or no task"]
+        out["unjudged"] = "no_failing_line"
         return out
     line = lines[n - 1]
     out.update(line=n, line_text=line.strip()[:_TASK_CONTRADICTION_TEXT_MAX])
@@ -115054,10 +115094,9 @@ async def _task_required_broken_cases(st: "State", caps: dict, models: dict,
                                               base=base, head=head,
                                               defects=defects)
         log(f"  {label}: task-contradiction judge on {r.get('id')}: "
-            f"{v.get('status')}"
+            + _judge_status_text(v)
             + (f" ({'; '.join(v['failures'][:2])})"
-               if v.get("failures") else "")
-            + (f" ({v['error']})" if v.get("error") else ""))
+               if v.get("failures") else ""))
         if v.get("status") != "exclusive":
             keep.append(r)
             continue
@@ -115137,10 +115176,9 @@ async def _heldout_control_task_required(st: "State", caps: dict,
                     base=base, head=head, pinned_text=text)
                 log(f"  acceptance set {set_.get('index')}: "
                     f"task-contradiction judge on control case {cid}: "
-                    f"{v.get('status')}"
+                    + _judge_status_text(v)
                     + (f" ({'; '.join(v['failures'][:2])})"
-                       if v.get("failures") else "")
-                    + (f" ({v['error']})" if v.get("error") else ""))
+                       if v.get("failures") else ""))
                 if v.get("status") != "exclusive":
                     continue
                 set_.setdefault("task_required", []).append({
@@ -116136,7 +116174,8 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "where an earlier attempt's fix broke each named case of an "
             "existing test and was rolled back for it. An independent judge "
             "read the task, that case and this defect together: "
-            "`judge_verdict` is its answer and `judge_explanation` the "
+            "`judge_verdict` is its answer — null when no judge answered — "
+            "and `judge_explanation` the "
             "behaviour it found both can hold when it is `both_can_hold`. "
             "Fix the defect so that each named case still passes as written, "
             "by that joint behaviour; never by changing the case's test. "
@@ -119239,7 +119278,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     and _contradiction_called(v))
                 seen = {str(v.get("case")) for v in
                         rec.get("contradiction_verdicts") or []
-                        if isinstance(v, dict)}
+                        if isinstance(v, dict) and _contradiction_answered(v)}
                 pending = sorted(str(c["id"]) for c in breaks
                                  if str(c["id"]) not in held
                                  and str(c["id"]) not in seen)

@@ -246,7 +246,8 @@ def test_a_pinned_line_a_runner_cannot_place_asks_nothing(leerie, tmp_path,
             {"id": "t.test.ts :: c", "file": "t.test.ts", "message": "x",
              "line": 3}, base=head, head=head, pinned_text=text))
     amb = verdict(f"a{sep}b\nexpect(add(2, 3)).toBe(5);\nx\n")
-    assert amb["failures"] == ["no failing line of the base form, or no task"]
+    assert (amb.get("unjudged"), "status" in amb) == ("no_failing_line",
+                                                      False)
     assert asked == []
     one = verdict("a b\nc\nexpect(add(2, 3)).toBe(5);\n")
     assert one["line"] == 3

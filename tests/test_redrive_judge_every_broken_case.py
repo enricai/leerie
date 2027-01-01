@@ -273,8 +273,10 @@ def test_calls_per_group_never_exceed_the_batch_and_every_case_is_reached(
 
 
 def test_an_unsettled_no_judge_gave_is_no_verdict(leerie):
-    """An `unsettled` recorded with no call (the facts script read no case)
-    and a failed call adjudicate nothing; a judge's `unsettled` does."""
+    """An `unsettled` recorded with no call (the facts script read no case;
+    the record's shape before #1543, still on disk in runs that started
+    earlier) and a failed call adjudicate nothing; a judge's `unsettled`
+    does."""
     pinned = [{"id": "c1", "file": "f"}]
     no_call = {"case": "c1", "item_index": 0, "status": "unsettled",
                "failures": ["the pinned case's facts could not be read"]}

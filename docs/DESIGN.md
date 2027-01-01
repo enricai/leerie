@@ -20303,20 +20303,18 @@ consulted. So:
      as one the judge could not settle against the probe, which a person
      decides — the judge found nothing, and words claiming it found both
      can hold would tell the operator of a verdict nobody reached (#1539);
-   - an `unsettled` recorded with no call — a side's source or facts
-     unreadable, so no judge answered — is no verdict (*A pinned case no
-     verdict reads is no evidence either way*): the trade records that no
-     judge answered and why, and every word about it says so — the outcome
-     names the case as one no contradiction verdict was read for, with the
-     reason, which a person decides, and the intent question it raises says
-     no judge's verdict could be read, never that a judge could not settle
-     it. What a verdict's words say is whether a judge answered first and
-     its status second: a status alone does not tell an answer from none
-     (#1539);
-   - a call that failed decides nothing and is asked at the next round's
+   - a verdict no judge answered — a call that failed, or a record no call
+     was made for because a side's source or facts could not be read — is
+     no verdict (*A record says whether a judge answered*): it decides the
+     trade only when the intent question it raises (which says no judge's
+     verdict could be read, and why, never that a judge could not settle
+     it) is answered `yes`. Otherwise the trade is asked at the next round's
      start, or, at the re-drive's end, stays undecided: the case stays a
      change, never task-required, and the outcome names it as one no
-     verdict read; a probe a fixer may not be shown (*A falsifier reads
+     verdict read. What a trade's words say is whether a judge answered
+     first and its status second: a status alone does not tell an answer
+     from none (#1539); a trade an earlier release decided on a verdict no
+     judge answered is undecided again, and asked (#1543); a probe a fixer may not be shown (*A falsifier reads
      only what a fixer may read*) is not put to the judge, and the case
      stays work.
    The verdict is reused for the same case and probe (`key`), so a pair met
@@ -21206,10 +21204,44 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    contradicts could never become task-required (*The run has one
    task-required set*, below), and its item was driven to keep it until
    its rounds ran out. A broken case also carries no verdict when a judge
-   call fails (`error`) and when judging stops before it — and an
-   `unsettled` no judge gave is no verdict either: off JS/TS the facts
-   script reads no case, so the case is `unsettled` before any call, and
-   that record says only that nobody was asked. Such a case is
+   call fails and when judging stops before it, and when no judge could
+   be asked: a side's source cannot be read, or the facts script reads no
+   case (off JS/TS, or a case that is a file's load failure).
+
+   *A record says whether a judge answered.* A pinned-case judge's record
+   (the contradiction judge's, and the task-contradiction judge's) has a
+   `status` only when a judge answered. A record no judge answered has none
+   and says why: `error` for a call that failed, `unjudged` with a typed
+   reason for a call never made (`source_unreadable`, `facts_unreadable`,
+   `no_failing_line`). Every reader derives what happened from that one
+   fact, and none supplies a status the record lacks. Such a record is
+   never reused as an answer: the next judging of the case (the next group
+   that breaks it, the next round's trades) tries again. A defect-case
+   rollback records the case's latest answered task verdict, or none, and
+   every text naming it (the declared conflict's reason, the set-aside
+   question, the fixer's note) says that no judge answered when none did.
+   A group's pending cases are the breaks no judge answered, and such a
+   case, like a pending one, neither settles nor ends the group's judging
+   of the cases after it: a case whose facts cannot be read, first in a
+   group's order, would otherwise keep every later case from a verdict in
+   every group. A case no
+   judge could be asked about is still a question for the intent resolver
+   (*A test the run wrote is judged too*), worded as one no judge was
+   asked about, and its `yes` settles the case task-required, a base-form
+   trade's too; nothing else decides an unanswered trade. Measured (#1543):
+   both judges wrote `unsettled` into a record before any call. The
+   contradiction judge's no-call record carried a key and no `error`, so
+   it was reused as an answer for the rest of the run; it decided a
+   base-form trade for good; and the intent question it raised said a
+   judge "could not settle" the pair. A rolled-back pinned case with no
+   answered task verdict was recorded `unsettled`, and the conflict
+   reason, the set-aside question and the fixer's note each said a judge
+   had read the pair and could not settle it. In one target repository's
+   saved run, two cases that were load failures (a TypeScript test whose
+   facts the script could not read) were recorded that way, and five
+   rollbacks named an `unsettled` verdict no judge gave.
+
+   Such a case is
    unadjudicated, and an unadjudicated break is evidence neither that the
    test and the item conflict nor that they can both hold, nor that the
    implementation is hopeless (`_redrive_adjudicated` reads only verdicts
@@ -21217,9 +21249,7 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    verdict that calls the case irreconcilable, which made judging part of
    a large break contest the probe at once off JS/TS — the reading #1383
    measured as wrong — and was why the bound was all or nothing; with the
-   no-call record read as what it is, both go. A no-call `unsettled` is
-   still a question for the intent resolver (*A test the run wrote is
-   judged too*), and its `yes` still settles the case task-required. So an
+   no-call record read as what it is, both go. So an
    unadjudicated case contests nothing,
    and it withholds nothing: a probe whose open broken cases carry no
    verdict that calls one
@@ -22211,8 +22241,8 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    reconcilable by its verdicts — one a judge answered `unsettled`, or one a
    verdict leaves a regression — gets no swing and contests at once, the
    conservative outcome. A broken case with no verdict (pending past the
-   group's batch, a failed judge call, an `unsettled` no judge gave, judging
-   stopped before it) is no such verdict: it neither
+   group's batch, a failed judge call, a record no call was made for
+   (`unjudged`), judging stopped before it) is no such verdict: it neither
    blocks the swing nor contests, and the swing's `keep_pinned` names every
    open broken case, judged or not (*A pinned case no verdict reads is no
    evidence either way*, above). The verdicts still decide what is open: a
@@ -22221,8 +22251,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    `_redrive_task_required`, all-or-nothing for the task-required route (a
    case no item settles ends that route), keeps judging the rest while every
    case judged so far is `both_can_hold`, so a task-required case among them
-   is left out of the swing; it stops at the first case that is neither,
-   which contests whatever the rest say. Measured (barnacle batch, #795
+   is left out of the swing; it stops at the first case a judge answered
+   that is neither, which contests whatever the rest say, and passes over a
+   case no judge answered (*A record says whether a judge answered*). Measured (barnacle batch, #795
    round 5): a probe broke two pinned cases, the first was judged
    `both_can_hold`, the second was never judged, and the item contested —
    the swing could fire only on a single broken case.

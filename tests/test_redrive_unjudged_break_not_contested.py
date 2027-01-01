@@ -108,9 +108,10 @@ def test_a_break_past_the_judge_bound_gets_its_keep_both_swing(
 def test_an_unsettled_no_judge_gave_contests_nothing(leerie, tmp_path,
                                                      monkeypatch):
     """Within a group's batch too: the facts script reads JS/TS only, so
-    each case is recorded `unsettled` before any call — no verdict. It
-    contests nothing; the item gets its keep-both swing, whose fix keeps
-    both (#1533; it contested at once before, the reading #1383 measured as
+    each case is recorded with no call (`unjudged`, no `status`) — no
+    verdict, and pending: no judge answered it (#1543). It contests
+    nothing; the item gets its keep-both swing, whose fix keeps both
+    (#1533; it contested at once before, the reading #1383 measured as
     wrong)."""
     n = leerie._REDRIVE_CONTEST_TESTS_MAX
     w = _world(leerie, tmp_path, monkeypatch, n)
@@ -120,9 +121,12 @@ def test_an_unsettled_no_judge_gave_contests_nothing(leerie, tmp_path,
     assert first["keep_both_scheduled"] == [0]
     assert "probe_conflict" not in first and rec["contested_probes"] == []
     assert rec["contradiction_verdicts"]
-    assert all(v["status"] == "unsettled" and v["failures"]
+    assert all(v.get("unjudged") == "facts_unreadable" and "status" not in v
                and not leerie._contradiction_answered(v)
                for v in rec["contradiction_verdicts"])
+    assert first["contradiction_pending"] == sorted(first["new_failures"])
+    assert len(first["contradiction_pending"]) == n
+    assert first["contradiction_calls"] == 0
     assert not second.get("rolled_back")
     assert (w.staging / "calc.py").read_text() == KEEPS_BOTH
     assert w.st.data["delivery_gate"]["unmet_final"] == []
