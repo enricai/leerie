@@ -36,6 +36,7 @@ from pathlib import Path
 import pytest
 
 from tests.launcher_stub_run import launch, make_world, run_argv
+from tests.model_time import until
 
 HOUR_MS = 3600 * 1000
 
@@ -305,9 +306,10 @@ def _launch_and_read_argv(tmp_path: Path, env_extra: dict) -> list[str]:
                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                   stdin=subprocess.DEVNULL)
     try:
-        end = time.monotonic() + 90
-        while time.monotonic() < end and not run_argv(w):
-            time.sleep(0.1)
+        # The stub publishes its argv whole (#1571): once it is there, or
+        # the launch ended without it, it is read once.
+        until(lambda: (w["world"] / "run.argv").exists()
+              or proc.poll() is not None)
         return run_argv(w)
     finally:
         with contextlib.suppress(ProcessLookupError):
