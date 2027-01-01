@@ -67,8 +67,12 @@ def test_a_group_handed_no_item_or_case_opens_naming_what_it_was_handed(
 def test_a_kept_group_ends_with_each_target_read_on_its_commit(
         leerie, tmp_path):
     st = _state(leerie, tmp_path / "root")
+    # The swing was told to make its item's probe pass (no `targets`: the
+    # probe), and it passes on the commit: it held (DESIGN §8 *A break is
+    # blamed on what the commit changed*; #1577).
     _, end = _group(leerie, st, HANDED, {
-        "base_form_fixed": ["test_one", "test_two"]})
+        "base_form_fixed": ["test_one", "test_two"],
+        "probes_after": {"3": "pass"}})
     assert end["outcome"] == "kept"
     assert end["items"] == {
         "defect:solution-defect-0123abcd": "unknown", "check:lint": "unknown",
@@ -217,3 +221,12 @@ def test_the_final_conformer_round_handed_a_defect_names_it_and_its_fix(
     assert by[("end", "round 1")]["items"][key] == "pass"
     assert {"item": key, "from": "fail", "to": "pass"} in by[
         ("end", "round 1")]["changes"]
+
+
+def test_a_kept_group_whose_swing_target_did_not_change_reads_it_failing(
+        leerie, tmp_path):
+    """Kept, but the swing's probe still fails on the commit: what it was
+    told to change did not change, so it never reads held (#1577)."""
+    st = _state(leerie, tmp_path / "root")
+    _, end = _group(leerie, st, [KEEP_BOTH], {"probes_after": {"3": "fail"}})
+    assert end["items"] == {"keep_both:3": "fail"}

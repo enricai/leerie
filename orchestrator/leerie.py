@@ -102727,30 +102727,54 @@ def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
     return rule == "read" and readings.get(key) == n["reading"]
 
 
-def _redrive_swing_withheld(n: dict, keep_both_open: Iterable[int]
+def _redrive_swing_targets(n: dict) -> dict:
+    """What keep-both note `n`'s swing drives of its item (DESIGN §8 *A
+    break is blamed on what the commit changed*): its `targets` — the probe,
+    the item's parts — or, for a note scheduled before targets were
+    recorded, its probe alone."""
+    t = n.get("targets")
+    return t if isinstance(t, dict) else {"probe": True, "parts": []}
+
+
+def _redrive_swing_drives(k: str | None, targets: dict) -> bool:
+    """Whether a swing told `targets` drives evidence source `k` of its item:
+    the probe's source when it drives the probe, every other source — the
+    judge's parts, a ruling's lines — when it drives the item's parts."""
+    probe = k is not None and _redrive_is_probe_source(k)
+    return bool(targets.get("probe")) if probe else bool(targets.get("parts"))
+
+
+def _redrive_swing_withheld(n: dict, keep_both_open: dict[int, dict]
                             ) -> dict | None:
     """Item note `n` as a group may be handed it while its item's keep-both
-    swing is scheduled and unfinished (`keep_both_open`, the item indices of
-    the open keep-both notes): without its probe, which the swing drives,
-    and with every other source of its unmet reading — the judge's parts, a
-    ruling's lines — still driveable (DESIGN §8 *A keep-both swing before a
-    reconcilable probe is contested*; #1576) — nor its probe's evidence,
-    its `evidence` rebuilt from the other sources' own (`evidence_by`).
-    None when the probe is its
-    only source: the item waits for the swing whole. Any other note, or an
-    item with no swing open, is `n`."""
-    if n.get("kind") != "unmet_item" or n.get("item_index") not in set(
-            keep_both_open):
+    swing is scheduled and unfinished (`keep_both_open`, item index -> the
+    open swing's `_redrive_swing_targets`): without what the swing drives —
+    its probe, or its parts' sources (the judge's reading, a ruling's
+    lines), or both (`_redrive_swing_drives`) — and with every other source
+    of its unmet reading still driveable (DESIGN §8 *A keep-both swing
+    before a reconcilable probe is contested*; #1576, *A break is blamed on
+    what the commit changed*; #1577), its `evidence` rebuilt from the
+    other sources' own (`evidence_by`). None when the swing drives every
+    source: the item waits for the swing whole. Any other note, or an item
+    with no swing open, is `n`."""
+    t = keep_both_open.get(n.get("item_index")) \
+        if n.get("kind") == "unmet_item" else None
+    if t is None:
         return n
     keys = [k for k in n.get("evidence_keys") or ()
-            if not _redrive_is_probe_source(k)]
+            if not _redrive_swing_drives(k, t)]
     if not keys:
         return None
-    out = {k: v for k, v in n.items() if k != "probe"}
+    drop = {"probe"} if t.get("probe") else set()
+    if t.get("parts"):
+        drop |= {"locations", "location_owners"}
+    out = {k: v for k, v in n.items() if k not in drop}
     out["evidence_keys"] = keys
-    out["by"] = [b for b in n.get("by") or () if b != "falsifier"]
-    eb = {b: v for b, v in (n.get("evidence_by") or {}).items()
-          if b != "falsifier"}
+
+    def kept(b: str) -> bool:
+        return not (t.get("probe") if b == "falsifier" else t.get("parts"))
+    out["by"] = [b for b in n.get("by") or () if kept(b)]
+    eb = {b: v for b, v in (n.get("evidence_by") or {}).items() if kept(b)}
     out["evidence_by"] = eb
     out["evidence"] = " | ".join(eb[b] for b in out["by"] if eb.get(b))
     return out
@@ -102785,13 +102809,14 @@ def _redrive_asks(n: dict) -> list[str]:
     return [a for _k, a in _redrive_source_asks(n)]
 
 
-def _redrive_probe_asks(n: dict) -> list[str]:
-    """The asks of note `n` on its confirmed probe alone: what a keep-both
-    swing, which drives that probe and nothing else, answers of its item
-    (DESIGN §8 *A keep-both swing before a reconcilable probe is
-    contested*; #1576)."""
+def _redrive_swing_asks(n: dict, targets: dict) -> list[str]:
+    """The asks of item note `n` on the sources a keep-both swing told
+    `targets` drives (`_redrive_swing_drives`): what its turn answers of its
+    item — its probe's, its parts' or both (DESIGN §8 *A keep-both swing
+    before a reconcilable probe is contested*; #1576, *A break is blamed on
+    what the commit changed*; #1577)."""
     return [a for k, a in _redrive_source_asks(n)
-            if k is not None and _redrive_is_probe_source(k)]
+            if _redrive_swing_drives(k, targets)]
 
 
 def _redrive_own_note(n: dict, members: list[str]) -> dict:
@@ -102872,8 +102897,8 @@ def _redrive_record_turn(ge: dict, live: list[dict],
     (`_redrive_source_asks`; #1576): a confirmed probe's ask only by that
     probe passing on the commit, a reading's by the turn unless its key was
     left untried — a passing probe answers no other source. A keep-both
-    swing's turn answers its item's probe asks alone (`item_asks`,
-    `_redrive_probe_asks`). A note one of whose answer keys — a
+    swing's turn answers the asks of the sources it drives alone
+    (`item_asks`, `_redrive_swing_asks`). A note one of whose answer keys — a
     defect's key, an item's answer keys — is in `run_test` (the group's
     `in_run_test` answers that are a question,
     `_redrive_run_test_answer_keys`) answers nothing: that answer is the
@@ -114496,22 +114521,103 @@ def _redrive_base_form_unkept(rec: dict, rnd: int, group: int,
             d["outcome"] = d["attempts"][-1].get("outcome")
 
 
-def _keep_both_key(item_index: object, cases: Iterable[str]) -> str:
+def _keep_both_key(item_index: object, cases: Iterable[str],
+                   parts: Iterable[dict] = ()) -> str:
     """The key of an item's keep-both swing for one set of cases to keep
-    (`keep_pinned`): its `keep_both_case` note's and its `keep_both_driven`
-    record's. The set is in the key because the key is what a turn closes
-    (`_redrive_asks`): a new set's swing under the item's old key would read
-    as answered by the old swing's turn and never be driven (DESIGN §8 *A
-    keep-both swing before a reconcilable probe is contested*)."""
-    digest = hashlib.sha256(
-        "\n".join(sorted({str(c) for c in cases})).encode()).hexdigest()
+    (`keep_pinned`) and the changed parts it is told to change (`parts`):
+    its `keep_both_case` note's and its `keep_both_driven` record's. Both are
+    in the key because the key is what a turn closes (`_redrive_asks`): a
+    new set's swing, or one told to change other lines, under the item's old
+    key would read as answered by the old swing's turn and never be driven
+    (DESIGN §8 *A keep-both swing before a reconcilable probe is
+    contested*, *A break is blamed on what the commit changed*). A swing
+    with no part target keeps the key it always had."""
+    text = "\n".join(sorted({str(c) for c in cases}))
+    cites = sorted({f"{c.get('path')}:{c.get('line_start')}-"
+                    f"{c.get('line_end')}:{c.get('quote')}"
+                    for p_ in parts for c in p_.get("cites") or []
+                    if isinstance(c, dict)})
+    if cites:
+        text += "\n" + "\n".join(cites)
+    digest = hashlib.sha256(text.encode()).hexdigest()
     return f"keep_both:{item_index}:{digest[:12]}"
+
+
+def _cites_changed(git_args: list[str], pre: str, post: str,
+                   cites: Iterable[object]) -> bool:
+    """Whether the commit range `pre..post` changed the lines one of
+    `cites` quotes (DESIGN §8 *A break is blamed on what the commit
+    changed*; #1577), in the repository `git_args` names: the citation's
+    quote located in its file at `pre` (`_quote_span`, around its
+    `line_start`..`line_end` first, then the whole file — a cited number
+    drifts as the file changes) overlapping a changed run of
+    `_diff_hunks(pre, post)`, or lines added strictly inside it. Typed paths,
+    numbers and quotes only; a quote not in its file at `pre` was not there
+    to change."""
+    for c in cites:
+        if not isinstance(c, dict) or not c.get("path") \
+                or not str(c.get("quote") or "").strip():
+            continue
+        path = str(c["path"])
+        r = subprocess.run(["git", *git_args, "show", f"{pre}:{path}"],
+                           capture_output=True, check=False)
+        if r.returncode != 0:
+            continue
+        lines = r.stdout.decode("utf-8", "replace").split("\n")
+        ls, le = c.get("line_start"), c.get("line_end")
+        lo = ls - 1 if isinstance(ls, int) and ls > 0 else 0
+        hi = le if isinstance(le, int) and le > lo else lo + 1
+        span = _quote_span(lines, _delivery_cite_norm(str(c["quote"])),
+                           lo, hi)
+        if span is None:
+            continue
+        first, last = span[0] + 1, span[1]
+        for old, n_old, _new, _n_new in (
+                _diff_hunks(git_args, pre, post, path) or []):
+            if (first <= old < last if n_old == 0
+                    else old <= last and old + n_old - 1 >= first):
+                return True
+    return False
+
+
+def _redrive_parts_changed(repo: str | Path, pre: str, post: str,
+                           parts: dict) -> dict:
+    """Each key of `parts` (an item index, or a keep-both note's key) ->
+    those of its unmet parts whose cited lines the commit range `pre..post`
+    changed (`_cites_changed`); a key with none is left out (DESIGN §8 *A
+    break is blamed on what the commit changed*; #1577)."""
+    if not pre or not post or pre == post:
+        return {}
+    git_args = _git_at(repo)
+    out: dict = {}
+    for i, ps in parts.items():
+        got = [p_ for p_ in ps if isinstance(p_, dict)
+               and _cites_changed(git_args, pre, post, p_.get("cites") or [])]
+        if got:
+            out[i] = got
+    return out
+
+
+def _redrive_group_parts(ge: dict, live: list[dict]) -> dict[int, list[dict]]:
+    """item index -> the unmet parts a group was handed of the item: its
+    `handed_parts` (the item's note on a reading) and each live
+    `keep_both_case` note's `unmet_parts`."""
+    out: dict[int, list[dict]] = {}
+    for k, ps in (ge.get("handed_parts") or {}).items():
+        if ps:
+            out[int(k)] = list(ps)
+    for n in live:
+        if n.get("kind") == "keep_both_case" and n.get("unmet_parts") \
+                and isinstance(n.get("item_index"), int):
+            out.setdefault(n["item_index"], list(n["unmet_parts"]))
+    return out
 
 
 def _redrive_keep_both_spent(rec: dict, item_index: int,
                              cases: Iterable[str]) -> bool:
     """Whether item `item_index`'s swing for `cases` is spent: a finished
-    attempt (not `interrupted`) of one of the item's `keep_both_driven`
+    attempt (not `interrupted`, nor `no_change`) of one of the item's
+    `keep_both_driven`
     records was told to keep every one of them (the attempt's `keep_pinned`,
     else its record's). Read by content, never by key, so a record a resumed
     run wrote under an older key reads the same (DESIGN §8 *A keep-both
@@ -114521,7 +114627,9 @@ def _redrive_keep_both_spent(rec: dict, item_index: int,
         if not isinstance(d, dict) or d.get("item_index") != item_index:
             continue
         for a in d.get("attempts") or []:
-            if a.get("outcome") == "interrupted":
+            # A swing that changed nothing tried nothing: it spends no set
+            # (DESIGN §8 *A break is blamed on what the commit changed*).
+            if a.get("outcome") in ("interrupted", "no_change"):
                 continue
             kept = a.get("keep_pinned", d.get("keep_pinned")) or []
             if want <= {str(c) for c in kept}:
@@ -114588,11 +114696,19 @@ def _redrive_contest_items(rec: dict, items: Iterable[int],
 def _redrive_keep_both_schedule(rec: dict, live: list[dict],
                                 probe_fixed: Iterable[int],
                                 pinned: list[dict], *, rnd: int,
-                                gi: int) -> set[int]:
-    """Schedule one escalated keep-both swing for each probe item whose
-    made-to-pass probe broke pinned cases no verdict calls irreconcilable
-    (DESIGN §8 *A keep-both swing before a reconcilable probe is
-    contested*): every verdict this group's `_redrive_task_required`
+                                gi: int,
+                                parts: dict[int, list[dict]] | None = None,
+                                handed: dict[int, list[dict]] | None = None
+                                ) -> set[int]:
+    """Schedule one escalated keep-both swing for each item the rolled-back
+    commit changed — its probe made to pass (`probe_fixed`, a probe failing
+    on the group's start), or its unmet parts whose cited lines it changed
+    (`parts`, item index -> those parts) — whose change broke pinned cases
+    no verdict calls irreconcilable (DESIGN §8 *A keep-both swing before a
+    reconcilable probe is contested*, *A break is blamed on what the commit
+    changed*; `handed`, item index -> every unmet part the group was handed
+    of the item, `_redrive_group_parts`): every verdict this group's
+    `_redrive_task_required`
     recorded for the item on a case still in question
     (`_redrive_adjudicated`) is `both_can_hold`. A case with no verdict
     blocks nothing — it is no evidence either way (DESIGN §8 *A pinned case
@@ -114607,19 +114723,32 @@ def _redrive_keep_both_schedule(rec: dict, live: list[dict],
     no second one; any other set gets its own. Returns the item indices
     scheduled, which the contest skips this round. The group is still
     rolled back: a scheduled item is re-offered next round as an escalated
-    `keep_both_case` note, never kept with a pinned case broken."""
+    `keep_both_case` note, never kept with a pinned case broken. The note
+    is told what to change (`targets`: the probe, when it was made to pass;
+    the changed parts) and carries the item whole — its unmet parts and its
+    evidence, a ruling's decision with it. A key whose swing finished
+    without changing the tree is not scheduled again: that ask's turn is
+    taken."""
+    parts = parts or {}
+    handed = handed or {}
+    made = set(probe_fixed)
+    # Any note of the item: one with no shown probe is swung on its parts
+    # alone.
     by_item = {n["item_index"]: n for n in live
-               if n.get("kind") == "unmet_item"
-               and isinstance(n.get("probe"), dict)
+               if n.get("kind") in ("unmet_item", "keep_both_case")
                and isinstance(n.get("item_index"), int)}
     open_items = {n["item_index"] for n in _redrive_keep_both_open(rec)}
     scheduled: set[int] = set()
-    for i in probe_fixed:
+    for i in sorted(made | set(parts)):
         src = by_item.get(i)
         if src is None or i in open_items:
             continue
-        if any(v.get("status") != "both_can_hold"
-               for v in _redrive_adjudicated(rec, i, pinned)):
+        # A verdict judges a probe against a case: only an item whose probe
+        # the commit made pass has one to read. One changed only through its
+        # parts has none (DESIGN §8 *A break is blamed on what the commit
+        # changed*).
+        if i in made and any(v.get("status") != "both_can_hold"
+                             for v in _redrive_adjudicated(rec, i, pinned)):
             continue
         # A case the item wins over (`_contradiction_rule`) is no case
         # to keep (DESIGN §8 *"Both can hold" does not keep a
@@ -114630,12 +114759,23 @@ def _redrive_keep_both_schedule(rec: dict, live: list[dict],
         keep = sorted({str(c.get("id")) for c in pinned} - won)
         if _redrive_keep_both_spent(rec, i, keep):
             continue
+        changed = list(parts.get(i) or [])
+        key = _keep_both_key(i, keep, changed)
+        if any(a.get("outcome") == "no_change" for a in (
+                (rec.get("keep_both_driven") or {}).get(key) or {}
+                ).get("attempts") or []):
+            continue
         rec.setdefault("keep_both_open", []).append({
-            "kind": "keep_both_case", "key": _keep_both_key(i, keep),
+            "kind": "keep_both_case", "key": key,
             "escalation": True,
             "item_index": i, "item": src.get("item"),
             "claimed_by": list(src.get("claimed_by") or []),
-            "probe": src["probe"], "evidence": src.get("evidence"),
+            **({"probe": src["probe"]} if isinstance(src.get("probe"), dict)
+               else {}),
+            "evidence": src.get("evidence"),
+            "unmet_parts": list(handed.get(i) or src.get("unmet_parts")
+                                or changed),
+            "targets": {"probe": i in made, "parts": changed},
             "keep_pinned": keep, "round": rnd, "group": gi})
         scheduled.add(i)
     return scheduled
@@ -114662,29 +114802,48 @@ def _redrive_keep_both_attempt(rec: dict, notes: list[dict], *, rnd: int,
 
 def _redrive_keep_both_settled(rec: dict, notes: list[dict],
                                ge: dict) -> None:
-    """What a keep-both swing came to, bounding its set of cases to it:
-    `kept` (the probe passed and no pinned case broke — the group was not
-    voided on a conflict), else `not_kept`. Either way the attempt is
-    finished, so its set is spent (`_redrive_keep_both_spent`): a later
-    break of cases it was told to keep gets no swing again, and contests
-    only on a verdict that calls one irreconcilable
-    (`_redrive_contest_items`)."""
+    """What a keep-both swing came to: `no_change` when its group left the
+    tree as it was — finished, so the note is open no more, but it tried
+    nothing and spends no set (DESIGN §8 *A break is blamed on what the
+    commit changed*) — else `kept` when what it was told to change changed
+    and no pinned case broke (`_redrive_keep_both_kept`), else `not_kept`.
+    A `kept` or `not_kept` attempt spends its set
+    (`_redrive_keep_both_spent`): a later break of cases it was told to keep
+    gets no swing again, and contests only on a verdict that calls one
+    irreconcilable (`_redrive_contest_items`)."""
     for n in notes:
         d = rec.setdefault("keep_both_driven", {}).setdefault(n["key"], {
             "item_index": n["item_index"],
             "keep_pinned": list(n.get("keep_pinned") or []),
             "attempts": [{}]})
         a = d["attempts"][-1]
-        a["outcome"] = "kept" if _redrive_keep_both_kept(ge) else "not_kept"
+        a["outcome"] = ("no_change" if ge.get("no_change")
+                        else "kept" if _redrive_keep_both_kept(n, ge)
+                        else "not_kept")
         d["outcome"] = a["outcome"]
 
 
-def _redrive_keep_both_kept(ge: dict) -> bool:
-    """Whether a group's keep-both swing held: its probe passed and no
-    pinned case broke — the group was neither rolled back nor voided on a
-    conflict, a new failure or a changed base form."""
-    return not (ge.get("rolled_back") or ge.get("probe_conflict")
-                or ge.get("new_failures") or ge.get("base_form_changed"))
+def _redrive_keep_both_kept(n: dict, ge: dict) -> bool:
+    """Whether keep-both note `n`'s swing held in its group `ge`: the group
+    changed the tree and was neither rolled back nor voided on a conflict,
+    a new failure or a changed base form, and what the swing was told to
+    change changed on the tree it leaves (DESIGN §8 *A break is blamed on
+    what the commit changed*): its probe passes there when it was told to
+    make it pass, and its changed parts' lines changed over the group's
+    commit (`keep_both_changed`) when it was told to change them. A note
+    with no `targets` (scheduled before they were recorded) was told to make
+    its probe pass."""
+    if ge.get("no_change") or ge.get("rolled_back") \
+            or ge.get("probe_conflict") or ge.get("new_failures") \
+            or ge.get("base_form_changed"):
+        return False
+    t = n.get("targets") if isinstance(n.get("targets"), dict) else {
+        "probe": True, "parts": []}
+    if t.get("probe") and (ge.get("probes_after") or {}).get(
+            str(n.get("item_index"))) != "pass":
+        return False
+    return not t.get("parts") or n.get("key") in (
+        ge.get("keep_both_changed") or ())
 
 
 def _redrive_defects_unkept(rec: dict) -> None:
@@ -116908,12 +117067,36 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                           [:_REDRIVE_CASES_MAX]})
         elif k == "keep_both_case":
             p_ = n.get("probe") if isinstance(n.get("probe"), dict) else {}
-            shown.append({"kind": k, "item": n.get("item"),
-                          "probe": {"test_file": p_.get("file"),
-                                    "failing_case": p_.get("case_name"),
-                                    "why_it_fails": p_.get("reason")},
-                          "keep_pinned": list(n.get("keep_pinned") or [])
-                          [:_REDRIVE_CASES_MAX]})
+            # The item whole, as its own note hands it, and what the commit
+            # that broke the pinned cases changed of it — the swing's
+            # targets (DESIGN §8 *A break is blamed on what the commit
+            # changed*; #1577). A note scheduled before targets were
+            # recorded was told to make its probe pass.
+            t_ = (n["targets"] if isinstance(n.get("targets"), dict)
+                  else {"probe": True, "parts": []})
+            e_ = {"kind": k, "item": n.get("item")}
+            if n.get("evidence"):
+                e_["evidence"] = str(n["evidence"])[:_REDRIVE_EVIDENCE_MAX]
+            if n.get("unmet_parts"):
+                e_["unmet_parts"] = [
+                    {"requirement": x.get("requirement"),
+                     "cites": [{c_: c.get(c_) for c_ in (
+                         "path", "line_start", "line_end", "quote")}
+                         for c in x.get("cites") or []
+                         if isinstance(c, dict)]}
+                    for x in n["unmet_parts"] if isinstance(x, dict)]
+            e_["change"] = {
+                "make_probe_pass": bool(t_.get("probe")),
+                "change_lines_of": [x.get("requirement")
+                                    for x in t_.get("parts") or []
+                                    if isinstance(x, dict)]}
+            if p_:
+                e_["probe"] = {"test_file": p_.get("file"),
+                               "failing_case": p_.get("case_name"),
+                               "why_it_fails": p_.get("reason")}
+            e_["keep_pinned"] = list(n.get("keep_pinned") or []
+                                     )[:_REDRIVE_CASES_MAX]
+            shown.append(e_)
     parts = [
         f"DELIVERY RE-DRIVE (round {rnd}). Your work and your "
         "siblings' work are already integrated on this tree (your cwd). The "
@@ -116938,12 +117121,15 @@ def _redrive_note(notes: list[dict], *, rnd: int,
         "pass as the original test wrote them while every required item of "
         "the task stays met, restoring the pinned behaviour wherever the "
         "task does not need it changed (restoring an original case in "
-        "the test file is allowed). kind=keep_both_case means a required "
-        "item's probe (shown with the entry) was made to pass on an earlier "
-        "attempt and doing so broke the listed `keep_pinned` case(s) of an "
-        "existing test, and no judge found that both cannot hold together: "
-        "this is the escalated swing to deliver both. Make the probe pass by "
-        "fixing the item in the production code AND keep every `keep_pinned` "
+        "the test file is allowed). kind=keep_both_case means an earlier "
+        "attempt at a required item changed what its `change` names — made "
+        "its probe (shown with the entry) pass, and/or changed the cited "
+        "lines of the unmet parts named in `change_lines_of` — and doing so "
+        "broke the listed `keep_pinned` case(s) of an existing test, and no "
+        "judge found that both cannot hold together: this is the escalated "
+        "swing to deliver both. Carry out that change — every one of the "
+        "item's `unmet_parts`, as its `evidence` and any ruling in it "
+        "decide — in the production code AND keep every `keep_pinned` "
         "case "
         "passing exactly as its test already wrote it — an implementation "
         "that branches on the inputs each case actually supplies can satisfy "
@@ -120122,6 +120308,19 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             if probes_after:
                 ge["probes_after"] = {str(i): v for i, v
                                       in sorted(probes_after.items())}
+            # What each live keep-both swing was told to change of its
+            # item's lines, changed on this commit (DESIGN §8 *A break is
+            # blamed on what the commit changed*; #1577): read by
+            # `_redrive_keep_both_kept`.
+            kb_told = {n["key"]: n["targets"]["parts"] for n in kb_live
+                       if isinstance(n.get("targets"), dict)
+                       and n["targets"].get("parts")}
+            if kb_told:
+                ch = await _off_loop(_redrive_parts_changed, _run_repo(st),
+                                     pre_sha, post_sha, kb_told)
+                ge["keep_both_changed"] = sorted(
+                    k for k, ps in kb_told.items()
+                    if len(ch.get(k) or ()) == len(ps))
             H1 = None
             held_res: list[dict] = []
             if held_mode:
@@ -120254,9 +120453,47 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             # one (`_redrive_break_note`).
             run_written = {str(c["id"]): str(c.get("file") or "")
                            for c in breaks if c.get("form") == "run"}
-            # Only a passing probe can be contested by what it
-            # broke; a set case's break is the trade rule's.
-            pinned = breaks if probe_fixed else []
+            # A break is blamed on what the commit changed of an item
+            # (DESIGN §8 *A break is blamed on what the commit changed*;
+            # #1577): a probe it made pass — passing here, not on its start
+            # (a start with no verdict is no evidence it passed) — or an
+            # unmet part whose cited lines it changed. A probe that already
+            # passed on the start held beside the pinned case there: no
+            # side, never judged, contested, withdrawn or swung for.
+            probe_made: list[int] = []
+            parts_changed: dict[int, list[dict]] = {}
+            group_parts = _redrive_group_parts(ge, live)
+            if breaks and probe_fixed:
+                before = await _redrive_step(
+                    st, rec, vrec, "probes_before", post_sha,
+                    lambda: _redrive_probe_verdicts(
+                        st, caps, staging,
+                        [p_ for p_ in probe_sets
+                         if p_["item_index"] in probe_fixed],
+                        f"redrive-r{rnd}g{gi}-probes-before", rev=pre_sha),
+                    decode=_redrive_probe_verdicts_decoded)
+                probe_made = [i for i in probe_fixed
+                              if before.get(i) != "pass"]
+            if breaks and group_parts:
+                parts_changed = await _off_loop(
+                    _redrive_parts_changed, _run_repo(st), pre_sha,
+                    post_sha, group_parts)
+            # On record for the commit the verdict is read on: a follow-up's
+            # commit decides them again.
+            passed_before = sorted(set(probe_fixed) - set(probe_made)
+                                   if breaks and probe_fixed else ())
+            if passed_before:
+                ge["probes_passing_before"] = passed_before
+            else:
+                ge.pop("probes_passing_before", None)
+            if parts_changed:
+                ge["parts_changed"] = {
+                    str(i): ps for i, ps in sorted(parts_changed.items())}
+            else:
+                ge.pop("parts_changed", None)
+            # Only an item the commit changed can be contested or swung for
+            # by what it broke; a set case's break is the trade rule's.
+            pinned = breaks if probe_made or parts_changed else []
             # Every case some verdict settled task-required (`found`) — the
             # run's one task-required set first, settled before the group's
             # judge is asked: not judged again against its probes, kept by
@@ -120268,7 +120505,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                                                newv.get("base_form"))
             found: dict[str, dict] = dict(held)
             settled: dict[str, dict] = {}
-            if breaks and (probe_fixed or set_sides):
+            if breaks and (probe_made or set_sides):
                 # Every case is judged against every probe the group was
                 # handed, a keep-both swing's too: a verdict is the pair's,
                 # whichever note handed the probe, and a swing breaks the
@@ -120277,7 +120514,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 shown_probes = {
                     n["item_index"]: n["probe"] for n in live
                     if n["kind"] in ("unmet_item", "keep_both_case")
-                    and n.get("item_index") in probe_fixed
+                    and n.get("item_index") in probe_made
                     and isinstance(n.get("probe"), dict)}
                 async def task_required() -> dict:
                     try:
@@ -120856,7 +121093,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             weighed, contested_ = _redrive_weighed_verdicts(
                 rec, {*(newv.get("new") or ()),
                       *(newv.get("base_form_changed") or ())},
-                {"probe": probe_fixed,
+                {"probe": probe_made,
                  "set": [s_["set_case"] for s_ in set_sides]})
             rows = _redrive_open_breaks(newv, await _off_loop(
                 _redrive_pinned_breaks, _run_repo(st), _diff_base(st) or "",
@@ -120877,7 +121114,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 back = {"kind": "broken", "record": "broken_case_reasks",
                         "entry": {"post_sha": post_sha,
                                   "cases": sorted(ids),
-                                  "made_pass": list(probe_fixed),
+                                  "made_pass": list(probe_made),
                                   "fixed_cases": sorted(v["fixed_cases"])},
                         "why": f"its commit broke {len(ids)} test case(s)",
                         "note": _broken_case_reask_note(
@@ -120965,7 +121202,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 # once the rollback lands (DESIGN §8 *A probe the
                 # task does not ask for is withdrawn*).
                 withdrawn = _redrive_withdraw_probes(
-                    st, rec, probe_fixed, pinned, probe_sets,
+                    st, rec, probe_made, pinned, probe_sets,
                     rnd=rnd, gi=gi)
                 if withdrawn:
                     ge["probe_withdrawn"] = sorted(withdrawn)
@@ -120977,7 +121214,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                             "not ask for what it asserts; not "
                             "contested, the item is re-judged "
                             "without it")
-                live_fixed = [i for i in probe_fixed
+                live_fixed = [i for i in probe_made
                               if i not in withdrawn]
                 # A probe whose made-to-pass form broke pinned cases
                 # no verdict calls irreconcilable gets one escalated
@@ -120991,16 +121228,21 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 # swing is the next round's escalated
                 # `keep_both_case` note on opus/high.
                 kb_sched = _redrive_keep_both_schedule(
-                    rec, live, live_fixed, open_pinned, rnd=rnd, gi=gi)
+                    rec, live, live_fixed, open_pinned, rnd=rnd, gi=gi,
+                    parts={i: ps for i, ps in parts_changed.items()
+                           if i not in withdrawn},
+                    handed=group_parts)
                 if kb_sched:
                     ge["keep_both_scheduled"] = sorted(kb_sched)
                     _save()
                     for i in sorted(kb_sched):
-                        log(f"  delivery re-drive r{rnd} g{gi}: probe "
-                            f"of item {i} broke pinned case(s) no "
-                            "verdict calls irreconcilable — one "
-                            "keep-both swing scheduled on opus/high, "
-                            "not contested")
+                        log(f"  delivery re-drive r{rnd} g{gi}: its "
+                            f"change of item {i} ("
+                            + ("probe made to pass" if i in live_fixed
+                               else "cited lines of its unmet parts")
+                            + ") broke pinned case(s) no verdict calls "
+                            "irreconcilable — one keep-both swing "
+                            "scheduled on opus/high, not contested")
                 rest = [i for i in live_fixed if i not in kb_sched]
                 contest = _redrive_contest_items(rec, rest, open_pinned)
                 for i in rest:
@@ -121412,7 +121654,8 @@ def _redrive_group_items(live: list[dict], failing: dict | None,
             out[n["key"]] = ("pass" if kept and set(n["cases"]) <= fixed
                              else "fail")
         elif kind == "keep_both_case":
-            out[n["key"]] = ("pass" if kept and _redrive_keep_both_kept(ge)
+            out[n["key"]] = ("pass" if kept
+                             and _redrive_keep_both_kept(n, ge)
                              else "fail")
     return out
 
@@ -123398,7 +123641,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # one.
                 if current is None:
                     current = await current_notes()
-                kb_open = {n["item_index"] for n in current.values()
+                kb_open = {n["item_index"]: _redrive_swing_targets(n)
+                           for n in current.values()
                            if n["kind"] == "keep_both_case"}
                 readings_now = {k: n["reading"] for k, n in current.items()}
                 answered = _redrive_answered(rec, at, cap, rnd)
@@ -123484,7 +123728,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     if n["kind"] == "keep_both_case" and (
                             it := current.get(f"item-{n['item_index']}")):
                         n["item_asks"] = {
-                            a: it["reading"] for a in _redrive_probe_asks(it)}
+                            a: it["reading"] for a in _redrive_swing_asks(
+                                it, _redrive_swing_targets(n))}
                 # A pair a rollback earlier in this round recorded is read at
                 # the group's start (rule 8; #1001).
                 live = [x for x in (_redrive_defect_note_paired(rec, n)

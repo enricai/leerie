@@ -9686,11 +9686,37 @@ Where it runs:
   no swing and contests nothing), a
   probe whose made-to-pass form broke pinned cases no verdict calls
   irreconcilable is not contested at once (DESIGN §8 *A pinned case no
-  verdict reads is no evidence either way*):
-  `_redrive_keep_both_schedule(rec, live, probe_fixed, pinned, *, rnd, gi)`
-  (pure) reads the verdicts this group's `_redrive_task_required` recorded
-  (`delivery_redrive.contradiction_verdicts`), and for each `probe_fixed`
-  item for which no verdict on its broken pinned cases (`pinned` is the
+  verdict reads is no evidence either way*). What the group's commit
+  changed of each item decides which items are sides of its break (DESIGN §8
+  *A break is blamed on what the commit changed*; #1577): `probe_made`, the
+  items whose probe reads `pass` in `probes_after` and not `pass` on the
+  group's start (the step `probes_before`, `_redrive_probe_verdicts(rev=
+  pre_sha)` over the probes passing after, recorded as a step at `post_sha`
+  and run only when the commit broke a case), and `parts_changed =
+  _redrive_parts_changed(repo, pre_sha, post_sha, parts)` (`parts`: item
+  index -> handed unmet parts, `ge["handed_parts"]` and each live
+  `keep_both_case` note's `unmet_parts`; a part is changed when
+  `_cites_changed(git_args, pre, post, cites)` — pure over git: a citation's
+  quote located in its file at `pre` by `_quote_span` around
+  `line_start`..`line_end`, then the whole file, overlapping a changed run of
+  `_diff_hunks(pre, post)`, an insertion strictly inside the span included —
+  names one of its cites; a quote not found at `pre` is not changed).
+  Both are on record for the commit the verdict is read on —
+  `ge["probes_passing_before"]` (the items of `probe_fixed` not in
+  `probe_made`) and `ge["parts_changed"]` (`str(item index)` -> parts), each
+  popped when empty, so a follow-up's commit decides them again.
+  `pinned` is the group's breaks only when either is non-empty; the judge
+  (`shown_probes`), `_redrive_withdraw_probes`, `_redrive_weighed_verdicts`'
+  probe sides, the contest and the hand-back's `made_pass` read
+  `probe_made` alone (the progress accounting keeps `probe_fixed`, every
+  probe passing after).
+  `_redrive_keep_both_schedule(rec, live, probe_made, pinned, *, rnd, gi,
+  parts=parts_changed)` (pure) reads the verdicts this group's
+  `_redrive_task_required` recorded
+  (`delivery_redrive.contradiction_verdicts`), and for each item of
+  `probe_made` or `parts` — an item of `parts` alone reads no verdict (a
+  verdict judges a probe against a case, and its probe is no side) — for
+  which, when it is in `probe_made`, no verdict on its broken pinned cases (`pinned` is the
   group's `open_pinned`: a case some verdict settled task-required is not
   one) that `_redrive_adjudicated` keeps is other than `both_can_hold` — a
   verdict with an `error` is none, one settling its case task-required is
@@ -9699,16 +9725,25 @@ Where it runs:
   stopped, an `unsettled` no judge gave) blocks nothing — whose set of cases to keep is not spent
   (`_redrive_keep_both_spent(rec, i, keep_pinned) -> bool`, pure: some
   `keep_both_driven` record with `item_index == i` holds a finished attempt
-  — not `interrupted` — whose `keep_pinned`, the attempt's own or else the
+  — not `interrupted` nor `no_change` — whose `keep_pinned`, the attempt's own or else the
   record's, contains every case of the set; read by content, so a record
   under a resumed run's older key reads the same) and with no swing of the
   item still open (a note in `_redrive_keep_both_open(rec)` with that
-  `item_index`), appends a `keep_both_case`
+  `item_index`), and whose key has no attempt that finished `no_change`
+  (that ask's turn is taken), appends a `keep_both_case`
   note to `delivery_redrive.keep_both_open` — `{kind, key:
-  _keep_both_key(i, keep_pinned) ("keep_both:<i>:<12 hex digits of the
-  SHA-256 of the sorted case ids, newline-joined>"), escalation: True,
+  _keep_both_key(i, keep_pinned, parts) ("keep_both:<i>:<12 hex digits of the
+  SHA-256 of the sorted case ids, newline-joined>", then, only when `parts`
+  is non-empty, a newline and each changed part's cites as sorted
+  `path:line_start-line_end:quote` lines — a swing with no part target keeps
+  the key it always had), escalation: True,
   item_index, item,
-  claimed_by, probe, evidence, keep_pinned: [case id,…], round, group}` (`keep_pinned` every open
+  claimed_by, probe (only when the item's note shows one: an item with none
+  is swung on its parts alone, and its note renders no `probe`), evidence,
+  unmet_parts, targets: {probe: bool, parts:
+  [part,…]}, keep_pinned: [case id,…], round, group}` (`unmet_parts` every
+  part handed to the item, `targets.probe` whether the item is in
+  `probe_made`, `targets.parts` its changed parts; `keep_pinned` every open
   pinned case, judged or not, without a case
   whose verdict `_contradiction_rule` made task-required: the item wins
   over it, DESIGN §8 *"Both can hold" does not keep a run-written case
@@ -9734,27 +9769,45 @@ Where it runs:
   `effort = EFFORT_KEEP_BOTH_ESCALATION`. `_redrive_keep_both_attempt`
   records the attempt `interrupted` before the drive, with the note's
   `keep_pinned`;
-  `_redrive_keep_both_settled` marks it `kept` (no rollback / conflict /
-  new failure / base-form change: `_redrive_keep_both_kept(ge)`, which the
-  round ledger's end reads too) or `not_kept` after, spending the set —
+  `_redrive_keep_both_settled` marks it `no_change` when the group left the
+  tree as it was (`ge["no_change"]`: finished, so the note is open no more
+  and the item is back on the normal path, but no set is spent), else
+  `kept` when `_redrive_keep_both_kept(n, ge)` — no rollback / conflict /
+  new failure / base-form change, not `no_change`, and every target changed
+  on the tree it leaves: `targets.probe` reads `pass` in `ge["probes_after"]`,
+  and the note's key is in `ge["keep_both_changed"]` when `targets.parts` is
+  non-empty (the keys of the group's live keep-both notes every one of whose
+  target parts `_cites_changed` over the group's `pre_sha`..`post_sha`,
+  recorded before the verdict's rollback decision); the round ledger's end
+  reads the same predicate — or `not_kept` after, spending the set —
   a later break whose cases that swing was told to keep gets no swing again,
   and contests only on a verdict that calls a case irreconcilable. Until
-  then its item's `unmet_item` note is handed to no group with its probe:
-  `_redrive_swing_withheld(n, keep_both_open) -> dict | None` gives it
-  without `probe`, its probe evidence keys, `falsifier` in `by` and the
-  probe's evidence — `evidence` rebuilt from the note's `evidence_by` (each
-  of its sources' own evidence, which `_redrive_item_notes` carries) — and
-  None (it waits whole) when its probe was its only source. So no other
-  group can contest the item first, while its judge parts and a ruling's
-  lines stay driveable (#1576). A swing's turn answers its item's probe
-  asks alone (`item_asks = {ask: reading}` over `_redrive_probe_asks` of
-  the item's current note; *Turns taken* below). The swing draws on no owner's
+  then its item's `unmet_item` note is handed to no group with what the
+  swing drives (`_redrive_swing_targets(n) -> dict`: the note's `targets`,
+  or `{probe: True, parts: []}` for one recorded before them;
+  `_redrive_swing_drives(k, targets) -> bool`: a probe source `k` when
+  `targets.probe`, any other source when `targets.parts` is non-empty):
+  `_redrive_swing_withheld(n, keep_both_open) -> dict | None`
+  (`keep_both_open`: item index -> the open swing's targets) gives it
+  without the evidence keys the swing drives — with the probe, `probe` and
+  `falsifier` in `by`; with the parts, `locations`, `location_owners` and
+  every other `by` entry — `evidence` rebuilt from the note's `evidence_by`
+  (each of its sources' own evidence, which `_redrive_item_notes` carries),
+  and None (it waits whole) when the swing drives every source. So no other
+  group can contest the item first, while the sources the swing does not
+  drive stay driveable (#1576, #1577). A swing's turn answers the asks of
+  the sources it drives alone (`item_asks = {ask: reading}` over
+  `_redrive_swing_asks(it, targets)` of the item's current note; *Turns
+  taken* below). The swing draws on no owner's
   `subtask_redrive_rounds`: the group is admitted while `_redrive_time_left`
   (`escalation_swing`, DESIGN §8 rule 8's second exception). The swing's item joins `routed_items`, so the
   round's `_redrive_recheck_items` re-reads it: a kept swing credits the item
   met in that round rather than leaving it to a wasted next round. `_redrive_
-  note` renders the note as `{kind, item, probe: {test_file, failing_case,
-  why_it_fails}, keep_pinned}` and adds its sentence to the kinds paragraph.
+  note` renders the note as `{kind, item, evidence, unmet_parts:
+  [{requirement, cites: [{path, line_start, line_end, quote}]}], change:
+  {make_probe_pass: bool, change_lines_of: [requirement,…]}, probe:
+  {test_file, failing_case, why_it_fails}, keep_pinned}` (evidence capped
+  at `_REDRIVE_EVIDENCE_MAX`) and adds its sentence to the kinds paragraph.
 - **The tree that ships** — `_check_existing_behaviour` (above).
   `_decide_outcome` adds `_base_form_reason(existing_behaviour.changed)` to
   the reasons when it is non-empty, followed by
@@ -11479,7 +11532,7 @@ Where each round opens and settles:
 | `conformer` | `<sid> round <n>` | after its start is measured and the round is needed | the next round's start or the loop's end (`_settle_round`) | `_axis_verdicts`: `axis:<name>` → `pass` \| `fail` \| `unmeasured`, pre then post |
 | `final conformer` | `round <n>` | same (taken over by `_resume_round` when its `_round_record` holds a `worker`) | `_end_round`, as the round ends, before its record is dropped | `_final_round_targets`: `_axis_verdicts` plus each target its prompt is handed at `fail` — `item:<i>` (`unmet_required_items`), `defect:<key>` (the previous round's `_actionable_solution_defects`, `handed_defects`), `check:<id>` (`ci_unmet`), `base-form:<file>` (`base_form`, `_final_base_form_notes`); at the end (`after`, `round_after`: what the round's own commit still shows, by kind), axes post, a defect `fail` while the round's own result still names it actionable, a check while `ci_unmet` measured after its post still names it, a base form while that measurement's `base_form` still holds it, else `pass` — `unknown` for a kind its commit was not read for (a crashed or rolled-back round) — and an item `unknown` (nothing reads it on the round's commit before the next round's start) |
 | `acceptance repair` | `round <n>` | after `gate.round_pre` (`_round_record`; taken over by `_resume_round` when it holds a `worker`) | `_settle_round`, after its rollback, if any | `_acceptance_set_verdicts`: `set:<index>` → verdict, before and on its commit; plus `_acceptance_case_verdicts(results, keys)`: `case:<index>:<file>` per failing file and `case:<index>:<file>::<case>` per failing case of its start's results, `fail`; at the end the same keys (the open record's, `_open_round_items`) → `fail` still failing, `pass` its set measured and it no longer failing, `unknown` its set unmeasured |
-| `delivery re-drive` | `r<round>g<group>` | after `in_flight` and its charge | `_settle_redrive_group` (the group's three verdict exits and its unclean exit; `failed=<error>` hands back the charge of a group whose worker's call failed and left no commit, `_refund_round_charge(reason=…)`, DESIGN §8 rule 3 *A turn is taken once*) | `_redrive_group_items(live, failing, probes, ge=None)`: every handed note — `item:<i>` (`fail`, then its `probes_after`; at a kept group's end `unknown` when the note has reading keys, `_redrive_reading_keys` — a reading no check makes before the round ends, #1104), `case:<key>` (held-out failing map; `unknown` at the end with no map), `defect:<key>`, `check:<id>`, `base-form:<file>`, `keep_both:<i>:<set>` (each `fail` at the start); at the end (`ge`, the group's entry) a rolled-back group's notes `fail`, a kept group's base form `pass` when every case is in `base_form_fixed`, keep-both `pass` when `_redrive_keep_both_kept(ge)`, a defect or check `unknown` (read only after the round) |
+| `delivery re-drive` | `r<round>g<group>` | after `in_flight` and its charge | `_settle_redrive_group` (the group's three verdict exits and its unclean exit; `failed=<error>` hands back the charge of a group whose worker's call failed and left no commit, `_refund_round_charge(reason=…)`, DESIGN §8 rule 3 *A turn is taken once*) | `_redrive_group_items(live, failing, probes, ge=None)`: every handed note — `item:<i>` (`fail`, then its `probes_after`; at a kept group's end `unknown` when the note has reading keys, `_redrive_reading_keys` — a reading no check makes before the round ends, #1104), `case:<key>` (held-out failing map; `unknown` at the end with no map), `defect:<key>`, `check:<id>`, `base-form:<file>`, `keep_both:<i>:<set>` (each `fail` at the start); at the end (`ge`, the group's entry) a rolled-back group's notes `fail`, a kept group's base form `pass` when every case is in `base_form_fixed`, keep-both `pass` when `_redrive_keep_both_kept(n, ge)` (every target it was told to change changed, DESIGN §8 *A break is blamed on what the commit changed*), a defect or check `unknown` (read only after the round) |
 | `blocked` / `coverage` / `completeness re-drive` | `<sid> round <n>` | `_mark_redrive_in_flight` | `_clear_redrive_in_flight` (`_close_redrive_round`), or the next completeness draw of the same attempt | `subtask:<sid>` → status |
 | `integration repair` | `<sid> round <n>` | after `in_round` | after `in_round` is popped | `subtask:<sid>` → `defects`, then `accepted` \| `defects` \| the verdict |
 
@@ -19547,7 +19600,8 @@ and saved as it finishes:
   the key neither in `cleared` nor in `settled`; `read`, the note's
   `reading` equals `readings[key]`. A group's start first passes each note
   through `_redrive_swing_withheld(n, keep_both_open)` (the `item_index` of
-  every keep-both note open now, `_redrive_keep_both_open(rec)`), dropping
+  every keep-both note open now, `_redrive_keep_both_open(rec)`, -> its
+  `_redrive_swing_targets`), dropping
   None. Under every
   rule a note
   `_redrive_is_answered(n, answered)` is closed (below).
@@ -19575,8 +19629,9 @@ and saved as it finishes:
     `<that>@<digest>` per shown location; with no evidence keys, `(None,
     <key[:escalation]>)` or one per shown location.
     `_redrive_asks(n) -> list[str]` is its asks;
-    `_redrive_probe_asks(n) -> list[str]` those on a probe key
-    (`_redrive_is_probe_source(key) -> bool`: `key` starts `falsifier`;
+    `_redrive_swing_asks(n, targets) -> list[str]` those on a source a
+    swing told `targets` drives (`_redrive_swing_drives`; a probe key is
+    `_redrive_is_probe_source(key) -> bool`: `key` starts `falsifier`;
     `_redrive_is_probe_key` reads an answer key `"<item_index>:<key>"`
     through it).
   - `_redrive_record_turn(ge, live, run_test)`: at the group's verdict,

@@ -351,7 +351,8 @@ def test_keep_both_open_offers_until_one_finished_attempt(leerie):
 def _open(leerie, n, *, readings, answered=(), keep_both_open=()):
     # A group's start: the swing withholds what it drives, then the open
     # rule reads what is left (#1576).
-    n = leerie._redrive_swing_withheld(n, set(keep_both_open))
+    n = leerie._redrive_swing_withheld(
+        n, {i: {"probe": True, "parts": []} for i in keep_both_open})
     return n is not None and leerie._redrive_open_at_start(
         n, failing=(), held=(), cleared=(), settled=(), readings=readings,
         answered=set(answered))
