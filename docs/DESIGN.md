@@ -20017,15 +20017,16 @@ consulted. So:
      skips the match.
    - *A probe of an item in conflict is the resolver's question* (#1480).
      Once an item's probe is contested by an own-defect conflict (*A
-     conflict stops the item that drives it, matched by what it is
-     between*), every later confirmed sample of it is the resolver's
+     conflict stops exactly what it is between: the probe it named and the
+     lines it located*), every later confirmed sample of it is the resolver's
      question as above, whatever its own `reading_settled`, and the
      question shows the conflict — each finding's kind, location and
      concrete case — and asks whether the probe's input lies within the
      inputs the task describes for the item. A probe input outside the
      input class the task describes is over-reach: `no`, no evidence. A
-     probe inside it that fails is still unmet evidence (`yes`); the item
-     stays contested, so no round is handed it, and a person decides.
+     probe inside it that fails is still unmet evidence (`yes`), driven
+     or stopped by what the conflict is between — the probe it named, a
+     failure the runner places in its lines (#1551).
      *An input-class ruling binds only the input it judged.* Whether a
      probe's input is inside the task's input class is decided by that
      probe's concrete values — the very thing the match above sets aside —
@@ -22587,9 +22588,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    swings, other set files, the held-back round — keeps its rounds, bounded
    as before by its owners' counters and the re-drive budget. One pair
    names an item as the work its fix drove: an own-defect conflict (*A
-   conflict stops the item that drives it, matched by what it is
-   between*), whose driven items' probes are contested with it, the item
-   matched rather than the defect's id (#1480). A later
+   conflict stops exactly what it is between: the probe it named and the
+   lines it located*), whose driven items' probes are contested with it:
+   the probe it named and every probe failing in its lines stop, no round
+   changes those lines or trades the item again, and the item's other
+   probes keep their rounds (#1480, #1551). A later
    recurring pair is a conflict of its own. Measured (issue #684): the
    first conflict ended the whole re-drive, so a base-form regression a
    rolled-back group had already been shown how to fix was never driven
@@ -28231,6 +28234,13 @@ out:
   read with its kind). It is read once per commit; the verdict takes that
   read for the commit it starts on, and reads it again only on a commit
   that moved after it (the follow-up, the comment restore).
+- *the conflicted lines*, when the group was handed a note carrying an
+  own-defect conflict's defects (`conflicted`; *A conflict stops exactly
+  what it is between: the probe it named and the lines it located*,
+  `_redrive_conflict_lines_breach`): nothing is left out — each defect is
+  placed on the round's start from its typed lines and code, and the
+  round's diff (`pre_sha`..HEAD) either changes one of those lines or does
+  not, which no stage licenses (#1551).
 
 Anything left is a breach no later stage can undo. While one is there, the
 same worker is asked again — its session resumed, one note naming each
@@ -28245,14 +28255,17 @@ later commit deleting a file leaves it in history, so the commits are
 redone, as by `git reset --soft` to the round's start and a new commit),
 to take out each finding of the escalation gate (a test put back as it
 was, a fallback or guard that hides missing required data or an error put
-back to fail as the start did), keeping its production change, and commit;
+back to fail as the start did), to put a conflicted defect's lines back as
+they were at the round's start and make its fix elsewhere, keeping its
+production change, and commit;
 at most `commit_breach_reasks` (1) re-asks, and a re-ask that crashes spends
 its attempt. An AST script that could not run voids the round as before, but
 it is nothing the worker can undo, so that alone asks nothing. Then I1
 again. This runs before the merge checks, which cost more. A breach still
 there rolls the round back at once, named as its rule names it
 (`broke_existing_test` for a test file, `evidence_leak` for a shown source,
-`test_gate_void` for the escalation gate): no merge check, no
+`test_gate_void` for the escalation gate, `conflicted_lines` for a
+conflicted defect's lines): no merge check, no
 test stage, no set is run on its commit. Otherwise the merge checks are
 given back as before, and when a re-ask of theirs moved the commit, the
 decided breaches are read once more (no re-ask) and a breach rolls the round
@@ -28428,41 +28441,78 @@ owed it again; on the real re-drive path, a judgment that rewords that line
 each pass drew six own-defect hand-backs in one group, stopping only when
 the wordings ran out.
 
-*A conflict stops the item that drives it, matched by what it is between.*
-*Issue #1480.* **Invariant:** *once a round's fix of an item is declared in
-conflict with a no-regression finding its own lines wrote, no later round is
-handed a probe of that item until the resolver or a person decides.* The
-conflict above has two sides: the defect, and the work whose fix the defect
-was the price of. Stopping only the defect left that work open, and the
-item's next probe — every fresh probe is a fresh evidence key — was handed
-to the next round, whose fix wrote the same class of regression at other
-lines under another defect id, which no conflict matched. Measured (a
-target repository, TypeScript, leerie 0.113.442): an item read as "any
-varying array" was handed three probes, each inventing a new input shape
-the task never named; each fix of one treated an ordinary name/value answer
-array as the new kind; leerie declared that conflict twice under two defect
-ids, handed the item to an escalated round between them, and finally left
-it unrouted for budget. So the conflict also contests the probe of each
-item on its driven side (`contested_probes`, kind `own_defect`, naming the
-defects it is with): each `unmet_item` note the round was handed whose
-probe the round's commit made pass (`probes_after`) — what the round fixed
-at the defect's price. The contest is the item's, never the probe key's or
-the defect id's, as any contested probe is (`contested_probes`, read by
-item through `_redrive_contests_by_item`), so no later probe of the item is
-handed, whatever input it invents and whatever id or lines the next
-regression would carry: the conflict is matched by the item, not by defect
-id or line range — nothing types a cause, and the item is the side the
-conflict names. The item
-stays unmet, the outcome names both sides, and no re-decision lifts it: a
-person decides. Three notes are not on the driven side, so no real work is
-stopped: a process item's (a constraint over the whole change, such as "no
-regressions", whose later probes are the very regressions to fix), an item
-handed without a probe, and an item whose probe the round did not make pass
-(the defect was not the price of fixing it). Only the probe stops: the
-item's other evidence (a judge's reading) is handed as before. A probe of a
-contested item is the resolver's question (rule 2 *A probe of an item in
-conflict is the resolver's question*), so an input outside the task's
-input class is settled as over-reach rather than handed.
+*A conflict stops exactly what it is between: the probe it named and the
+lines it located.* *Issues #1480, #1551.* **Invariant:** *once a round's
+fix of an item is declared in conflict with a no-regression finding its own
+lines wrote, the probe that fix was driven by is never handed again, no
+probe whose failure the runner places in the finding's lines is handed, no
+round changes those lines, and no round trades the item against another
+finding — until the resolver or a person decides; every other probe of the
+item is driven as any item's is.* The conflict above has two sides: the
+defect, and the work whose fix the defect was the price of. So the conflict
+also contests the probe of each item on its driven side (`contested_probes`,
+kind `own_defect`): each `unmet_item` note the round was handed whose probe
+the round's commit made pass (`probes_after`) — what the round fixed at the
+defect's price. The contest names that probe by its evidence key
+(`probe_key`, a digest of its path and source) and each defect by its typed
+row — its lines, its code at them and the tree they are of, its cause paths
+(*Already handed back is a location, not a wording*) — so what it stops is
+read from git, never from words. Three notes are not on the driven side, so
+no real work is stopped: a process item's (a constraint over the whole
+change, such as "no regressions", whose later probes are the very
+regressions to fix), an item handed without a probe, and an item whose probe
+the round did not make pass (the defect was not the price of fixing it).
+Only the probe stops: the item's other evidence (a judge's reading) is
+handed as before. The item stays unmet until a probe of it passes, the
+outcome names both sides, and no re-decision lifts the contest.
+
+What a later confirmed probe of a contested item is, is decided by
+mechanical facts only. It is stopped — not handed, still unmet evidence,
+named in the outcome — when it is the contest's probe (the same key), or
+when a failing run of it names, in the runner's own output (its stack
+frames, fixed runner output, §12), a line inside one of the contest's
+defects, placed on the commit that run was on by the one rule that places a
+defect on another tree (§9 *A location is of one tree; on another it is
+where its code is*; a defect with a cause path or no lines being its whole
+file): the fix it asks for is the trade a person decides. Otherwise it is
+driven, and its note carries the contest's defects (`conflicted`), placed
+on the commit the round starts from and shown as every prompt shows a
+defect row (§9 *A relocation field reaches no prompt*), so the round is
+held to them:
+
+1. *No round changes the conflicted lines.* A commit of a round handed such
+   a note that changes a line of a conflicted defect, placed on the round's
+   start, holds a breach decided by its commits alone (*A breach the group's
+   own commit made is decided, and given back, at once*,
+   `conflict_lines`): its worker is given it back once, and a round whose
+   final commit still changes them is rolled back. The coupling a probe's
+   failure location cannot show — an assertion's failure names only the
+   test's line — is shown by the fix that drives it: a fix that needs those
+   lines is the conflicted part.
+2. *An item in conflict gets no second trade.* A round handed such a note
+   whose own defect settles as a conflict (above: attempted, still reported)
+   is rolled back rather than kept (`item_in_conflict`), and the probe it
+   was handed is contested as the first was, with that defect's rows; no
+   second regression of the item is kept beside the first.
+
+A probe of a contested item is the resolver's question (rule 2 *A probe of
+an item in conflict is the resolver's question*), so an input outside the
+task's input class is settled as over-reach before it is handed at all.
+Measured twice. #1480 (a target repository, TypeScript, leerie 0.113.442):
+an item read as "any varying array" was handed three probes, each inventing
+a new input shape the task never named; each fix of one treated an ordinary
+name/value answer array as the new kind; leerie declared that conflict twice
+under two defect ids and finally left the item unrouted for budget — the
+second round's commit changed none of the first conflict's lines and wrote
+the regression at other lines, kept with a residual defect. #1551 (the same
+repository, leerie 0.113.460): the contest was the item's, so once a round's
+transport fix of an item was in conflict, two probes of it confirmed later,
+failing on an authentication path whose fix site lies in another module
+(an error wrapped as a transport error), were never handed for the two
+rounds left, and the item ended unmet on exactly them. Root cause of the
+second: the first fix matched the conflict by the item — "nothing types a
+cause" — when the conflict names a probe and located lines, and git types
+both; matched by the item, it stopped work no finding was about.
 
 *The judgment in the round is the verdict on what it was handed.* When the
 round is kept on the very commit its judgment read, that judgment is also

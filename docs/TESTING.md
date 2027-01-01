@@ -4125,23 +4125,27 @@ seven hand-backs in the first). Mutations:
 `_own_defects_located` returning nothing fails the first (seven hand-backs);
 the cap check removed fails the second (a second hand-back).
 
-### A conflict stops the item that drives it, matched by what it is between (#1480)
+### A conflict stops exactly what it is between (#1480, #1551)
 
 `tests/test_redrive_own_defect_conflict_stops_item.py` (11 test functions,
-14 cases) pins DESIGN §8 *A conflict stops the item that drives it, matched
-by what it is between* and rule 2 *A probe of an item in conflict is the
-resolver's question*. Real `_own_defect_settle`,
+14 cases) pins DESIGN §8 *A conflict stops exactly what it is between: the
+probe it named and the lines it located* and rule 2 *A probe of an item in
+conflict is the resolver's question*. Real `_own_defect_settle`,
 `_redrive_own_defect_contests`, `_redrive_contests_by_item`,
-`_redrive_item_notes` and `_redrive_contest_text`; for the reading side the
-real `_run_delivery_detection` / `_falsify_items` path, only `claude_p`
-stubbed (the `tests/test_falsifier_reading_settled.py` harness). The guard
-is the issue's class: successive probes of one item, each a new input shape
-with its own evidence key, are handed until the first own-defect conflict
-and never after — not the conflict's probe nor any later one — while the
-defect side stays in `_redrive_conflicted`. The contest's values (item,
-kind `own_defect`, probe file, each finding's key, kind, where and concrete
-case, round, group) and its outcome text are asserted, one contest per
-item. Only the driven side is contested: a process item's probe, an item
+`_redrive_conflict_scope`, `_redrive_item_notes` and
+`_redrive_contest_text`; for the reading side the real
+`_run_delivery_detection` / `_falsify_items` path, only `claude_p` stubbed
+(the `tests/test_falsifier_reading_settled.py` harness). The guard is the
+issue's class: successive probes of one item, each a new input shape with
+its own evidence key — after the first own-defect conflict the conflict's
+own probe and a probe the runner places in the defect's lines stay stopped,
+a probe failing elsewhere is handed with `conflicted`, and a second trade of
+that item is rolled back (`item_conflict_retrade`, rollback cause
+`item_in_conflict`, no second conflict) while the defect side stays in
+`_redrive_conflicted`. The contest's values (item, kind `own_defect`, probe
+file, probe key, each finding's key, kind, file, line, where, why and
+concrete case, round, group) and its outcome text are asserted, one contest
+per item and probe key. Only the driven side is contested: a process item's probe, an item
 handed with no probe and an item whose probe still failed on the commit are
 handed later, and the contested item's judge evidence is still handed. No
 attempt (`not_attempted`, `in_run_test`, a failed hand-back) records no
@@ -4165,6 +4169,32 @@ unsettled draw included. Before `_same_reading_binding`, 3 of the 5 fail
 (the settled draw was a reversal for a person, exit 10; the unsettled one
 inherited `no`: a false done). Mutations: the input-class gate removed, the
 same 3 fail; only the settled/trusted part removed, 1 fails.
+
+### A later probe of an item in conflict, failing elsewhere, is driven (#1551)
+
+`tests/test_redrive_own_defect_conflict_scope.py` (9 test functions) pins
+DESIGN §8 *A conflict stops exactly what it is between* on the real
+re-drive path: the `tests/test_shown_probe_contest.py` `World` (real
+`_run_delivery_redrive`, real git and a real pytest probe, only `claude_p`
+stubbed) seeded with an own-defect contest on a line of the tree. A later
+confirmed probe of the item failing elsewhere is handed to a group with the
+`IN CONFLICT:` paragraph, the conflicted defect shown as its prompt row
+(its lines, never its `quote` or `lines_of`), and converges (one call, probe passes, not rolled
+back, `unmet_final` empty); the contest's own probe and a probe whose
+`failure_sites` fall in the defect's lines stay stopped (mode 1); a fix that
+changes the conflicted lines records `conflict_lines_breach`, is re-asked
+and then rolled back with HEAD unchanged; a fix that trades the item again
+is rolled back as `item_conflict_retrade` with no second conflict. Pure
+cases pin `_failure_sites`, relocation of the defect's lines by its quote
+(#1483) and `_redrive_conflict_lines_breach` (elsewhere, changed, deleted,
+an insertion above, a whole-file cause path). On origin/main 7 of the 9
+fail (the 2 stays-stopped guards pass on both). Mutations: the scope made
+item-wide again, 3 fail; the breach not computed, 1 fails; the second-trade
+rule removed, 1 fails (and 1 of the #1480 file's); failure sites not read,
+2 fail (and 1 of the #1480 file's). The note showing the row's
+`quote` again fails 1 here and 2 of
+`tests/test_defect_relocation_fields_reach_no_prompt.py`, whose part (3)
+now feeds `_redrive_note` a conflicted row with sentinel relocation fields.
 
 ### A round's own result is given back in the round; the judgment is the verdict's last step (#1314)
 

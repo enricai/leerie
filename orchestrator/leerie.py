@@ -55959,6 +55959,18 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
                         rd_.get("contested_probes")).items():
                     if i in open_idx:
                         reasons.append(_redrive_contest_text(c))
+                # An own-defect conflict stops only the probe it named and
+                # its lines: each later one of the same item is its own
+                # stopped part, disclosed (DESIGN §8 *A conflict stops
+                # exactly what it is between*; #1551).
+                firsts = _redrive_contests_by_item(
+                    rd_.get("contested_probes"))
+                reasons += [
+                    _redrive_contest_text(c) for c in
+                    rd_.get("contested_probes") or []
+                    if isinstance(c, dict) and c.get("kind") == "own_defect"
+                    and c.get("item_index") in open_idx
+                    and c is not firsts.get(c.get("item_index"))]
                 for i, objs in _redrive_objections_by_item(
                         rd_.get("probe_objections")).items():
                     if i in open_idx:
@@ -90934,7 +90946,8 @@ ROLLBACK_CAUSES = frozenset({
     "broke_existing_test", "regressed_met_item", "regressed_unmet_item",
     "red_merge_check", "narrowed_merge_check",
     "unchecked_met_item", "evidence_leak", "test_gate_void",
-    "heldout_unmeasurable", "unchecked_existing_test"})
+    "heldout_unmeasurable", "unchecked_existing_test", "conflicted_lines",
+    "item_in_conflict"})
 
 # The round the running coroutine works for — its id and its record's
 # `commands` list — what a repository command or a memo hit is attributed to
@@ -98727,6 +98740,14 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
                         {c: runs_msgs.get(c) or [""]}) == "fail":
                     failing[c] = msgs.get(c, "")[:_UNMET_MESSAGE_MAX]
             out["failing_cases"] = failing
+            # Where the runner says it failed, read from every failing
+            # run's whole output on the commit those runs were on (DESIGN §8
+            # *A conflict stops exactly what it is between: the probe it
+            # named and the lines it located*; #1551).
+            out["confirmed_sha"] = sha
+            out["failure_sites"] = _failure_sites(
+                [m_ for c in failing for m_ in runs_msgs.get(c) or ()],
+                await _off_loop(_git_paths_at, _run_repo(st), sha))
             if msgs.get(cid):
                 out["failure_message"] = msgs[cid][:_UNMET_MESSAGE_MAX]
                 ln = _evidence_line(msgs[cid], rel)
@@ -103003,14 +103024,23 @@ def _redrive_item_notes(unmet_final: list, claims: dict[int, dict],
                         probe_owners: Callable[[dict], list[str]] | None
                         = None,
                         location_owners: Callable[[list], list[str]] | None
-                        = None
+                        = None,
+                        conflict_scope: Callable[
+                            [int, object], tuple[bool, list[dict]] | None]
+                        | None = None
                         ) -> tuple[list[dict], list[dict]]:
     """(notes, records) for the open unmet items (DESIGN §8 *Delivery
     re-drive* rules 2 and 4), from typed fields only. A falsifier source is
     reproducible when its row's confirmed probe is shown
     (`_falsifier_shown_probe(row, shown_idx, suite)`, `suite` the run's
-    browser channel) and no measured conflict with an existing test
-    contested it (`contested`, item indices); the other sources of
+    browser channel) and no measured conflict contested it: `contested`,
+    item indices, for a conflict that names no lines; for an own-defect
+    conflict, `conflict_scope(i, row)` — `(stopped, rows)`, or None when
+    item `i` has none (`_redrive_conflict_scope`) — stops it only when it
+    is the conflict's probe or fails in its lines, and every note of such
+    an item carries the conflict's defects as `conflicted` (DESIGN §8 *A
+    conflict stops exactly what it is between: the probe it named and the
+    lines it located*; #1551); the other sources of
     `_REDRIVE_UNREPRODUCIBLE_BY` never are. An item whose sources (`by`;
     `["judge"]` when absent) less the unreproducible ones are none is no
     note: a record `{item_index, item, reason: "unreproducible", probed}`
@@ -103055,10 +103085,11 @@ def _redrive_item_notes(unmet_final: list, claims: dict[int, dict],
         process = cl.get("kind") == "process"
         by = ([str(b) for b in u["by"]] if isinstance(u.get("by"), list)
               else ["judge"])
+        scope = conflict_scope(i, by_row.get(i)) if conflict_scope else None
+        stopped = i in contested or bool(scope and scope[0])
         probe = (_falsifier_shown_probe(by_row.get(i), shown_idx, suite)
-                 if "falsifier" in by and i not in contested else None)
-        keys = _redrive_evidence_keys(u, by_row.get(i),
-                                      contested=i in contested)
+                 if "falsifier" in by and not stopped else None)
+        keys = _redrive_evidence_keys(u, by_row.get(i), contested=stopped)
         owners: list[str] = []
         locs: list = []
         # Per kept location, the subtasks that wrote it (aligned with locs).
@@ -103088,10 +103119,10 @@ def _redrive_item_notes(unmet_final: list, claims: dict[int, dict],
             repro = [b for b in by if b not in _REDRIVE_UNREPRODUCIBLE_BY
                      or (b == "falsifier" and probe is not None)]
         if not repro:
-            if i in contested and not (process and set(by) - {"falsifier"}):
+            if stopped and not (process and set(by) - {"falsifier"}):
                 continue
             unrepro_only = (probe is None and set(by) == {"falsifier"}
-                            and i not in contested)
+                            and not stopped)
             if process and not unrepro_only:
                 unrepro.append({"item_index": i, "item": u.get("item", ""),
                                 "reason": "no_code_target", "keys": keys})
@@ -103123,6 +103154,8 @@ def _redrive_item_notes(unmet_final: list, claims: dict[int, dict],
             note["location_owners"] = loc_own
         if probe is not None and "falsifier" in repro:
             note["probe"] = probe
+        if scope is not None and scope[1]:
+            note["conflicted"] = scope[1]
         # Why the evidence the note does not carry reaches no fixer: a
         # process item's is evidence (e.g. the judge's) that no located
         # owner or shown probe carries to a fixer; any other item's is a
@@ -103470,6 +103503,20 @@ def _redrive_contests_by_item(raw: object) -> dict[int, dict]:
         if isinstance(i, int) and not isinstance(i, bool) and i not in out:
             out[i] = c
     return out
+
+
+def _redrive_item_wide_contests(raw: object) -> set[int]:
+    """The items a recorded probe contest (`delivery_redrive.
+    contested_probes`) stops every probe of: those with a contest of any
+    kind but `own_defect`, which names a pinned case or another probe and no
+    lines. An own-defect contest stops only the probe it named and its
+    lines (`_redrive_conflict_scope`; DESIGN §8 *A conflict stops exactly
+    what it is between: the probe it named and the lines it located*;
+    #1551)."""
+    return {c["item_index"] for c in (raw if isinstance(raw, list) else [])
+            if isinstance(c, dict) and c.get("kind") != "own_defect"
+            and isinstance(c.get("item_index"), int)
+            and not isinstance(c.get("item_index"), bool)}
 
 
 def _redrive_redecide_contests(st: "State", rec: dict, *,
@@ -103851,8 +103898,10 @@ def _redrive_contest_text(c: dict) -> str:
                 f"defect(s) {found or 'unnamed'} that a re-ask did not clear "
                 f"(round {c.get('round')}, group {c.get('group')}) — the "
                 "item's fix and the defect cannot both hold with the "
-                "approaches tried, so no probe of the item is driven again "
-                "— a person decides; the item stays unmet")
+                "approaches tried, so that probe, and any probe failing in "
+                "the defect's lines, is not driven again, and no round may "
+                "change those lines or trade the item again — a person "
+                "decides; the item stays unmet until a probe of it passes")
     if c.get("kind") == "own_probes":
         return (f"item {c.get('item_index')}: two of its confirmed falsifier "
                 f"probes cannot both pass with the approaches tried — making "
@@ -111466,7 +111515,7 @@ def _redrive_committed_staged(staging: Path, pre_sha: str, post_sha: str,
 # execution lock and the tree's grants, and its record is a dict
 # (`ge["gate"]`), not a list of paths.
 COMMIT_DECIDED_FIELDS = ("added_test_breach", "test_closure_breach",
-                         "committed_staged")
+                         "committed_staged", "conflict_lines_breach")
 
 
 def _redrive_commit_breaches_at(repo: str | Path, base: str, staging: Path,
@@ -111489,6 +111538,8 @@ def _redrive_commit_breaches_at(repo: str | Path, base: str, staging: Path,
             repo, base, pre_sha, post_sha, notes, globs, followed),
         "committed_staged": _redrive_committed_staged(
             staging, pre_sha, post_sha, staged, prints),
+        "conflict_lines_breach": _redrive_conflict_lines_breach(
+            repo, pre_sha, post_sha, notes),
     }
     out = {k: found[k] for k in COMMIT_DECIDED_FIELDS if found[k]}
     breached = {str(e).removesuffix(_ADDED_TEST_WORDS)
@@ -111540,6 +111591,14 @@ EVIDENCE_LEAK_PART = (
     "A later commit that deletes it still leaves it in history, so redo "
     "your commits, for example `git reset --soft {base}` and then one new "
     "commit. Write your own test cases, never a copy of a shown one.\n")
+CONFLICT_LINES_BREACH_PART = (
+    "It changed lines of a solution defect that is in a declared conflict "
+    "with an earlier fix of the same item, which no re-drive round may "
+    "change (a person decides that conflict):\n"
+    "{lines}\n"
+    "Put those lines back exactly as they were at the commit this round "
+    "started from ({base}) (line numbers as at {base}; read them with `git "
+    "show {base}:<file>`), and make the fix somewhere else.\n")
 ESCALATION_GATE_PART = (
     "It weakens a test, or hides missing required data or an error, which "
     "this last round may not:\n"
@@ -111601,6 +111660,10 @@ def _commit_breach_parts(breaches: dict, pre_sha: str) -> str:
             base=base, files="\n".join(
                 f"  - `{p}`" for p in breaches["committed_staged"]))
     gate_rows = _escalation_gate_rows(breaches.get("gate") or {})
+    if breaches.get("conflict_lines_breach"):
+        parts += CONFLICT_LINES_BREACH_PART.format(
+            base=base, lines="\n".join(
+                f"  - `{e}`" for e in breaches["conflict_lines_breach"]))
     if gate_rows:
         parts += ESCALATION_GATE_PART.format(base=base,
                                              findings="\n".join(gate_rows))
@@ -111905,7 +111968,15 @@ def _own_defect_settle(rec: dict, ge: dict, vrec: dict,
     no attempt, nothing owed (`[]`). `at` names each where its code is on
     the round's commit (`_defects_at`); the conflict keeps its defects' rows
     and the keys it was handed, so the outcome names each on the tree that
-    ships (`_redrive_conflict_text`; #1481)."""
+    ships (`_redrive_conflict_text`; #1481). Its driven side is contested
+    (`_redrive_own_defect_contests`), one contest per item and probe key. A
+    round whose attempted own defect is the price of fixing an item already
+    in conflict (a live note carrying `conflicted` among those contests)
+    records no conflict: `ge["item_conflict_retrade"]` `{items, defects}`
+    rolls it back, and only those items' probes are contested (DESIGN §8
+    *A conflict stops exactly what it is between: the probe it named and
+    the lines it located*: *An item in conflict gets no second trade*;
+    #1551)."""
     reasks = ge["own_defect_reasks"]
     if reasks[-1].get("error"):
         return []
@@ -111928,6 +111999,26 @@ def _own_defect_settle(rec: dict, ge: dict, vrec: dict,
     if not own:
         return owed
     rnd, gi = int(vrec["round"]), int(vrec["group"])
+    contests = rec.setdefault("contested_probes", [])
+    made = _redrive_own_defect_contests(ge, vrec, own, rnd=rnd, gi=gi)
+    # An item already in conflict gets no second trade (DESIGN §8 *A
+    # conflict stops exactly what it is between: the probe it named and the
+    # lines it located*; #1551): a round whose fix of such an item — a note
+    # carrying `conflicted` whose probe it made pass — still carries its own
+    # defect is rolled back, not kept beside the first; the probe it was
+    # handed is contested as the first was, and no defect of a tree that
+    # does not ship is paired.
+    again = {n.get("item_index") for n in vrec["live"]
+             if n.get("kind") == "unmet_item" and n.get("conflicted")}
+    retrade = [c_ for c_ in made if c_["item_index"] in again]
+    if retrade:
+        ge["item_conflict_retrade"] = {
+            "items": [c_["item_index"] for c_ in retrade],
+            "defects": [_solution_defect_key(d) for d in own]}
+        for c_ in retrade:
+            contests.append(c_)
+            log("  WARNING: delivery re-drive: " + _redrive_contest_text(c_))
+        return owed
     keys = [_solution_defect_key(d) for d in own]
     handed = sorted({str(n["key"]) for n in vrec["live"] if n.get("key")})
     reason = _own_defect_conflict_reason(rnd, gi, own, handed, at)
@@ -111939,14 +112030,17 @@ def _own_defect_settle(rec: dict, ge: dict, vrec: dict,
          "handed": handed})
     log(f"  WARNING: {reason}")
     # The conflict's other side is the item whose fix the defect was the
-    # price of: its probe is contested by the item, so no later probe of
-    # it — a fresh key, a new input shape — is handed and writes the same
-    # regression again under another defect id (DESIGN §8 *A conflict stops
-    # the item that drives it, matched by what it is between*; #1480).
-    contests = rec.setdefault("contested_probes", [])
-    already = _redrive_contests_by_item(contests)
-    for c_ in _redrive_own_defect_contests(ge, vrec, own, rnd=rnd, gi=gi):
-        if c_["item_index"] not in already:
+    # price of: the probe it was handed and the defect's lines are contested
+    # (DESIGN §8 *A conflict stops exactly what it is between: the probe it
+    # named and the lines it located*; #1480, #1551). An item already
+    # contested for that probe by a conflict that names no lines keeps that
+    # contest alone.
+    for c_ in made:
+        if not any(isinstance(x, dict) and x.get("item_index")
+                   == c_["item_index"] and (x.get("kind") != "own_defect"
+                                            or x.get("probe_key")
+                                            == c_["probe_key"])
+                   for x in contests):
             contests.append(c_)
             log("  WARNING: delivery re-drive: " + _redrive_contest_text(c_))
     return owed
@@ -111960,18 +112054,22 @@ _OWN_DEFECT_CASE_MAX = 1200
 def _redrive_own_defect_contests(ge: dict, vrec: dict, own: list[dict], *,
                                  rnd: int, gi: int) -> list[dict]:
     """The item side of an own-defect conflict (DESIGN §8 *A conflict stops
-    the item that drives it, matched by what it is between*; #1480): a
-    `contested_probes` record `{item_index, kind: "own_defect",
-    probe_test_file, defects, tests: [], round, group}` per `unmet_item`
-    note the round was handed (`vrec["live"]`) that carries a probe, is not
-    a process item's (a constraint over the whole change, whose later
-    probes are the regressions to fix), and whose probe the round's commit
-    made pass (`ge["probes_after"]`): what the round fixed at the defects'
-    price. `defects` names each of `own` by key, kind, where and concrete
-    case."""
+    exactly what it is between: the probe it named and the lines it
+    located*; #1480, #1551): a `contested_probes` record `{item_index,
+    kind: "own_defect", probe_test_file, probe_key, defects, tests: [],
+    round, group}` per `unmet_item` note the round was handed
+    (`vrec["live"]`) that carries a probe, is not a process item's (a
+    constraint over the whole change, whose later probes are the
+    regressions to fix), and whose probe the round's commit made pass
+    (`ge["probes_after"]`): what the round fixed at the defects' price.
+    `probe_key` is the note's falsifier evidence key (`_redrive_probe_key`),
+    the probe it stops; `defects` holds each of `own` as its typed row
+    (`_residual_defect_row`: its lines, code and the tree they are of, its
+    cause paths) with its `key` and `concrete_case` cut to
+    `_OWN_DEFECT_CASE_MAX`: the lines it stops (`_redrive_conflict_scope`,
+    `_redrive_conflict_lines_breach`)."""
     after = ge.get("probes_after") or {}
-    found = [{"key": _solution_defect_key(d), "kind": str(d.get("kind") or ""),
-              "where": str(d.get("where") or ""),
+    found = [{**_residual_defect_row(d), "key": _solution_defect_key(d),
               "concrete_case": str(d.get("concrete_case")
                                    or "")[:_OWN_DEFECT_CASE_MAX]}
              for d in own]
@@ -111985,8 +112083,130 @@ def _redrive_own_defect_contests(ge: dict, vrec: dict, own: list[dict], *,
             continue
         out[i] = {"item_index": i, "kind": "own_defect",
                   "probe_test_file": str(n["probe"].get("file") or ""),
+                  "probe_key": next(
+                      (str(k) for k in n.get("evidence_keys") or ()
+                       if str(k).startswith("falsifier")), ""),
                   "defects": found, "tests": [], "round": rnd, "group": gi}
     return [out[i] for i in sorted(out)]
+
+
+# The most runner-named `<path>:<line>` sites a confirmed falsifier sample
+# keeps (`_failure_sites`).
+_FAILURE_SITES_MAX = 200
+# A `<path>:<line>` token of a runner's failure output: a stack frame or a
+# `file:line` prefix (DESIGN §12: fixed runner output, never prose).
+_FAILURE_SITE_RE = re.compile(r"([^\s:()\"'`<>\[\]{},;]+):(\d+)")
+
+
+def _failure_sites(messages: Iterable[str],
+                   paths: Collection[str]) -> list[list]:
+    """Every `[path, line]` a runner's failure `messages` name in its own
+    output (a stack frame or a `file:line` prefix, fixed runner output,
+    DESIGN §12) whose path is a file of `paths` — the files tracked at the
+    commit the run was on — read as the longest tail of the runner's path
+    that is one, so an absolute frame or a `file://` URL names the
+    repository's path. Sorted, repeats left out, at most
+    `_FAILURE_SITES_MAX`: where the runner says the probe failed (DESIGN §8
+    *A conflict stops exactly what it is between: the probe it named and
+    the lines it located*; #1551). Paths and numbers only, every
+    language."""
+    out: set[tuple[str, int]] = set()
+    for m in messages:
+        for tok, n in _FAILURE_SITE_RE.findall(str(m or "")):
+            parts = tok.split("/")
+            for k in range(len(parts)):
+                cand = "/".join(parts[k:])
+                if cand in paths:
+                    out.add((cand, int(n)))
+                    break
+    return [list(x) for x in sorted(out)[:_FAILURE_SITES_MAX]]
+
+
+def _redrive_conflict_scope(git_args: list[str], contests: list[dict],
+                            row: object) -> tuple[bool, list[dict]]:
+    """What item `row`'s own-defect contests `contests` (all of one item,
+    `_redrive_own_defect_contests`) stop of its confirmed falsifier probe
+    (DESIGN §8 *A conflict stops exactly what it is between: the probe it
+    named and the lines it located*; #1480, #1551), in the repository
+    `git_args` names: `(stopped, rows)`, `rows` the contests' defects (one
+    per key). Stopped when the probe is a contest's own (its
+    `_redrive_probe_key` is the contest's `probe_key`; a contest recorded
+    without one: its saved file is the contest's `probe_test_file`), or when
+    a site its failing runs name (`failure_sites`, `_failure_sites`) lies in
+    a defect's lines placed on the commit those runs were on
+    (`confirmed_sha`; `_defect_spans`, a cause path or a defect with no
+    lines being its whole file). A contest none of whose defects has a
+    location names no lines to scope to: it stops the item's every probe,
+    as it always did. Read from git, keys and numbers only; never words."""
+    rows: dict[str, dict] = {}
+    for c in contests:
+        located = [d for d in c.get("defects") or []
+                   if isinstance(d, dict) and _defect_location(d)[0]]
+        if not located:
+            return True, []
+        for d in located:
+            rows.setdefault(str(d.get("key") or _solution_defect_key(d)), d)
+    fi = row.get("falsifier") if isinstance(row, dict) else None
+    s_ = next((x for x in ((fi.get("samples") or [])
+                           if isinstance(fi, dict) else [])
+               if isinstance(x, dict) and x.get("confirmed")), {})
+    key = _redrive_probe_key(row)
+    rel = str((s_.get("probe_saved") or {}).get("file") or "")
+    if any((c.get("probe_key") == key) if c.get("probe_key")
+           else bool(rel) and c.get("probe_test_file") == rel
+           for c in contests):
+        return True, list(rows.values())
+    sites = [(str(p_), n) for p_, n in (s_.get("failure_sites") or ())
+             if type(n) is int]
+    if sites:
+        spans = [sp for d in rows.values()
+                 for sp in _defect_spans(git_args, str(s_["confirmed_sha"]),
+                                         d)]
+        if any(p_ == sp and (lo is None or lo <= n <= hi)
+               for p_, n in sites for sp, lo, hi in spans):
+            return True, list(rows.values())
+    return False, list(rows.values())
+
+
+def _redrive_conflict_lines_breach(repo: str | Path, pre_sha: str,
+                                   post_sha: str,
+                                   notes: Iterable[dict]) -> list[str]:
+    """The lines of an own-defect conflict's defects that a group's commits
+    (`pre_sha`..`post_sha`) changed, when a note it was handed carries them
+    (`conflicted`; DESIGN §8 *A conflict stops exactly what it is between:
+    the probe it named and the lines it located*, *A breach the group's own
+    commit made is decided, and given back, at once*; #1551): each defect
+    placed on `pre_sha` (`_defect_spans`), as `<path>:<lo>-<hi>` (`<path>`
+    for a whole-file span), when a changed run of git's zero-context diff
+    meets it — a changed or deleted line inside it, or lines added between
+    two of its lines; a whole-file span is met by any change to the file.
+    Sorted. Paths, blobs and line numbers only, every language."""
+    rows: dict[str, dict] = {}
+    for n in notes:
+        for d in n.get("conflicted") or ():
+            if isinstance(d, dict):
+                rows.setdefault(str(d.get("key")
+                                    or _solution_defect_key(d)), d)
+    if not rows:
+        return []
+    git_args = _tree_git_args(repo)
+    out: set[str] = set()
+    hunks_of: dict[str, list[tuple[int, int, int, int]]] = {}
+    for d in rows.values():
+        for path, lo, hi in _defect_spans(git_args, pre_sha, d):
+            if path not in hunks_of:
+                hunks_of[path] = _diff_hunks(git_args, pre_sha, post_sha,
+                                             path) or []
+            hunks = hunks_of[path]
+            if lo is None:
+                if hunks:
+                    out.add(path)
+                continue
+            if any((old <= hi and lo <= old + n_old - 1) if n_old
+                   else lo <= old < hi
+                   for old, n_old, _new, _n_new in hunks):
+                out.add(f"{path}:{lo}-{hi}")
+    return sorted(out)
 
 
 # DESIGN §8 *A round's worker sees the existing test cases its commit broke*:
@@ -115783,6 +116003,14 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                          "line": c.get("line_quote"),
                          "falsifier_reading_of": c.get("item_quote")}
                         for c in p_["chosen_limits"]]
+            if n.get("conflicted"):
+                # The lines of a declared conflict no round may change
+                # (DESIGN §8 *A conflict stops exactly what it is between*;
+                # #1551), placed on the commit the group starts from before
+                # the note is built; shown as every prompt shows a defect
+                # row (DESIGN §9 *A relocation field reaches no prompt*).
+                e_["conflicted_defects"] = [_defect_prompt_row(d)
+                                            for d in n["conflicted"]]
             ak = _redrive_answer_keys(n)
             if ak:
                 # The keys it answers in `item_answers` (rule 1; #1104).
@@ -115966,6 +116194,16 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "probe pass, and make the change "
             "without that harm: the harm is listed among your entries too "
             "and must stay fixed.")
+    if any(n.get("conflicted") for n in notes if n["kind"] == "unmet_item"):
+        parts.append(
+            "IN CONFLICT: an unmet_item with `conflicted_defects` was fixed "
+            "once before at the price of each defect listed, and that trade "
+            "is declared a conflict for a person to decide. Fix the item "
+            "without changing the lines of any of those defects (its "
+            "`file` from `line` to `line_end`, its whole `file` when it "
+            "shows no `line`, and each of its `cause_paths`): "
+            "a commit that changes them is rolled back, and so is a fix "
+            "that leaves a new defect of its own in your lines.")
     if any(n.get("previous_attempts") for n in notes
            if n["kind"] == "unmet_item"):
         parts.append(
@@ -118503,6 +118741,21 @@ def _redrive_rollback_why(ge: dict) -> list[tuple[str, str]]:
                     + "; ".join(added[:_BASE_FORM_SHOWN])
                     + (f" (+{len(added) - _BASE_FORM_SHOWN} more)"
                        if len(added) > _BASE_FORM_SHOWN else "")))
+    if ge.get("conflict_lines_breach"):
+        why.append(("conflicted_lines",
+                    "it changed lines of a solution defect in a declared "
+                    "conflict with an earlier fix of the same item, which no "
+                    "re-drive round may: "
+                    + "; ".join(str(x) for x in ge["conflict_lines_breach"])))
+    if ge.get("item_conflict_retrade"):
+        why.append(("item_in_conflict",
+                    "its fix of item(s) "
+                    + ", ".join(str(i) for i in
+                                ge["item_conflict_retrade"]["items"])
+                    + ", already in a declared conflict, still carries its "
+                    "own solution defect(s) after a re-ask: "
+                    + ", ".join(ge["item_conflict_retrade"]["defects"])
+                    + " — an item in conflict gets no second trade"))
     closure = [str(x) for x in ge.get("test_closure_breach") or []
                if str(x) not in added]
     if closure:
@@ -119481,6 +119734,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             _diff_base(st) or "", pre_sha, post_sha,
             resolve_test_file_globs(st.repo_root), comment_v,
             licensed_files)
+        # No round changes a conflicted defect's lines, over the
+        # follow-up's commits too (DESIGN §8 *A conflict stops exactly what
+        # it is between*; #1551).
+        ge["conflict_lines_breach"] = await _off_loop(
+            _redrive_conflict_lines_breach, _run_repo(st), pre_sha,
+            post_sha, gnotes)
         # A round shown a base-form case, driven or riding along, changes
         # what its test is run against no more than a round driving it
         # (DESIGN §8 *A round changes what the test is run against, never
@@ -119645,7 +119904,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 or bool(ge.get("dropped_cases"))
                 or bool(ge.get("dropped_unmeasured"))
                 or bool(ge.get("test_closure_breach"))
-                or bool(ge.get("added_test_breach")))
+                or bool(ge.get("added_test_breach"))
+                or bool(ge.get("conflict_lines_breach")))
         if escalate:
             # Read at the drive's commit already (`_commit_breaches_of_head`,
             # its step on record); read here only on a commit that moved
@@ -119839,6 +120099,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                         located=await _off_loop(
                             _own_defects_located, st, ge, judged["own"],
                             rewritten))
+                    if ge.get("item_conflict_retrade"):
+                        # A second trade of an item already in conflict is
+                        # rolled back, nothing of it handed back (DESIGN §8
+                        # *A conflict stops exactly what it is between*;
+                        # #1551).
+                        kept, owed = False, []
                 if owed and len(asked_own) < int(caps.get(
                         "own_defect_reasks",
                         DEFAULT_CAPS["own_defect_reasks"])):
@@ -119958,7 +120224,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                                   sorted(trade_pairs)]
             for c_ in _redrive_own_probe_contests(
                     again_own, rat, live, rnd=rnd, gi=gi):
-                if c_["item_index"] in _redrive_contests_by_item(
+                if c_["item_index"] in _redrive_item_wide_contests(
                         rec["contested_probes"]):
                     continue
                 rec["contested_probes"].append(c_)
@@ -121374,16 +121640,26 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     def item_split() -> tuple[list[dict], list[dict]]:
         dg = st.data.get("delivery_gate") or {}
         # A probe is shown only when its sample read the sets every group's
-        # self-check holds (rule 4); one a measured conflict with an
-        # existing test contested is never handed on again.
+        # self-check holds (rule 4); one a measured conflict contested is
+        # never handed on again — an own-defect conflict's being the probe
+        # it named and every probe failing in its lines (DESIGN §8 *A
+        # conflict stops exactly what it is between: the probe it named and
+        # the lines it located*; #1551).
+        contests = [c for c in rec["contested_probes"] if isinstance(c, dict)]
+
+        def conflict_scope(i: int, row: object
+                           ) -> tuple[bool, list[dict]] | None:
+            own = [c for c in contests if c.get("kind") == "own_defect"
+                   and c.get("item_index") == i]
+            return (_redrive_conflict_scope(_git_at(_run_repo(st)), own, row)
+                    if own else None)
         return _redrive_item_notes(
             unmet_items(), claims, len(normalized),
             dg.get("items") or [],
             shown_idx={s_.get("index") for s_ in shown},
-            contested=set(_redrive_contests_by_item(
-                rec["contested_probes"])),
+            contested=_redrive_item_wide_contests(contests),
             suite=_browser_suite(st), probe_owners=probe_owners,
-            location_owners=location_owners)
+            location_owners=location_owners, conflict_scope=conflict_scope)
 
     def process_probes() -> dict[int, dict]:
         # item_index -> the shown, uncontested probe of each unmet process
@@ -121391,7 +121667,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         rows_ = {r.get("item_index"): r for r in (
             st.data.get("delivery_gate") or {}).get("items") or []
             if isinstance(r, dict)}
-        contested = set(_redrive_contests_by_item(rec["contested_probes"]))
+        contested = _redrive_item_wide_contests(rec["contested_probes"])
         shown_ = {s_.get("index") for s_ in shown}
         out: dict[int, dict] = {}
         for u in unmet_items():
@@ -121920,7 +122196,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         trade_pairs.update(flip_pairs)
         rec["trade_pairs"] = [list(p_) for p_ in sorted(trade_pairs)]
         for c_ in _redrive_flip_pair_contests(again, culprits, groups):
-            if c_["item_index"] in _redrive_contests_by_item(
+            if c_["item_index"] in _redrive_item_wide_contests(
                     rec["contested_probes"]):
                 continue
             rec["contested_probes"].append(c_)
@@ -122639,6 +122915,13 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     for n in gnotes:
                         if str(n.get("key")) in files:
                             n["diagnostics_file"] = files[str(n.get("key"))]
+                        if n.get("conflicted"):
+                            # A conflict's lines where its code is on the
+                            # commit the group starts from (DESIGN §9 *A
+                            # location is of one tree; on another it is where
+                            # its code is*; #1483, #1551).
+                            n["conflicted"] = await _off_loop(
+                                _rows_on, st, n["conflicted"], pre_sha)
                     note = _redrive_note(
                         [n for n in gnotes
                          if not n["kind"].startswith("held_")],

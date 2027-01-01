@@ -1,8 +1,8 @@
-"""A conflict stops the item that drives it, matched by what it is between
-(DESIGN §8 *A defect the group's own lines introduce is judged, and given
-back, in the round*: *A conflict stops the item that drives it, matched by
-what it is between*; rule 2 *A probe of an item in conflict is the
-resolver's question*; #1480).
+"""A conflict stops exactly what it is between: the probe it named and the
+lines it located (DESIGN §8 *A defect the group's own lines introduce is
+judged, and given back, in the round*: *A conflict stops exactly what it is
+between: the probe it named and the lines it located*; rule 2 *A probe of an
+item in conflict is the resolver's question*; #1480, #1551).
 
 Measured (a target repository, TypeScript, leerie 0.113.442): an item was
 handed three probes, each inventing a new input shape the task never named.
@@ -11,7 +11,11 @@ array treated as the new kind). Leerie declared an own-defect conflict
 twice, under two defect ids at other lines, and still handed the item to an
 escalated round between them, then left it unrouted for budget. The
 conflict stopped only the defect: the item side kept its rounds, on every
-fresh probe key.
+fresh probe key. #1480 first matched the contest by the item, which #1551
+measured stopping probes on code the conflict is not about: the contest now
+stops the probe it named and probes failing in its lines, and an item in
+conflict gets no second trade (`tests/test_redrive_own_defect_conflict_scope.py`
+drives that on the real re-drive path).
 
 Real `_own_defect_settle`, `_redrive_own_defect_contests`,
 `_redrive_contests_by_item`, `_redrive_item_notes`, `_redrive_contest_text`
@@ -64,16 +68,34 @@ def _key(leerie, row: dict) -> list[str]:
     return leerie._redrive_evidence_keys({"by": ["falsifier"]}, row)
 
 
+def _scope(leerie, rec: dict):
+    """The re-drive's `conflict_scope` (`item_split`): each item's own-defect
+    contests read by `_redrive_conflict_scope`. DEFECT carries no code, so
+    placing it reads no git."""
+    def scope(i, row):
+        own = [c for c in rec.get("contested_probes") or []
+               if c.get("kind") == "own_defect" and c["item_index"] == i]
+        return leerie._redrive_conflict_scope([], own, row) if own else None
+    return scope
+
+
+def _split(leerie, rec: dict, unmet: list[dict], rows: list[dict],
+           claims: dict) -> list[dict]:
+    """The item notes a later round is handed: the real note builder, with
+    the contests the re-drive reads (`item_split`)."""
+    notes, _records = leerie._redrive_item_notes(
+        unmet, claims, N_ITEMS, rows, shown_idx=set(),
+        contested=leerie._redrive_item_wide_contests(
+            rec.get("contested_probes")),
+        conflict_scope=_scope(leerie, rec))
+    return notes
+
+
 def _notes(leerie, rec: dict, rows: list[dict], unmet: list[int],
            claims: dict) -> list[tuple[int, list[str]]]:
-    """The item notes a later round is handed: the real note builder, with
-    the item contests the re-drive reads (`item_split`)."""
-    notes, _records = leerie._redrive_item_notes(
-        [{"item_index": i, "item": f"item {i}", "by": ["falsifier"]}
-         for i in unmet],
-        claims, N_ITEMS, rows, shown_idx=set(),
-        contested=set(leerie._redrive_contests_by_item(
-            rec.get("contested_probes"))))
+    notes = _split(leerie, rec, [{"item_index": i, "item": f"item {i}",
+                                  "by": ["falsifier"]} for i in unmet],
+                   rows, claims)
     return [(n["item_index"], n["evidence_keys"]) for n in notes]
 
 
@@ -99,37 +121,64 @@ def _item_note(i: int, saved: dict, key: str, **extra) -> dict:
             "evidence_keys": [f"falsifier:{key}"], **extra}
 
 
-def test_successive_new_probes_of_an_item_stop_after_its_first_conflict(
+def test_successive_new_probes_of_an_item_after_its_first_conflict(
         leerie, tmp_path):
-    """The issue's class: every round's probe of the item is a new shape
-    (a new evidence key). Before the first conflict each is handed; after
-    the first own-defect conflict none is — not the probe the conflict was
-    about, nor any probe drawn later — and no second conflict under another
-    defect id can be reached."""
+    """The issue's class, scoped (#1551): every round's probe of the item is
+    a new shape (a new evidence key). After the first own-defect conflict,
+    the probe it named stays stopped, and so does a later probe whose failing
+    run the runner places in the defect's lines; a later probe failing
+    elsewhere is handed, carrying the conflicted defect — and a round whose
+    fix of it writes its own defect again is rolled back, never a second
+    conflict beside the first (#1480's second trade)."""
     claims = {ITEM: {"kind": "deliverable", "claimed_by": ["s1"]}}
     rec: dict = {"conflicts": [], "contested_probes": []}
     p1 = _probe_file(tmp_path, "shape-one")
     rows = [_row(ITEM, p1, "k1")]
     first = _key(leerie, rows[0])
     assert _notes(leerie, rec, rows, [ITEM], claims) == [(ITEM, first)]
-    _round(leerie, rec, [_item_note(ITEM, p1, "k1")], {str(ITEM): "pass"},
-           [dict(DEFECT)], rnd=1)
+    _round(leerie, rec, [_item_note(ITEM, p1, first[0].split(":", 1)[1])],
+           {str(ITEM): "pass"}, [dict(DEFECT)], rnd=1)
     assert [c.get("own_defect") for c in rec["conflicts"]] == [True]
-    # Two later probes, each inventing another input shape: never handed.
-    seen = [first]
-    for name, key in (("shape-two", "k2"), ("shape-three", "k3")):
-        rows = [_row(ITEM, _probe_file(tmp_path, name), key)]
-        assert _key(leerie, rows[0]) not in seen
-        seen.append(_key(leerie, rows[0]))
-        assert _notes(leerie, rec, rows, [ITEM], claims) == []
+    # The probe the conflict named: stopped.
+    assert _notes(leerie, rec, rows, [ITEM], claims) == []
+    # A later shape the runner says fails in the defect's line: stopped.
+    inside = _row(ITEM, _probe_file(tmp_path, "shape-two"), "k2")
+    inside["falsifier"]["samples"][0].update(
+        confirmed_sha="c1", failure_sites=[["src/gen.ts", 40]])
+    assert _notes(leerie, rec, [inside], [ITEM], claims) == []
+    # A later shape failing elsewhere: handed, with the conflicted defect.
+    p3 = _probe_file(tmp_path, "shape-three")
+    outside = _row(ITEM, p3, "k3")
+    outside["falsifier"]["samples"][0].update(
+        confirmed_sha="c1", failure_sites=[["src/gen.ts", 41],
+                                           ["src/other.ts", 40]])
+    [n] = _split(leerie, rec, [{"item_index": ITEM, "item": "item 3",
+                                "by": ["falsifier"]}], [outside], claims)
+    assert n["evidence_keys"] == _key(leerie, outside) != first
+    assert n["probe"]["file"] == p3["file"]
+    assert [d["key"] for d in n["conflicted"]] == [
+        leerie._solution_defect_key(DEFECT)]
+    # Its fix writes the same class of regression at other lines: no second
+    # trade — rolled back, no second conflict, its probe contested too.
+    ge = _round(leerie, rec, [n], {str(ITEM): "pass"}, [dict(DEFECT_2)],
+                rnd=2)
+    assert ge["item_conflict_retrade"] == {
+        "items": [ITEM], "defects": [leerie._solution_defect_key(DEFECT_2)]}
+    assert [c.get("round") for c in rec["conflicts"]] == [1]
+    assert ("item_in_conflict", ) == tuple(
+        c for c, _w in leerie._redrive_rollback_why(ge))
+    assert [c["probe_key"] for c in rec["contested_probes"]] == [
+        first[0], n["evidence_keys"][0]]
+    assert _notes(leerie, rec, [outside], [ITEM], claims) == []
     # The defect side stays stopped, as before.
     assert (leerie._solution_defect_key(DEFECT)
             in leerie._redrive_conflicted(rec))
 
 
 def test_the_contest_names_the_item_and_its_findings(leerie, tmp_path):
-    """Values, not keys: the contest is the item's, carries what it is
-    between, and the outcome's reason names both sides."""
+    """Values, not keys: the contest carries what it is between — the probe
+    it named by its evidence key and each defect as its typed row — and the
+    outcome's reason names both sides and what stays stopped."""
     rec: dict = {"conflicts": [], "contested_probes": []}
     p1 = _probe_file(tmp_path, "shape-one")
     _round(leerie, rec, [_item_note(ITEM, p1, "k1")], {str(ITEM): "pass"},
@@ -137,24 +186,38 @@ def test_the_contest_names_the_item_and_its_findings(leerie, tmp_path):
     (c,) = rec["contested_probes"]
     assert c == {
         "item_index": ITEM, "kind": "own_defect",
-        "probe_test_file": p1["file"], "tests": [], "round": 2, "group": 0,
+        "probe_test_file": p1["file"], "probe_key": "falsifier:k1",
+        "tests": [], "round": 2, "group": 0,
         "defects": [
             {"key": leerie._solution_defect_key(DEFECT),
              "kind": "set_aside_refused", "where": "src/gen.ts:40-44",
+             "file": "src/gen.ts", "line": 40,
+             "why_ships_a_defect": "no regressions",
              "concrete_case": DEFECT["concrete_case"]},
             {"key": leerie._solution_defect_key(DEFECT_2),
              "kind": "set_aside_refused", "where": "src/gen.ts:900-904",
+             "file": "src/gen.ts", "line": 900,
+             "why_ships_a_defect": "no regressions",
              "concrete_case": DEFECT["concrete_case"]}]}
     text = leerie._redrive_contest_text(c)
     assert text.startswith(f"item {ITEM}: making its confirmed falsifier "
                            f"probe {p1['file']} pass wrote solution "
                            "defect(s) [set_aside_refused] src/gen.ts:40-44; "
                            "[set_aside_refused] src/gen.ts:900-904")
-    assert text.endswith("a person decides; the item stays unmet")
-    # A contest recorded once per item: a later conflict adds no second one.
-    _round(leerie, rec, [_item_note(ITEM, p1, "k9")], {str(ITEM): "pass"},
+    assert ("so that probe, and any probe failing in the defect's lines, is "
+            "not driven again, and no round may change those lines or trade "
+            "the item again") in text
+    assert text.endswith("a person decides; the item stays unmet until a "
+                         "probe of it passes")
+    # One contest per item and probe: the same probe again adds none, another
+    # probe of the item its own.
+    _round(leerie, rec, [_item_note(ITEM, p1, "k1")], {str(ITEM): "pass"},
            [dict(DEFECT_2)], rnd=3)
     assert [x["round"] for x in rec["contested_probes"]] == [2]
+    _round(leerie, rec, [_item_note(ITEM, p1, "k9")], {str(ITEM): "pass"},
+           [dict(DEFECT_2)], rnd=4)
+    assert [(x["round"], x["probe_key"]) for x in rec["contested_probes"]] \
+        == [(2, "falsifier:k1"), (4, "falsifier:k9")]
 
 
 def test_only_the_driven_side_is_contested(leerie, tmp_path):
@@ -163,14 +226,15 @@ def test_only_the_driven_side_is_contested(leerie, tmp_path):
     probe the round did not make pass are not on the driven side — each is
     still handed later; only the item the round fixed at the defect's price
     is contested. Only the probe stops: the item's judge evidence is still
-    handed."""
+    handed, and carries the conflicted defect."""
     claims = {ITEM: {"kind": "deliverable", "claimed_by": ["s1"]},
               PROCESS_ITEM: {"kind": "process", "claimed_by": ["s1"]},
               2: {"kind": "deliverable", "claimed_by": ["s1"]},
               4: {"kind": "deliverable", "claimed_by": ["s1"]}}
     rec: dict = {"conflicts": [], "contested_probes": []}
     pi, pp, p2 = (_probe_file(tmp_path, n) for n in ("i3", "i1", "i2"))
-    live = [_item_note(ITEM, pi, "a"),
+    named = _key(leerie, _row(ITEM, pi, "a"))[0].split(":", 1)[1]
+    live = [_item_note(ITEM, pi, named),
             _item_note(PROCESS_ITEM, pp, "b", process=True),
             _item_note(2, p2, "c"),
             {"kind": "unmet_item", "key": "item-4", "item_index": 4,
@@ -178,22 +242,24 @@ def test_only_the_driven_side_is_contested(leerie, tmp_path):
     _round(leerie, rec, live, {str(ITEM): "pass", str(PROCESS_ITEM): "pass",
                                "2": "fail"}, [dict(DEFECT)], rnd=1)
     assert [c["item_index"] for c in rec["contested_probes"]] == [ITEM]
+    # Item 3's probe is still the one the conflict named.
     later = [_row(2, _probe_file(tmp_path, "i2-later"), "c2"),
-             _row(ITEM, _probe_file(tmp_path, "i3-later"), "a2")]
-    notes, _r = leerie._redrive_item_notes(
+             _row(ITEM, pi, "a2")]
+    notes = _split(
+        leerie, rec,
         [{"item_index": 2, "item": "item 2", "by": ["falsifier"]},
          {"item_index": 4, "item": "item 4", "by": ["judge"],
           "evidence": "the judge's reading"},
          {"item_index": ITEM, "item": "item 3", "by": ["falsifier", "judge"],
           "evidence_by": {"judge": "the judge's reading"}}],
-        claims, N_ITEMS, later,
-        shown_idx=set(),
-        contested=set(leerie._redrive_contests_by_item(
-            rec["contested_probes"])))
+        later, claims)
     got = {n["item_index"]: n for n in notes}
     assert got[2]["evidence_keys"] == _key(leerie, later[0])
+    assert "conflicted" not in got[2]
     assert got[4]["evidence_keys"] == ["judge"]
     assert got[ITEM]["by"] == ["judge"] and "probe" not in got[ITEM]
+    assert [d["key"] for d in got[ITEM]["conflicted"]] == [
+        leerie._solution_defect_key(DEFECT)]
 
 
 @pytest.mark.parametrize("answer,error", [("not_attempted", False),

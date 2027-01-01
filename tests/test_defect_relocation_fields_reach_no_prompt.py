@@ -50,7 +50,7 @@ RESTATEMENT_CALLERS = {"_apply_set_aside_answers",
 # Every top-level function that builds a prompt row.
 PROMPT_ROW_BUILDERS = {"_apply_set_aside_answers", "_restatement_candidates",
                        "_restatement_prompt", "_format_final_defects_note",
-                       "_format_standing_defects_note",
+                       "_format_standing_defects_note", "_redrive_note",
                        "_standing_defect_finding"}
 # Every top-level function that builds a record row: each writes it to a
 # record (never a prompt), or is `_defect_prompt_row` itself.
@@ -58,7 +58,7 @@ RECORD_ROW_BUILDERS = {"_apply_set_aside_answers",
                        "_apply_shipped_set_aside_answers_to",
                        "_defect_prompt_row", "_group_members",
                        "_own_defect_hand_back", "_own_defect_settle",
-                       "_redecision_of",
+                       "_redecision_of", "_redrive_own_defect_contests",
                        "_run_final_conformance"}
 
 
@@ -148,3 +148,22 @@ def test_every_note_of_defect_rows_shows_no_relocation_field(leerie):
                                                           "lines_of")}
     assert leerie._defect_prompt_row(_row()) == leerie._residual_defect_row(
         bare)
+
+
+def test_a_conflicted_defect_in_a_rounds_note_shows_no_relocation_field(
+        leerie):
+    """An unmet_item handed with an own-defect conflict's defects
+    (`conflicted`; DESIGN §8 *A conflict stops exactly what it is between*,
+    #1551): the round's note shows each as its prompt row, lines and all,
+    never its `quote` or `lines_of`."""
+    note = {"kind": "unmet_item", "key": "item-3", "item_index": 3,
+            "item": "x", "evidence": "e", "claimed_by": [],
+            "by": ["falsifier"], "evidence_keys": ["falsifier:abc"],
+            "probe": {"file": "p.test.ts", "dir": "d"},
+            "conflicted": [_row(file="src.py", line_end=2)]}
+    text = leerie._redrive_note([note], rnd=1, merged=[], held_names=[],
+                                defect_shape="", selfcheck=None)
+    _clean(text)
+    assert "IN CONFLICT:" in text
+    assert ('"file": "src.py"' in text and '"line": 1' in text
+            and '"line_end": 2' in text)

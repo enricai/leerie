@@ -181,7 +181,8 @@ def test_every_decided_field_is_a_rollback_cause(leerie):
               for f in leerie.COMMIT_DECIDED_FIELDS}
     assert causes == {"added_test_breach": ["broke_existing_test"],
                       "test_closure_breach": ["broke_existing_test"],
-                      "committed_staged": ["evidence_leak"]}
+                      "committed_staged": ["evidence_leak"],
+                      "conflict_lines_breach": ["conflicted_lines"]}
 
 
 def test_the_re_ask_names_each_kind_once(leerie):
