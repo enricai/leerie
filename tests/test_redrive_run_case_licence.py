@@ -127,8 +127,7 @@ def _entries(prompt: str) -> list[dict]:
 
 
 @pytest.mark.parametrize("decision,want", [
-    ("settled", "change_to_agree"), ("yes", "change_to_agree"),
-    ("no", "keep_what_it_asserts")])
+    ("settled", "change_to_agree"), ("yes", "change_to_agree")])
 def test_a_round_told_to_change_a_run_case_keeps_its_change(
         leerie, tmp_path, monkeypatch, decision, want):
     w = _world(leerie, tmp_path, monkeypatch, decision)
@@ -154,6 +153,61 @@ def test_a_round_told_to_change_a_run_case_keeps_its_change(
     # The kept control note is never changed.
     [kept] = w.st.data["delivery_redrive"]["pending_controls"]
     assert kept == _control(leerie, decision)
+
+
+def test_a_kept_case_is_licensed_but_its_loosening_is_not_kept(
+        leerie, tmp_path, monkeypatch):
+    """A case decided `no` is handed its lines too, to change in form only;
+    the same loosening (`toBe(2)` to `toBeGreaterThan(1)`) is within the
+    licence's lines — no `added_test_breach` — but what the case asserts is
+    held by the kept-case read (DESIGN §8 *A case the task keeps asserts,
+    after a round, what it asserted before*; #1563), which this world,
+    with no test runner, cannot prove: not kept, rolled back before any
+    measurement, and the case ships as it was."""
+    w = _world(leerie, tmp_path, monkeypatch, "no")
+    w.edits = [_edit(CASE_CHANGED)]
+    w.run()
+    g = _group(w)
+    prompt = _drives(w)[0]["prompt"]
+    [ctl] = [e for e in _entries(prompt)
+             if e.get("kind") == "control_regression"]
+    assert ctl["run_case"] == {"test_file": ADDED, "start_line": 4,
+                               "end_line": 6,
+                               "case_decision": "keep_what_it_asserts"}
+    assert leerie._REDRIVE_LICENCE_CARVES["run_case"] in prompt
+    assert "added_test_breach" not in g
+    assert g["kept_case_breach"]["void"] is True
+    assert g["kept_case_breach"]["unmeasured"]["reason"] == \
+        "no_scoped_tests_command"
+    assert g["rolled_back"] is True
+    assert _git(w.staging, "show", f"HEAD:{ADDED}") == TEST_TEXT.rstrip("\n")
+
+
+def test_a_kept_case_s_form_change_is_read_once_and_kept(
+        leerie, tmp_path, monkeypatch):
+    """A form change of the `no` case, which the kept-case read finds keeps
+    what it asserts: read once, on the group's commit, at the drive — its
+    read is the verdict's `kept_case` step there, never measured again —
+    and the round is kept with the change (DESIGN §8 *A case the task keeps
+    asserts, after a round, what it asserted before*; #1563)."""
+    w = _world(leerie, tmp_path, monkeypatch, "no")
+    reads: list[tuple[dict, str]] = []
+
+    async def read(st, caps, staging, pre_sha, head, kept, **kw):
+        reads.append((dict(kept), head))
+        return {"void": False, "changed": [], "lost": []}
+    monkeypatch.setattr(leerie, "_redrive_kept_case_read", read)
+    form = TEST_TEXT.replace("    expect(b).toBe(2);\n  });\n\n  it('is "
+                             "still", "    expect(b).toBe(1 + 1);\n  });\n\n"
+                             "  it('is still", 1)
+    w.edits = [_edit(form)]
+    w.run()
+    g = _group(w)
+    assert not g.get("rolled_back"), g.get("rollback_reason")
+    assert "kept_case_breach" not in g
+    assert g["added_test_breach"] == []
+    assert reads == [({CID: (ADDED, False)}, g["post_sha"])]
+    assert _git(w.staging, "show", f"HEAD:{ADDED}") == form.rstrip("\n")
 
 
 def test_a_change_outside_the_case_is_still_a_breach(

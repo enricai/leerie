@@ -159,7 +159,7 @@ def test_a_resolver_no_hands_the_case_back_and_names_the_run_s_test(
     g = _group(w)
     assert len(w.resolved) == 1
     assert g["rolled_back"]
-    assert g["run_test_change"]["kept_cases"] == [RUN_CASE]
+    assert g["run_test_change"]["kept_cases"] == {RUN_CASE: RUN_REL}
     assert g["run_test_change"].get("no_change")
     assert g["rollback_reason"] == f"1 test(s) newly fail: {RUN_CASE}"
     assert "SAME-ROUND FOLLOW-UP" in w.calls[1]["prompt"]

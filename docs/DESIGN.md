@@ -22237,14 +22237,47 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    from the start like every follow-up (the ratchet re-verifying every met
    item; a test file holding none of the cases changed voids it; no base
    test or held-out material may be touched), and each `no` case must be
-   reported passed by its runner on the follow-up's commit (its files run
-   there): a case missing from the report, failing, or with no report voids
-   the follow-up, and the round rolls back. A case still failing is a new
+   reported passed by its runner on the commit the group ends on, asserting
+   what it asserted (the kept-case read below): a case missing from the
+   report, failing, or read with no verdict voids the group, and the round
+   rolls back. A case still failing is a new
    failure as before, and the next group's note says the run's case asserts
    what the task requires and the sides keep: keep it asserted, change the
-   code or the case's form only. Whether a changed assertion still asserts
-   the same behaviour is not mechanically decided; as for a `yes` case, the
-   guard is that the case stays and passes and every met item is re-read.
+   code or the case's form only. What a kept case asserts is held by code,
+   not by that wording (*A case the task keeps asserts, after a round, what
+   it asserted before*).
+
+   *A case the task keeps asserts, after a round, what it asserted before.*
+   Every licence that lets a round change a run-written case the task keeps
+   — a control note's `run_case` lines decided `no` (*No re-drive round
+   changes a test the run added*), the follow-up's `no` cases above — says
+   "change its form, keep what it asserts", and a worker can read that as
+   it likes: a round can loosen or drop an assertion inside the licensed
+   lines and every other check passes it, because the loosening is what
+   makes them pass (#1563, found reviewing #1562). So whether it kept what
+   the case asserts is measured, the same way for every such licence, from
+   the runner's report and never from the test's source: on the run's own
+   start — the tree before the run's fix, where the held-out sets are
+   validated (`_validity_tree`) — the case's file in the form the round
+   found and in the form it leaves, each placed in a held-out sandbox (a
+   JS snapshot with it), must report the case, by the same ID, with the
+   same outcome (`_same_cases_verdicts` over that tree). An assertion the
+   start fails that the round's form passes there asserts less; a case
+   neither form reports there cannot be told apart by it. And on the
+   round's commit the case must still be reported by its ID — a case a
+   follow-up kept must be reported passed, the follow-up being for that.
+   A case whose file the round did not change is not read. A round that
+   breaks it is given back once like any breach of its own commit, then
+   rolled back; read again on the commit the group ends on (the follow-up's,
+   the comment restore's), it voids the group; a read with no verdict
+   proves nothing, so the change is not kept (`_redrive_kept_case_read`).
+   Measured on a saved round of a TypeScript run whose follow-up changed
+   the inputs of four kept cases: both forms of the two cases whose file
+   loads on the start gave the same outcomes there (the follow-up's form
+   change stands), and the same case with its loop emptied passed there
+   while both real forms failed (it is caught); the other two files import
+   a module the run added, so the start cannot tell their forms apart, and
+   only the ID on the round's commit holds them.
    A probe or held-out set side has its own reconciliation: the
    contradiction judge decides whether both can hold, and a
    `both_can_hold` schedules a keep-both swing told to keep the run's case.
@@ -28338,7 +28371,9 @@ the run wrote that a handed control note tells the round to change: a
 decided run-written case (*A run-written case a kept round leaves failing is
 decided before it is handed on*, *A run-written case the sides keep is
 handed back, not a veto*) — `yes`, change it to agree with the sides or the
-item; `no`, change only its form, keeping what it asserts. Its note cites the
+item; `no`, change only its form, keeping what it asserts, which code
+holds it to (*A case the task keeps asserts, after a round, what it
+asserted before*). Its note cites the
 case's own lines as they stand at the group's start — the one line its
 file declares it on, found by its name and, where the name lies in a
 quoted title, that whole title (a fragment of another case's title is not

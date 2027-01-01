@@ -166,7 +166,7 @@ def test_a_resolver_no_hands_the_case_back(leerie, tmp_path, monkeypatch):
     g = _group(w)
     assert len(w.resolved) == 1
     assert g["rolled_back"]
-    assert g["run_test_change"]["kept_cases"] == [RUN_CASE]
+    assert g["run_test_change"]["kept_cases"] == {RUN_CASE: RUN_REL}
     assert g["run_test_change"].get("no_change")
     assert "restored 1 regression(s) of existing tests and broke 1 " \
         "case(s), not strictly fewer" in g["rollback_reason"]
