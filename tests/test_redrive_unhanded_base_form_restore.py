@@ -23,6 +23,11 @@ STORED).
 """
 from __future__ import annotations
 
+import asyncio
+
+import pytest
+
+from tests.conftest import HAS_TREESITTER
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_base_form_redrive import CASE_A, CASE_B, PIN, RESIDUAL, _spent
 from tests.test_redrive_base_form_outranks_run_test import (
@@ -172,14 +177,16 @@ def test_a_case_already_passing_on_the_group_s_start_is_not_its_restore(
     assert [a["round"] for a in _driven(w)["attempts"]] == [1, 2]
 
 
-def test_a_follow_up_unmeasured_on_the_restored_case_is_void_not_failed(
+def test_a_follow_up_unmeasured_on_the_restored_case_is_no_loss(
         leerie, tmp_path, monkeypatch):
     """The follow-up's commit keeps the base and changes the run's test, but
-    its base-form check gives no verdict there: unproven, so the follow-up is
-    void and the round rolls back — recorded as unmeasured, never as a case
-    given back (DESIGN §9 *A timeout is no verdict*)."""
+    its base-form check gives no verdict there (a timeout): no verdict is no
+    loss (DESIGN §9 *A timeout is no verdict*). The round is not rolled
+    back for it, nor counted as one that fixed nothing; the case is recorded
+    unmeasured with its typed reason, never given back, and not credited —
+    it stays open for a later measurement to decide. #1564's first form
+    rolled the round back (`unchecked_existing_test`)."""
     w = _riding_world(leerie, tmp_path, monkeypatch)
-    start = _git(w.staging, "rev-parse", "HEAD")
     inner = leerie._base_form_regressions
 
     async def base_form(st, caps, staging, before, **kw):
@@ -193,11 +200,52 @@ def test_a_follow_up_unmeasured_on_the_restored_case_is_void_not_failed(
     w.edits = [_restore, _agree]
     w.run()
     g = _group(w)
-    assert g.get("rolled_back") is True
-    assert g["base_form_restore_unmeasured"] == [CASE_A]
+    assert not g.get("rolled_back"), g.get("rollback_reason")
+    assert g["base_form_restore_unmeasured"] == [
+        {"case": CASE_A, "reason": "not_run", "detail": "timed_out"}]
     assert "base_form_given_back" not in g
-    assert "could not be measured" in g["rollback_reason"]
-    assert _git(w.staging, "rev-parse", "HEAD") == start
+    assert g["zero_progress"] is False
+    # The follow-up's commit is the one kept: the base and the run's test
+    # agreeing with it.
+    assert "PINNED" in w.a_text("HEAD")
+    assert _git(w.staging, "show", f"HEAD:{RUN_REL}") == RUN_AGREES.rstrip()
+    # Not credited: no verdict on the kept commit, so the case stays work.
+    assert g["base_form_fixed"] == []
+    assert _driven(w)["fixed"] == []
+
+
+def test_an_unmeasured_restore_of_a_handed_case_is_no_zero_progress(
+        leerie, tmp_path, monkeypatch):
+    """The group is handed the base-form case itself (no defect to defer
+    its zero-progress verdict): its commit restores the case, its follow-up
+    keeps the base and changes the run's test, and the follow-up's
+    base-form run times out. A restore with no verdict now is no evidence
+    either way, as a set with no verdict is: the round is not one that fixed
+    nothing, and it is kept on the follow-up's commit, the case left open
+    and recorded unmeasured. Counted as zero progress, a timeout would roll
+    the round back after all."""
+    w = _keeping_world(leerie, tmp_path, monkeypatch)
+    inner = leerie._base_form_regressions
+
+    async def base_form(st, caps, staging, before, **kw):
+        if (not kw.get("reach_of") and _git(
+                staging, "show", f"HEAD:{RUN_REL}") == RUN_AGREES.rstrip()):
+            return {"files": [], "unmeasured": [PIN], "unsettled": [],
+                    "passed": [], "changed": [],
+                    "unmeasured_reason": "timed_out"}
+        return await inner(st, caps, staging, before, **kw)
+    monkeypatch.setattr(leerie, "_base_form_regressions", base_form)
+    w.edits = [_restore, _agree]
+    w.run()
+    g = _group(w)
+    assert g["notes"] == ["base_form_case"]
+    assert g["zero_progress"] is False
+    assert not g.get("rolled_back"), g.get("rollback_reason")
+    assert g["base_form_restore_unmeasured"] == [
+        {"case": CASE_A, "reason": "not_run", "detail": "timed_out"}]
+    assert "PINNED" in w.a_text("HEAD")
+    assert _git(w.staging, "show", f"HEAD:{RUN_REL}") == RUN_AGREES.rstrip()
+    assert g["base_form_fixed"] == []
 
 
 # --- No later step of the round undoes a restore without it counting --------
@@ -342,28 +390,138 @@ def test_a_step_that_moves_the_head_after_the_measurement_is_measured(
 
 def test_a_case_a_hand_back_restored_is_the_round_s_too(
         leerie, tmp_path, monkeypatch):
-    """Restores add up over the round's commits: the group's commit restores
-    CASE_A; the hand-back's repair restores CASE_B as well, breaking the
-    run's case; its licensed follow-up keeps the run's case and CASE_A but
-    gives CASE_B back. Held to what the round restored — both — it rolls
-    back; held only to the group's first commit's restores, it was kept."""
+    """Restores add up over the round's commits, and a give-back that
+    bought a restore is a trade: the group's commit restores CASE_A; the
+    hand-back's repair restores CASE_B by giving CASE_A back (the run's case
+    kept, so no follow-up). Held to what the round restored, CASE_A is given
+    back — and the commit the round is decided on restores CASE_B, measured
+    progress over the round's start, so the round is kept as a trade:
+    CASE_A recorded traded for CASE_B and left open, never credited.
+    Before #1547 the hand-back's pass replaced the round's record with its
+    own restores, so CASE_A's give-back left no trace; #1564's first form
+    rolled the whole round back, CASE_B's restore with it."""
     w = _riding_world(leerie, tmp_path, monkeypatch, cases=(CASE_A, CASE_B))
     _own_defect_once(leerie, monkeypatch, w)
     start = _head(w)
     w.edits = [lambda w: w.write("export const a = 1; // PIN_A STORED\n"),
-               lambda w: w.write("export const a = 1; // PIN_A PIN_B\n",
-                                 "repair its own defect"),
-               lambda w: w.write("export const a = 1; // PIN_A STORED x\n",
-                                 "keep the run's test")]
+               lambda w: w.write("export const a = 1; // PIN_B STORED\n",
+                                 "repair its own defect")]
     w.run()
     g = _group(w)
-    assert w.calls[2]["sid"] == "delivery-redrive-r1-g0-run-test", (
-        [c["sid"] for c in w.calls])
-    assert g.get("rolled_back") is True, (
-        "the follow-up's given-back tree was kept: "
-        + w.a_text("HEAD").strip())
-    assert _head(w) == start
-    assert g["base_form_given_back"] == [CASE_B]
+    assert [c["sid"] for c in w.calls][:2] == [
+        "delivery-redrive-r1-g0", "delivery-redrive-r1-g0-defect1"]
+    assert not g.get("rolled_back"), g.get("rollback_reason")
+    assert _head(w) != start
+    assert w.a_text("HEAD") == "export const a = 1; // PIN_B STORED"
+    assert g["base_form_traded"] == {"cases": [CASE_A],
+                                     "base_form": [CASE_B]}
+    assert "base_form_given_back" not in g
+    assert g["base_form_fixed"] == [CASE_B]
+    assert _driven(w)["fixed"] == [CASE_B]
+
+
+def test_two_cases_that_trade_converge_rather_than_roll_back(
+        leerie, tmp_path, monkeypatch):
+    """The trade #1564's first form made a new way not to converge: two
+    handed base-form cases, the round's commit restoring CASE_A, its
+    hand-back restoring CASE_B by giving CASE_A back. Round 1 is kept as a
+    trade (CASE_B restored, CASE_A left open, its pair with no probe);
+    round 2, handed CASE_A, restores it keeping CASE_B. No round rolls back
+    and the re-drive ends with both restored, within two rounds. On #1564's
+    first form round 1 rolled back (CASE_B's restore lost with it)."""
+    w = _keeping_world(leerie, tmp_path, monkeypatch, cases=(CASE_A, CASE_B))
+    w.defect_answer = "fixed"
+    _own_defect_once(leerie, monkeypatch, w)
+    w.edits = [lambda w: w.write("export const a = 1; // PIN_A STORED\n"),
+               lambda w: w.write("export const a = 1; // PIN_B STORED\n",
+                                 "repair its own defect"),
+               lambda w: w.write(
+                   "export const a = 1; // PIN_A PIN_B STORED\n")]
+    w.run()
+    rounds = [rd["groups"][0] for rd in
+              w.st.data["delivery_redrive"]["rounds"]
+              if rd["groups"][0].get("notes")]
+    assert [c["sid"] for c in w.calls] == [
+        "delivery-redrive-r1-g0", "delivery-redrive-r1-g0-defect1",
+        "delivery-redrive-r2-g0"]
+    assert [bool(g.get("rolled_back")) for g in rounds] == [False, False], [
+        g.get("rollback_reason") for g in rounds]
+    assert rounds[0]["base_form_traded"] == {"cases": [CASE_A],
+                                             "base_form": [CASE_B]}
+    # Round 2 measures only what is still open: CASE_B was kept fixed.
+    assert rounds[1]["base_form_fixed"] == [CASE_A]
+    assert "base_form_traded" not in rounds[1]
+    assert _driven(w)["fixed"] == [CASE_A, CASE_B]
+    assert w.a_text("HEAD") == "export const a = 1; // PIN_A PIN_B STORED"
+    # A base-form case traded for another has no side a judge can weigh it
+    # against: nothing is recorded for the contradiction judge.
+    assert w.st.data["delivery_redrive"]["base_form_trades"] == []
+
+
+@pytest.mark.skipif(not HAS_TREESITTER, reason="tree-sitter unavailable")
+def test_a_move_of_test_comments_alone_is_not_measured_again(
+        leerie, tmp_path, monkeypatch):
+    """A step that moved the round's head by comments alone in test-case
+    files — here the comment restore putting back a comment the round's
+    commit changed in a test the base had — is not measured again: a
+    base-form run puts every test-case file in its base form, so it cannot
+    tell the two commits apart. The round is decided on its measurement of
+    the commit before the move, and no base-form run of the moved commit is
+    paid (no timeout exposure)."""
+    import tests.test_delivery_redrive as _dr
+    inner_repo = _dr._repo
+
+    def repo_with_a_test(tmp_path):
+        repo, _ = inner_repo(tmp_path)
+        (repo / OLD_TEST).write_text(_OLD_SRC)
+        _git(repo, "add", OLD_TEST)
+        _git(repo, "commit", "-qm", "a test the base has")
+        return repo, _git(repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(_dr, "_repo", repo_with_a_test)
+    w = _riding_world(leerie, tmp_path, monkeypatch)
+    measured: list[str] = []
+    inner = leerie._redrive_base_form_measure
+
+    async def measure(st, caps, staging, files, **kw):
+        measured.append(_head_of(staging))
+        return await inner(st, caps, staging, files, **kw)
+    monkeypatch.setattr(leerie, "_redrive_base_form_measure", measure)
+    moved: list[str] = []
+
+    async def comment_restore(st, caps, staging, pre_sha, post_sha,
+                              verdicts, **kw):
+        (staging / OLD_TEST).write_text(_OLD_SRC)
+        _git(staging, "commit", "-qam", "put the round's comment back")
+        moved.append(_head_of(staging))
+        return moved[-1], verdicts, {}
+    monkeypatch.setattr(leerie, "_comment_only_restore", comment_restore)
+
+    def edit(w):
+        (w.staging / OLD_TEST).write_text(
+            _OLD_SRC.replace("old note", "new note"))
+        w.write(KEPT_BOTH)
+    w.edits = [edit]
+    w.run()
+    g = _group(w)
+    assert len(moved) == 1
+    assert not g.get("rolled_back"), g.get("rollback_reason")
+    assert _head(w) == moved[0]
+    assert g["base_form_fixed"] == [CASE_A]
+    assert measured and moved[0] not in measured, (
+        "the comment-only move was measured")
+    assert leerie._redrive_comment_only_move(
+        w.staging, _git(w.staging, "rev-parse", "HEAD^"), moved[0],
+        leerie.resolve_test_file_globs(w.st.repo_root)) is True
+
+
+OLD_TEST = "src/old.test.ts"
+_OLD_SRC = ("import { b } from './b';\n\n"
+            "// old note\n"
+            "test('b is two', () => { expect(b).toBe(2); });\n")
+
+
+def _head_of(staging) -> str:
+    return _git(staging, "rev-parse", "HEAD")
 
 
 def _bf(fixed, failing=(), files=(PIN,)):
@@ -397,9 +555,28 @@ def test_a_resume_walking_the_round_again_decides_what_the_first_pass_did(
     # no verdict on its file, unmeasured.
     assert kept(vrec, ge, _bf([CASE_A], [CASE_B]), NOTES, "back") is True
     assert ge == {"base_form_given_back": [CASE_B]}
-    ge2: dict = {}
-    assert kept(vrec, ge2, _bf([], files=()), NOTES, "later") is True
-    assert ge2 == {"base_form_restore_unmeasured": [CASE_A, CASE_B]}
+    # Each measurement's losses are that commit's: a later commit with no
+    # verdict on its file replaces them, typed.
+    assert kept(vrec, ge, _bf([], files=()), NOTES, "later") is True
+    assert ge == {"base_form_restore_unmeasured": [
+        {"case": CASE_A, "reason": "not_run"},
+        {"case": CASE_B, "reason": "not_run"}]}
+    # B* left one unsettled on a measured file: `unsettled`; the run's own
+    # reason rides with `not_run`.
+    bf = _bf([CASE_B])
+    bf["now"].update(unknown=[CASE_A])
+    assert kept(vrec, ge, bf, NOTES, "unsettled") is True
+    assert ge == {"base_form_restore_unmeasured": [
+        {"case": CASE_A, "reason": "unsettled"}]}
+    bf = _bf([], files=())
+    bf["now"]["unmeasured_reason"] = "the base-form run gave no report"
+    assert kept(vrec, ge, bf, NOTES, "no-report") is True
+    assert ge["base_form_restore_unmeasured"][0] == {
+        "case": CASE_A, "reason": "not_run",
+        "detail": "the base-form run gave no report"}
+    # A commit that holds every restore again clears them.
+    assert kept(vrec, ge, _bf([CASE_A, CASE_B]), NOTES, "again") is False
+    assert ge == {}
 
 
 def test_a_verdict_record_from_before_the_ordered_record_is_read(leerie):
@@ -465,3 +642,53 @@ def test_a_resume_finishes_a_moved_head_on_that_commit_s_measurement(
         "the round was decided on the pre-move commit's measurement")
     assert _driven(w)["fixed"] == [CASE_A, CASE_B]
     w.st.release_lock()
+
+
+def test_a_case_given_back_for_a_probe_is_a_trade_the_judge_decides(leerie):
+    """A give-back that bought a probe made pass pairs the case with that
+    probe, in the shape #1521's trades take: recorded once in
+    `base_form_trades`, its pair in `trade_pairs`, and put to the
+    contradiction judge by `_redrive_judge_base_form_trades` (which takes
+    every undecided trade whose probe is a dict). A probe the commit did not
+    make pass, a note with no shown probe and a non-falsifier key pair with
+    nothing."""
+    probe = {"dir": "/p", "file": "probe.test.ts", "case_name": "adds"}
+    live = [
+        {"kind": "unmet_item", "item_index": 0, "probe": probe,
+         "evidence_keys": ["falsifier:abc", "judge"]},
+        {"kind": "unmet_item", "item_index": 1, "probe": dict(probe),
+         "evidence_keys": ["falsifier:def"]},
+        {"kind": "unmet_item", "item_index": 2,
+         "evidence_keys": ["falsifier:ghi"]},
+        {"kind": "solution_defect", "key": "d"}]
+    trades = leerie._redrive_base_form_give_back_trades(
+        NOTES, [CASE_A], live, [0, 2], 3, 1)
+    assert trades == [{"case": CASE_A, "file": PIN, "item_index": 0,
+                       "probe_key": "falsifier:abc", "case_id": "adds",
+                       "probe": probe, "round": 3, "group": 1,
+                       "via": "give_back"}]
+    rec: dict = {}
+    pairs: set = set()
+    record = leerie._redrive_base_form_trades_record
+    assert record(rec, trades, pairs) == trades
+    assert leerie._redrive_base_form_trades_record(rec, trades, pairs) == []
+    assert rec["trade_pairs"] == [[f"base-form:{CASE_A}", "0:falsifier:abc"]]
+    assert not leerie._base_form_trade_decided(rec["base_form_trades"][0])
+
+
+def test_the_outcome_words_a_give_back_trade_as_given_back_not_flipped(
+        leerie):
+    """V7's words for an undecided base-form trade name how the case was
+    traded for the probe: a flip trade's restoring change flipped it; a
+    give-back trade's round gave the case back for it — never the other's
+    words. A case with both kinds gets one part per kind."""
+    changed = [{"id": "a"}, {"id": "b"}]
+    trades = [
+        {"case": "a", "item_index": 0, "probe": {}, "via": "give_back"},
+        {"case": "b", "item_index": 1, "probe": {}},
+        {"case": "b", "item_index": 2, "probe": {}, "via": "give_back"}]
+    assert leerie._base_form_trade_text(changed, trades) == (
+        "; of these, no verdict read a against item 0's confirmed probe its "
+        "round gave the case back for; no verdict read b against item 1's "
+        "confirmed probe its restoring change flipped; no verdict read b "
+        "against item 2's confirmed probe its round gave the case back for")
