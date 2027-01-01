@@ -363,6 +363,14 @@ DEFAULT_CAPS = {
     # (DESIGN §8 *A round's worker sees the existing test cases its commit
     # broke*). Two: a round's near tests and its closure can each find one.
     "broken_case_reasks": 2,
+    # How many times a re-drive round's own defects — those the judgment of
+    # its commit reports in lines it wrote — are given back to its worker,
+    # its session resumed (DESIGN §8 *A defect the group's own lines
+    # introduce is judged, and given back, in the round*; *Already handed
+    # back is a location, not a wording*; #1534). Two: the first judgment's,
+    # and once more for lines its drive wrote that a judgment missed. Owed
+    # rows past it stay open, never handed, never dropped.
+    "own_defect_reasks": 2,
     # How many times a re-drive group's worker whose own commit holds a
     # breach no later stage of the group can license — a test file the run
     # added changed, a shown base-form case's test closure changed, a shown
@@ -111699,7 +111707,8 @@ def _own_defect_hand_back(rec: dict, vrec: dict, head: str, own: list[dict],
                   if n.get("kind") in ("unmet_item", "keep_both_case")]
     return {"kind": "defect", "record": "own_defect_reasks",
             "entry": {"post_sha": head,
-                      "defects": [_solution_defect_key(d) for d in own]},
+                      "defects": [_solution_defect_key(d) for d in own],
+                      "rows": [_residual_defect_row(d) for d in own]},
             "why": f"the judgment of its commit finds {len(own)} solution "
                    "defect(s) in lines it wrote ("
                    + "; ".join(f"[{d.get('kind')}] {_defect_at_named(d, at)}"
@@ -111708,35 +111717,103 @@ def _own_defect_hand_back(rec: dict, vrec: dict, head: str, own: list[dict],
                                            str(vrec["pre_sha"]))}
 
 
+def _own_defects_rewritten(st: "State", ge: dict, own: list[dict],
+                           head: str) -> list[str]:
+    """The keys of the own defects `own`, judged on `head`, that a commit of
+    the group's repair wrote (DESIGN §8 *Written anew means written by the
+    repair*; #1534): the repair's commits are those after the commit its
+    first own-defect hand-back was judged on (`own_defect_reasks[0]`'s
+    `post_sha`..`head`), and a defect is theirs by `_defect_writers`, the
+    attribution rule 1 uses. Read from git each time: a resume decides the
+    same."""
+    rng = f"{ge['own_defect_reasks'][0]['post_sha']}..{head}"
+    git_args = _git_at(_run_repo(st))
+    return [_solution_defect_key(d) for d in own
+            if _defect_writers(git_args, head, d, rng)]
+
+
+def _own_defects_located(st: "State", ge: dict, own: list[dict],
+                         rewritten: Collection[str]) -> dict[str, list[str]]:
+    """For each own defect of `own` that no hand-back named by key and no
+    repair wrote (`rewritten`), the keys of the defects an earlier
+    own-defect hand-back named whose lines overlap its lines on the commit
+    that hand-back was judged on (`post_sha`): the defect that hand-back
+    already gave back, whatever words the judgment now reports it in (DESIGN
+    §8 *Already handed back is a location, not a wording*; #1534). Both
+    placed there by `_defect_spans`, from typed paths, lines and code only
+    — never from words. A defect no repair wrote places exactly there: no
+    commit since touched its lines. Rows with none are left out; an entry
+    recorded before `rows` were kept locates nothing. Read from git each
+    time: a resume decides the same."""
+    entries = [e for e in ge["own_defect_reasks"] if not e.get("error")]
+    named = {k for e in entries for k in e["defects"]}
+    git_args = _git_at(_run_repo(st))
+    out: dict[str, list[str]] = {}
+    for d in own:
+        key = _solution_defect_key(d)
+        if key in named or key in rewritten:
+            continue
+        got = {_solution_defect_key(r) for e in entries
+               for spans in [_defect_spans(git_args, e["post_sha"], d)]
+               for r in e.get("rows") or ()
+               if _spans_overlap(
+                   spans, _defect_spans(git_args, e["post_sha"], r))}
+        if got:
+            out[key] = sorted(got)
+    return out
+
+
 def _own_defect_settle(rec: dict, ge: dict, vrec: dict,
                        own: list[dict],
-                       at: Mapping[str, str] | None = None) -> None:
-    """The own defects `own` the judgment of a round given them back once
-    still reports: each the round attempted is a conflict for a person (rule
-    5), paired with each note the round was handed, never handed again
+                       at: Mapping[str, str] | None = None, *,
+                       rewritten: Collection[str],
+                       located: Mapping[str, Collection[str]]
+                       ) -> list[dict]:
+    """The own defects `own` the judgment of a round given its own defects
+    back still reports: each the round attempted is a conflict for a person
+    (rule 5), paired with each note the round was handed, never handed again
     (DESIGN §8 *A defect the group's own lines introduce is judged, and
     given back, in the round*: *A repeat is a conflict, not another round —
     and only an attempt repeats*; #1121, #1144) — with the group itself
-    (`r<n>g<i>`) when it was handed no note. An own defect is attempted when
-    the group's answer to it (`defect_answers`) is `fixed`, or when the
-    hand-back never named it (the repair wrote it anew); any other answer is
-    no attempt — `in_run_test` is `_redrive_run_test_decisions`'
-    question, a claim the adjudication's, `not_attempted` leaves it open.
-    A hand-back that failed showed the worker nothing: no attempt. `at`
-    names each where its code is on the round's commit (`_defects_at`); the
-    conflict keeps its defects' rows and the keys it was handed, so the
-    outcome names each on the tree that ships (`_redrive_conflict_text`;
-    #1481)."""
-    entry = ge["own_defect_reasks"][-1]
-    if entry.get("error"):
-        return
+    (`r<n>g<i>`) when it was handed no note. A handed own defect is
+    attempted when the group's answer to it (`defect_answers`) is `fixed`;
+    any other answer is no attempt — `in_run_test` is
+    `_redrive_run_test_decisions`' question, a claim the adjudication's,
+    `not_attempted` leaves it open. One no hand-back named is attempted when
+    a commit of the repair wrote it (its key in `rewritten`,
+    `_own_defects_rewritten`); else, when its lines overlap a defect a
+    hand-back named (`located`, `_own_defects_located`), it is that handed
+    defect, re-worded — attempted only when one of those was answered
+    `fixed` (*Already handed back is a location, not a wording*); else no
+    worker was shown it and no repair wrote it — a judgment missed lines
+    the round's drive wrote — and it is returned, owed its first hand-back
+    (*Written anew means written by the repair*; #1534). A last hand-back
+    that failed showed the worker nothing:
+    no attempt, nothing owed (`[]`). `at` names each where its code is on
+    the round's commit (`_defects_at`); the conflict keeps its defects' rows
+    and the keys it was handed, so the outcome names each on the tree that
+    ships (`_redrive_conflict_text`; #1481)."""
+    reasks = ge["own_defect_reasks"]
+    if reasks[-1].get("error"):
+        return []
+    named = {k for e in reasks if not e.get("error") for k in e["defects"]}
     answers = ge.get("defect_answers") or {}
-    own = [d for d in own
-           if _solution_defect_key(d) not in entry["defects"]
-           or (answers.get(_solution_defect_key(d)) or {}).get("answer")
-           == "fixed"]
+
+    def handed(key: str) -> Collection[str]:
+        return ((key,) if key in named else () if key in rewritten
+                else located.get(key) or ())
+
+    def attempted(d: dict) -> bool:
+        key = _solution_defect_key(d)
+        if handed(key):
+            return any((answers.get(k) or {}).get("answer") == "fixed"
+                       for k in handed(key))
+        return key in rewritten
+    owed = [d for d in own if not handed(_solution_defect_key(d))
+            and _solution_defect_key(d) not in rewritten]
+    own = [d for d in own if attempted(d)]
     if not own:
-        return
+        return owed
     rnd, gi = int(vrec["round"]), int(vrec["group"])
     keys = [_solution_defect_key(d) for d in own]
     handed = sorted({str(n["key"]) for n in vrec["live"] if n.get("key")})
@@ -111759,6 +111836,7 @@ def _own_defect_settle(rec: dict, ge: dict, vrec: dict,
         if c_["item_index"] not in already:
             contests.append(c_)
             log("  WARNING: delivery re-drive: " + _redrive_contest_text(c_))
+    return owed
 
 
 # How much of an own defect's concrete case an `own_defect` contest keeps:
@@ -119625,13 +119703,43 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                       if o["sha"] != post_sha),
                     {"sha": post_sha, "keys": [_solution_defect_key(d)
                                                for d in judged["own"]]}]
-                if ge.get("own_defect_reasks"):
-                    _own_defect_settle(rec, ge, vrec, judged["own"],
-                                       judged.get("at"))
-                else:
+                asked_own = ge.get("own_defect_reasks") or []
+                owed = judged["own"]
+                if asked_own:
+                    # A row no hand-back named, that no repair wrote and
+                    # whose lines are no handed defect's, was shown to no
+                    # worker: it is owed a hand-back, never settled (DESIGN
+                    # §8 *Written anew means written by the repair*,
+                    # *Already handed back is a location, not a wording*;
+                    # #1534).
+                    rewritten = await _off_loop(
+                        _own_defects_rewritten, st, ge, judged["own"],
+                        post_sha)
+                    owed = _own_defect_settle(
+                        rec, ge, vrec, judged["own"], judged.get("at"),
+                        rewritten=rewritten,
+                        located=await _off_loop(
+                            _own_defects_located, st, ge, judged["own"],
+                            rewritten))
+                if owed and len(asked_own) < int(caps.get(
+                        "own_defect_reasks",
+                        DEFAULT_CAPS["own_defect_reasks"])):
                     back = _own_defect_hand_back(
-                        rec, vrec, post_sha, judged["own"],
-                        judged["reported"], judged.get("at"))
+                        rec, vrec, post_sha, owed, judged["reported"],
+                        judged.get("at"))
+                elif owed:
+                    # The hand-backs are spent: each stays open, in the
+                    # round's kept lines and the outcome (rule 8), on
+                    # record as handed to no one.
+                    ge["own_defects_unhanded"] = sorted(
+                        _solution_defect_key(d) for d in owed)
+                    log(f"  WARNING: delivery re-drive r{rnd} g{gi}: "
+                        f"{len(owed)} own defect(s) left open — its "
+                        f"{len(asked_own)} own-defect hand-back(s) are "
+                        "spent: " + "; ".join(
+                            f"[{d.get('kind')}] "
+                            f"{_defect_at_named(d, judged.get('at'))}"
+                            for d in owed))
         if back is not None:
             if followed:
                 vrec["keeps"] = keeps
@@ -124029,6 +124137,41 @@ def _defect_cause_paths(d: dict) -> list[str]:
         [*_typed_cause_paths(d), *([path] if path and lo is None else [])]))
 
 
+def _defect_spans(git_args: list[str], rev: str,
+                  d: dict) -> list[tuple[str, int | None, int | None]]:
+    """Where solution defect `d` is at `rev`, in the repository `git_args`
+    names: `(path, lo, hi)` for its typed lines, placed where its code is
+    at `rev` (`_defect_on`; #1483), then `(path, None, None)` — the whole
+    file — for each of its `_defect_cause_paths` (unplaced at `rev`, its
+    file is one). Read from typed paths, lines and code only, never from its
+    words (DESIGN §9 *A defect's location is typed*): who wrote it
+    (`_defect_writers`) and which handed defect it is (`_own_defects_located`;
+    DESIGN §8 *Already handed back is a location, not a wording*) are read
+    from it."""
+    if _defect_quoted(d):
+        # Bytes, decoded: a newline-translating read makes a lone `\r` a
+        # line off every number git gives (DESIGN §12 *A line number is
+        # git's*).
+        shown = subprocess.run(["git", *git_args, "show",
+                                f"{rev}:{_defect_location(d)[0]}"],
+                               capture_output=True, check=False)
+        d = _defect_on(git_args, d, rev,
+                       shown.stdout.decode("utf-8", "replace")
+                       if shown.returncode == 0 else None)
+    path, lo, hi = _defect_location(d)
+    return ([(path, lo, hi)] if path and lo is not None else []) + [
+        (p, None, None) for p in _defect_cause_paths(d)]
+
+
+def _spans_overlap(a: list[tuple[str, int | None, int | None]],
+                   b: list[tuple[str, int | None, int | None]]) -> bool:
+    """Whether two `_defect_spans` meet: a span of each in one path, either
+    the whole file or their line ranges intersecting."""
+    return any(pa == pb and (la is None or lb is None
+                             or (la <= hb and lb <= ha))
+               for pa, la, ha in a for pb, lb, hb in b)
+
+
 def _defect_writers(git_args: list[str], rev: str, d: dict,
                     rng: str) -> set[str]:
     """The commits of `git rev-list rng` that wrote solution defect `d` as
@@ -124044,20 +124187,12 @@ def _defect_writers(git_args: list[str], rev: str, d: dict,
     ours = set(r.stdout.split()) if r.returncode == 0 else set()
     if not ours:
         return set()
-    if _defect_quoted(d):
-        # Bytes, decoded: a newline-translating read makes a lone `\r` a
-        # line off every number git gives (DESIGN §12 *A line number is
-        # git's*).
-        shown = subprocess.run(["git", *git_args, "show",
-                                f"{rev}:{_defect_location(d)[0]}"],
-                               capture_output=True, check=False)
-        d = _defect_on(git_args, d, rev,
-                       shown.stdout.decode("utf-8", "replace")
-                       if shown.returncode == 0 else None)
-    path, lo, hi = _defect_location(d)
-    out = (_blamed_commits(git_args, rev, path, lo, max(lo, hi))
-           if path and lo is not None and hi is not None else set())
-    paths = _defect_cause_paths(d)
+    spans = _defect_spans(git_args, rev, d)
+    out: set[str] = set()
+    for path, lo, hi in spans:
+        if lo is not None:
+            out |= _blamed_commits(git_args, rev, path, lo, max(lo, hi))
+    paths = [p for p, lo, _hi in spans if lo is None]
     if paths:
         r = subprocess.run(["git", *git_args, "--literal-pathspecs",
                             "rev-list", rng, "--", *paths],

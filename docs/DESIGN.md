@@ -28293,11 +28293,13 @@ whole verdict again, from its start — judged last, once more, if every
 other check keeps it.
 
 *A repeat is a conflict, not another round — and only an attempt
-repeats.* The round is given back its own defects once. An own defect the
-judgment of the repaired commit still reports that its worker answered
-`fixed` (rule 1: the one answer that is an attempt), or that the repair's
-own commit wrote anew and no one was shown, shows that the round's fix and
-that defect cannot both hold with the approaches tried: it is recorded as a
+repeats.* The round is given back each of its own defects once, at most
+`own_defect_reasks` (2) hand-backs a round (*Already handed back is a
+location, not a wording*, below). An own
+defect the judgment of the repaired commit still reports that its worker
+answered `fixed` (rule 1: the one answer that is an attempt), or that the
+repair's own commits wrote anew and no one was shown, shows that the round's
+fix and that defect cannot both hold with the approaches tried: it is recorded as a
 conflict (rule 5) pairing the defect with each note the round was handed,
 for a person, and is never handed again; it stays in the outcome as a
 residual defect, and the conflict's reason is one of the outcome's reasons.
@@ -28320,6 +28322,64 @@ reverted the fix, and the own-defect hand-back's worker answered
 judged the same commit again, declared a conflict for a person, and the
 question built for exactly those lines was never asked — the one fix every
 worker and review agreed on could never be kept.
+
+*Written anew means written by the repair.* *Issue #1534.* **Invariant:**
+*no own defect is a conflict unless a worker was shown it or a repair's own
+commit wrote it.* The repair's commits are those the round made after its
+first own-defect hand-back — from the commit that hand-back was judged on to
+the commit judged now — and an own defect is written anew only when one of
+them wrote it, by the one mechanical attribution rule 1 uses (git blame of
+its typed lines, its cause paths). An own defect no hand-back named whose
+lines a commit before the first hand-back wrote — the round's own drive,
+whose judgment missed it and a later judgment found — was shown to no
+worker and written by no repair: it is given back, in the round, as the
+first judgment's own defects were, and settles by the same rule when the
+commit its hand-back leaves is judged. Only lines the drive wrote before
+the first hand-back can earn a later hand-back: a repair's own defects
+settle, never go back. Root cause:
+the own defects the settle reads are attributed over the whole round
+(`pre_sha`..HEAD), which is right for *own* but says nothing about which of
+the round's commits wrote a defect, and the settle took "not named by the
+hand-back" for "written by the repair". Measured (a target repository,
+TypeScript, leerie 0.113.463): a round's first commit wrote lines the first
+in-round judgment missed; that judgment handed back a different defect; the
+second judgment reported the earlier lines for the first time, though the
+re-ask's one commit never touched them, and they were declared a conflict.
+No worker was ever shown the defect, a later round that found its root cause
+was never handed it, and the run ended unconverged on exactly that defect.
+
+*Already handed back is a location, not a wording.* *Issue #1534 (its
+review).* **Invariant:** *no own defect goes back to a round's worker twice,
+however the judgment words it, and a round's own-defect hand-backs are
+counted.* A defect's key is of the judgment's words (kind, where, concrete
+case), and a re-decision words the same lines' defect afresh each time: by
+key alone, a defect on drive-written lines that no repair touched, reported
+in new words after each hand-back, is never "named", so it is owed again
+after every hand-back — a full re-decision and a worker per pass, inside one
+group, with nothing counting them. So which defect a hand-back already gave
+back is read from git, as who wrote it is: an own defect no hand-back named
+by key and no repair wrote is the defect an earlier hand-back named when
+their lines overlap on the commit that hand-back was judged on — each placed
+there by the one rule that places a defect on another tree (its code, its
+typed lines and the tree they are of; §9 *A location is of one tree; on
+another it is where its code is*), a defect with a cause path or no lines
+being its whole file. Such a defect is that handed one: an attempt only when
+its answer was `fixed` (a conflict, as above), else open. A defect no repair
+wrote places exactly there, since no commit since touched its lines; one a
+repair wrote is written anew and settles as before, whatever it overlaps.
+And the hand-backs are a counter: at most `own_defect_reasks` (2) a round —
+its first judgment's own defects, and once more for lines its drive wrote
+that a judgment missed. A defect still owed when they are spent is given
+back to no one: it stays open in the round's kept lines and in the outcome
+as a residual defect (rule 8), recorded as not handed, never dropped and
+never a conflict no worker saw. Root cause: the settle took the judgment's
+words for the defect's identity — prose where a location is mechanical.
+Measured (#1534's review, the settle called directly): a hand-back named a
+defect at `src/b.ts:2`, answered `not_attempted`; the next judgment reported
+the same line as "an empty array is miscounted", a new key, and the settle
+owed it again; on the real re-drive path, a judgment that rewords that line
+each pass drew six own-defect hand-backs in one group, stopping only when
+the wordings ran out.
 
 *A conflict stops the item that drives it, matched by what it is between.*
 *Issue #1480.* **Invariant:** *once a round's fix of an item is declared in

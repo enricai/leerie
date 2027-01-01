@@ -4037,7 +4037,7 @@ removed the cap-1 test of `tests/test_redrive_defect_continuation.py` fails
 
 ### Every re-ask answers into the group's record; only an attempt repeats (#1144)
 
-`tests/test_redrive_hand_back_answers.py` (8 tests) pins DESIGN §8
+`tests/test_redrive_hand_back_answers.py` (11 tests) pins DESIGN §8
 *Delivery re-drive* rule 1 (every re-ask of a group's worker answers into
 its one record) and *A repeat is a conflict, not another round — and only an
 attempt repeats*. Real git (the run's own repository: a run-added test, the
@@ -4053,8 +4053,14 @@ question is asked of exactly those lines
 (`intent-run-test-defect-<key>-…`, `run_test_notes` written);
 `not_attempted` and `already_fixed` record nothing; `fixed` on the judged
 commit is a conflict paired with the round's note; when the judgment also
-reports a defect the repair wrote anew, the handed defect is a conflict only
-when answered `fixed`, and the new one always; a merge-check
+reports a defect the repair's own commit wrote anew (a commit after the
+hand-back's, real git), the handed defect is a conflict only when answered
+`fixed`, and the new one always; a defect no hand-back named on a line the
+round's commit wrote before the hand-back is no conflict and is returned,
+owed its first hand-back (#1534); the handed defect reported in new words on
+its own line (a new key) is matched to it by location, never owed again —
+open when answered `not_attempted`, a conflict under its new key when
+`fixed` (*Already handed back is a location, not a wording*); a merge-check
 re-ask's answers replace the group's for every key it was shown, its own
 defects included, and drop a key it was not. On origin/main all 8 fail (no
 `_redrive_answering_reasker`), and 2 of the 4 in
@@ -4062,6 +4068,44 @@ defects included, and drop a key it was not. On origin/main all 8 fail (no
 answer filter removed, 5 of these and 1 of those fail; the reasker blind to
 the round's own defects, 4 and 3; the settle judging an unmoved commit
 again, 4 and 2.
+
+### Written anew means written by the repair (#1534)
+
+`tests/test_redrive_own_defect_missed_then_found.py` (3 of its 5 tests) pins DESIGN
+§8 *Written anew means written by the repair* on the real re-drive path
+(`tests/test_redrive_own_defect_in_round.py`'s harness: real git, State, run
+repository, re-decision, verdict, hand-back, continuation and resume; only
+`claude_p` stubbed, with a third scripted defect). A defect on a line the
+round's drive commit wrote, missed by the first in-round judgment and
+reported by the second, is handed back — a second `own_defect_reasks` entry,
+to the worker's latest session — fixed, the round kept and the run `done`; a
+defect the repair of the handed one wrote itself is still a conflict, never
+handed; stopped right after the second judgment, the resume hands it back
+once, to a fresh session, never a conflict. On origin/main the first and
+third fail (the defect is declared a conflict) and the second passes.
+Mutations: `_own_defects_rewritten` naming every own defect (the whole-round
+attribution), 2 of these 3 and 1 of `tests/test_redrive_hand_back_answers.py`
+fail; the owed hand-back never given, 2 of these 3.
+
+### Already handed back is a location, not a wording (#1534's review)
+
+Two more tests in `tests/test_redrive_own_defect_missed_then_found.py` (5
+in all) pin DESIGN §8 *Already handed back is a location, not a wording* on
+the same real re-drive path, with every judgment that reports the drive's
+missed slip wording it afresh (a new key, the same line) and a worker
+handed it answering `not_attempted` while committing on another line. With
+`caps["own_defect_reasks"]` 99, the slip goes back once — exactly two
+own-defect hand-backs, the second keeping the slip's row at line 2 — then
+stays open on the commit the round is kept on, no conflict and nothing on
+`own_defects_unhanded`; with it 1, the owed slip is handed to no one, its
+key on `own_defects_unhanded`, no conflict, still the shipped judgment's
+one residual defect, and the run `unconverged`. On origin/main both fail
+(the first with one own-defect hand-back, the second on the missing cap
+key), and both
+fail on the branch's earlier head, c2a9f92 (each new wording owed again:
+seven hand-backs in the first). Mutations:
+`_own_defects_located` returning nothing fails the first (seven hand-backs);
+the cap check removed fails the second (a second hand-back).
 
 ### A conflict stops the item that drives it, matched by what it is between (#1480)
 
@@ -20325,6 +20369,7 @@ on a stale `CHECK_EXEMPTIONS` key.
 | `cap:redrive_budget_sec` | `tests/test_redrive_budget.py::test_spent_run_budget_stops_every_redrive` |
 | `cap:clean_tree_reasks` | `tests/test_caps_stop_at_their_limit.py::test_the_clean_tree_gate_reasks_exactly_the_cap`<br>`tests/test_clean_tree_gate.py::test_redrive_bash_made_file_left_uncommitted_ends_unconverged` |
 | `cap:merge_check_reasks` | `tests/test_round_worker_fixes_its_merge_checks.py::test_a_worker_that_never_fixes_it_is_re_asked_to_the_cap_then_rolled_back` |
+| `cap:own_defect_reasks` | `tests/test_redrive_own_defect_missed_then_found.py::test_the_own_defect_hand_backs_are_counted` |
 | `cap:broken_case_reasks` | `tests/test_redrive_hand_back_measured_sides.py::test_the_hand_backs_stop_at_the_cap` |
 | `cap:commit_breach_reasks` | `tests/test_redrive_commit_decided_breach.py::test_a_leak_kept_is_rolled_back_with_nothing_measured` |
 | `cap:withheld_probe_reasks` | `tests/test_withheld_defect_reasked.py::test_a_reask_that_still_withholds_ends_on_the_bound` |
