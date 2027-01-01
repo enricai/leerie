@@ -22253,7 +22253,7 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    case judged so far is `both_can_hold`, so a task-required case among them
    is left out of the swing; it stops at the first case a judge answered
    that is neither, which contests whatever the rest say, and passes over a
-   case no judge answered (*A record says whether a judge answered*). Measured (barnacle batch, #795
+   case no judge answered (*A record says whether a judge answered*). Measured (a measurement batch, #795
    round 5): a probe broke two pinned cases, the first was judged
    `both_can_hold`, the second was never judged, and the item contested —
    the swing could fire only on a single broken case.
