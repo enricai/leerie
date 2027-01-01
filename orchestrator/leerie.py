@@ -3471,7 +3471,7 @@ def _solution_defect_schema() -> dict:
     words; `file`, and `line` when it is at one line, are the location
     every mechanical check reads, never `where` (DESIGN §9 *A defect's
     location is typed*, #770); `cause_paths` the paths whose content makes
-    it a defect, which who wrote it is read from too (`_defect_writers`;
+    it a defect, which who wrote it is read from too (`_range_wrote_defect`;
     #1176). One line, not a range, and no `minimum` on it —
     `_validate_conformance_result` checks its bound: a second field or the
     keyword takes the schema past what tests/test_conformer_schema_size.py
@@ -111901,8 +111901,9 @@ def _redrive_own_defects(st: "State", before: set[str], pre_sha: str,
     the keys that judgment reports: of the bound repository's finished
     `conformance._shipped` stamped on `head`, each residual row whose
     `_solution_defect_key` is not in `before` (the latest judgment before the
-    round) nor a conflict's, and that a commit of `pre_sha..head` wrote
-    (`_defect_writers`: its typed lines or its cause paths; #1176). None
+    round) nor a conflict's, and that the net change of `pre_sha..head`
+    wrote (`_range_wrote_defect`: its typed lines or its cause paths;
+    #1176, #1565). None
     when no finished judgment of `head` exists."""
     j = (_repo_record(st.data).get("conformance") or {}).get("_shipped")
     if not isinstance(j, dict) or "error" in j or j.get("sha") != head:
@@ -111914,7 +111915,7 @@ def _redrive_own_defects(st: "State", before: set[str], pre_sha: str,
     git_args = _git_at(_run_repo(st))
     own = [d for d in rows
            if _solution_defect_key(d) not in before | conflicted
-           and _defect_writers(git_args, head, d, f"{pre_sha}..{head}")]
+           and _range_wrote_defect(git_args, head, d, pre_sha, head)]
     return own, reported
 
 
@@ -111985,13 +111986,14 @@ def _own_defects_rewritten(st: "State", ge: dict, own: list[dict],
     the group's repair wrote (DESIGN §8 *Written anew means written by the
     repair*; #1534): the repair's commits are those after the commit its
     first own-defect hand-back was judged on (`own_defect_reasks[0]`'s
-    `post_sha`..`head`), and a defect is theirs by `_defect_writers`, the
-    attribution rule 1 uses. Read from git each time: a resume decides the
-    same."""
-    rng = f"{ge['own_defect_reasks'][0]['post_sha']}..{head}"
+    `post_sha`..`head`), and a defect is theirs by `_range_wrote_defect`,
+    the attribution rule 1 uses — their net change, so a repair that
+    reformats a file and puts it back wrote none of its other lines
+    (#1565). Read from git each time: a resume decides the same."""
+    since = str(ge['own_defect_reasks'][0]['post_sha'])
     git_args = _git_at(_run_repo(st))
     return [_solution_defect_key(d) for d in own
-            if _defect_writers(git_args, head, d, rng)]
+            if _range_wrote_defect(git_args, head, d, since, head)]
 
 
 def _own_defects_located(st: "State", ge: dict, own: list[dict],
@@ -114240,9 +114242,10 @@ def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
     """The kept re-drive groups whose commits wrote solution defect `row` on
     `commit`, the commit a judgment judged (DESIGN §8 *Delivery re-drive*
     rule 1 *A defect a kept fix wrote is handed with that fix*; #980,
-    #1176): a group not rolled back wrote it when `_defect_writers` names
-    a commit of its `pre_sha..post_sha` in the run's own repository — at
-    the row's typed lines or through its cause paths. Each is
+    #1176, #1565): a group not rolled back wrote it when
+    `_range_wrote_defect` finds the net change of its `pre_sha..post_sha`
+    in the run's own repository wrote it — at the row's typed lines or
+    through its cause paths. Each is
     `{round, group, pre_sha, post_sha, keep_fixed, keep_items}`, in the
     order they landed; `keep_fixed` the rows of the defects that group was handed
     (`defects_driven`), answered `fixed` (`defect_answers`) and a judgment
@@ -114275,8 +114278,8 @@ def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
                                if n.get("kind") == "solution_defect"]}))
     out: list[dict] = []
     for rnd, gi, ge in groups:
-        if not _defect_writers(git_args, commit, row,
-                               f"{ge['pre_sha']}..{ge['post_sha']}"):
+        if not _range_wrote_defect(git_args, commit, row, ge["pre_sha"],
+                                   ge["post_sha"]):
             continue
         out.append({"round": rnd, "group": gi, "pre_sha": ge["pre_sha"],
                     "post_sha": ge["post_sha"],
@@ -124694,9 +124697,9 @@ def _defect_spans(git_args: list[str], rev: str,
     file — for each of its `_defect_cause_paths` (unplaced at `rev`, its
     file is one). Read from typed paths, lines and code only, never from its
     words (DESIGN §9 *A defect's location is typed*): who wrote it
-    (`_defect_writers`) and which handed defect it is (`_own_defects_located`;
-    DESIGN §8 *Already handed back is a location, not a wording*) are read
-    from it."""
+    (`_range_wrote_defect`) and which handed defect it is
+    (`_own_defects_located`; DESIGN §8 *Already handed back is a location,
+    not a wording*) are read from it."""
     if _defect_quoted(d):
         # Bytes, decoded: a newline-translating read makes a lone `\r` a
         # line off every number git gives (DESIGN §12 *A line number is
@@ -124721,34 +124724,58 @@ def _spans_overlap(a: list[tuple[str, int | None, int | None]],
                for pa, la, ha in a for pb, lb, hb in b)
 
 
-def _defect_writers(git_args: list[str], rev: str, d: dict,
-                    rng: str) -> set[str]:
-    """The commits of `git rev-list rng` that wrote solution defect `d` as
-    it is at `rev` (DESIGN §8 *Delivery re-drive* rule 1 *A defect a kept
-    fix wrote is handed with that fix*; #980, #1121, #1176): those git blame
-    names for its typed lines, and those that added, changed or deleted one
-    of its `_defect_cause_paths`. Read from typed paths only, never from its
-    words; empty when it has none or no commit of `rng` wrote it. Its lines
-    are where its code is at `rev` (`_defect_on`; #1483): unplaced there,
-    its whole file is where it is (`_defect_cause_paths`)."""
-    r = subprocess.run(["git", *git_args, "rev-list", rng],
-                       capture_output=True, text=True, check=False)
-    ours = set(r.stdout.split()) if r.returncode == 0 else set()
-    if not ours:
-        return set()
+def _net_change_commit(git_args: list[str], pre: str, post: str,
+                       rev: str) -> tuple[str, str] | None:
+    """The net change of `pre..post` as a history git blame reads (DESIGN §8
+    *Delivery re-drive* rule 1 *A commit range wrote what its net change
+    wrote*; #1565): `(S, R)`, S a commit of `post`'s tree whose one parent is
+    `pre` and R a commit of `rev`'s tree whose one parent is S, in the
+    repository `git_args` names. Blame at R names S exactly for the lines of
+    `rev` that differ between `pre`'s tree and `post`'s and survive to `rev`
+    — never for a line a commit of the range rewrote and a later one put
+    back. None when git refuses either commit."""
+    env = {**os.environ, **_SYNTHETIC_GIT_ENV, **_SYNTHETIC_GIT_DATE}
+    made: list[str] = []
+    for tree, parent in ((post, pre), (rev, None)):
+        r = subprocess.run(
+            ["git", *git_args, "-c", "commit.gpgSign=false", "commit-tree",
+             f"{tree}^{{tree}}", "-p", parent or made[0],
+             "-m", "leerie: a commit range's net change"],
+            capture_output=True, text=True, env=env, check=False)
+        if r.returncode != 0:
+            return None
+        made.append(r.stdout.strip())
+    return made[0], made[1]
+
+
+def _range_wrote_defect(git_args: list[str], rev: str, d: dict, pre: str,
+                        post: str) -> bool:
+    """Whether the commit range `pre..post` wrote solution defect `d` as it
+    is at `rev` (DESIGN §8 *Delivery re-drive* rule 1 *A defect a kept fix
+    wrote is handed with that fix*, *A commit range wrote what its net
+    change wrote*; #980, #1121, #1176, #1565), in the repository `git_args`
+    names: one of its typed lines is a line the range's net change wrote
+    that still stands at `rev` (blame over `_net_change_commit`), or the
+    net change touched one of its `_defect_cause_paths`. Judged on the net
+    change, never per commit: a commit that reformats a file and a later
+    one that puts it back wrote none of its lines. Read from typed paths
+    only, never from its words; false when it has none. Its lines are where
+    its code is at `rev` (`_defect_on`; #1483): unplaced there, its file is
+    where it is (`_defect_cause_paths`)."""
     spans = _defect_spans(git_args, rev, d)
-    out: set[str] = set()
+    net: tuple[str, str] | None = None
     for path, lo, hi in spans:
-        if lo is not None:
-            out |= _blamed_commits(git_args, rev, path, lo, max(lo, hi))
-    paths = [p for p, lo, _hi in spans if lo is None]
-    if paths:
-        r = subprocess.run(["git", *git_args, "--literal-pathspecs",
-                            "rev-list", rng, "--", *paths],
-                           capture_output=True, text=True, check=False)
-        if r.returncode == 0:
-            out |= set(r.stdout.split())
-    return out & ours
+        if lo is None:
+            continue
+        net = net or _net_change_commit(git_args, pre, post, rev)
+        if net and net[0] in _blamed_commits(git_args, net[1], path, lo,
+                                             max(lo, hi)):
+            return True
+    return any(
+        subprocess.run(["git", *git_args, "--literal-pathspecs", "diff",
+                        "--quiet", "--no-ext-diff", pre, post, "--", p],
+                       capture_output=True, check=False).returncode == 1
+        for p, lo, _hi in spans if lo is None)
 
 
 def _blob_at(st: "State", rev: str, path: str) -> str | None:
@@ -127268,11 +127295,6 @@ _CASES_BASE_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio
 # ran and passed in every one, never ran in any (absent, skipped, or its file
 # did not load), or the runs disagree. Only `fails` is evidence.
 CASE_BASE_STATUSES = ("fails", "passes", "not_run", "flaky")
-# The synthetic commit's fixed date (beside `_SYNTHETIC_GIT_ENV`'s
-# identity), so the same base and the same test files are the same commit
-# every time.
-_CASES_BASE_GIT_DATE = {"GIT_AUTHOR_DATE": "@0 +0000",
-                        "GIT_COMMITTER_DATE": "@0 +0000"}
 _CASES_BASE_REF = "refs/leerie/cases-base"
 
 
@@ -127420,7 +127442,7 @@ def _cases_base_commit(st: "State", tree: str, base_sha: str,
             raise RuntimeError(f"git hash-object of {rel} failed")
         blobs[rel] = sha
     idx = Path(st.run_dir) / ".cases-base-index"
-    env = {**os.environ, **_SYNTHETIC_GIT_ENV, **_CASES_BASE_GIT_DATE,
+    env = {**os.environ, **_SYNTHETIC_GIT_ENV, **_SYNTHETIC_GIT_DATE,
            "GIT_INDEX_FILE": str(idx)}
     try:
         if _git_bytes(repo, "read-tree", base_sha, env=env).returncode != 0:
@@ -131918,6 +131940,13 @@ _SYNTHETIC_GIT_ENV = {"GIT_AUTHOR_NAME": "leerie",
                       "GIT_AUTHOR_EMAIL": "leerie@localhost",
                       "GIT_COMMITTER_NAME": "leerie",
                       "GIT_COMMITTER_EMAIL": "leerie@localhost"}
+# The fixed date of a synthetic commit leerie makes only to read it (beside
+# `_SYNTHETIC_GIT_ENV`'s identity): the same inputs are the same commit every
+# time — the run-written cases on the base (`_cases_base_commit`), a commit
+# range's net change (`_net_change_commit`) — so a resume reads the same
+# answer and the run repository keeps one copy of each.
+_SYNTHETIC_GIT_DATE = {"GIT_AUTHOR_DATE": "@0 +0000",
+                       "GIT_COMMITTER_DATE": "@0 +0000"}
 
 
 async def _git_text(cwd: str | Path, *args: str) -> str | None:

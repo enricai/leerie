@@ -9849,7 +9849,7 @@ The verdict ledger reads `reading_split` through `_row_reading_split`, `_verdict
 | `_lines_carried(git, base, rev, path, lo, hi) -> tuple[int, int] \| None` | Lines `lo..hi` of `path` at `base` carried to `rev` in the repository `git` names (the arguments after `git`: `_git_at(_run_repo(st))` for the run's own repository, `_tree_git_args(tree)` for a tree's): `(lo, hi)` when `base == rev`; else `_carried_through(_diff_hunks(git, base, rev, path), lo, hi)`, None when the diff is unread (DESIGN §9 *A location is of one tree; on another it is where its code is*, #1483; §8 rule 5, #1404). |
 | `_quote_placed(text, quote, lo=None, hi=None) -> tuple[int, int] \| str \| None` | For each of `_pr_quote_forms(quote)` normalised by `_delivery_cite_norm`: within lines `lo..hi` when it stands there (`_quote_span`), else at its one place (`_delivery_cite_norm(text).count(q) == 1`) — 1-based `(a, b)`; `"several"` when it stands at more than one place and not within `lo..hi`; None when nowhere. Never a first match of several (#1483). |
 | `_code_placed(git, path, quote, lo, hi, of, rev, text, *, standing) -> tuple[int, int] \| str \| None` | The one placement rule (DESIGN §9 *A location is of one tree; on another it is where its code is*; #1483): None when `text` is None (no such file on `rev`); with `of` and `lo`, the hunks `_diff_hunks(git, of, rev, path)` (`[]` when `of == rev`) — `_all_deleted` gives None; else `(a, b)` = `_carried_through`, narrowed to the lines `_quote_placed` finds `quote` on within them (never outside); with no `of`, no `lo`, or an unread diff, `_quote_placed(text, quote)` (one place, `"several"`, or None). `standing` is keyword-only with no default — each reader names its reading (DESIGN §9 *Where a defect is, and whether its code stands, are two readings of that one rule*): `standing=False`, where a defect is (carried lines that do not hold `quote` give the carried `(a, b)`) — `_defect_on`, `_defect_at`; `standing=True`, evidence (carried lines that do not hold `quote` give None: a review finding is evidence only while its quote stands, #1064) — `_standing_defect_review_reads`, `_standing_defect_holds_verified`. |
-| `_defect_on(git, d, rev, text) -> dict` | `d` read on `rev`, whose file at its `file` is `text` (None: no such file), in the repository `git` names. Without `_defect_quoted(d)`: `d` unchanged (its typed lines). With it, `_code_placed(git, file, quote, line, line_end, lines_of or "", rev, text, standing=False)` (where the defect is: a line rewritten in place is carried onto the lines that replaced it): a span sets `line`/`line_end` and `lines_of` to `rev`; `"several"` or None drops `line`/`line_end` — unplaced, its whole file is where it is. Every reader of a carried row's lines on a tree reads them through it: `_defect_writers`, `_redrive_run_test_decisions`, `_standing_defect_holds_verified`, `_format_standing_defects_note` (#1483). |
+| `_defect_on(git, d, rev, text) -> dict` | `d` read on `rev`, whose file at its `file` is `text` (None: no such file), in the repository `git` names. Without `_defect_quoted(d)`: `d` unchanged (its typed lines). With it, `_code_placed(git, file, quote, line, line_end, lines_of or "", rev, text, standing=False)` (where the defect is: a line rewritten in place is carried onto the lines that replaced it): a span sets `line`/`line_end` and `lines_of` to `rev`; `"several"` or None drops `line`/`line_end` — unplaced, its whole file is where it is. Every reader of a carried row's lines on a tree reads them through it: `_range_wrote_defect`, `_redrive_run_test_decisions`, `_standing_defect_holds_verified`, `_format_standing_defects_note` (#1483). |
 | `_rows_on(st, rows, rev) -> list[dict]` | `_defect_on(_git_at(_run_repo(st)), row, rev, _blob_at(st, rev, file))` of each row. |
 | `_rows_anchored(st, rows, rev) -> list[dict]` | `rows` recorded as of `rev`, the tree they judged: each with typed lines and no `lines_of` gets `lines_of: rev` and its code there — with `_defect_quoted` (a review finding's quote), `line`/`line_end` set to the span `_quote_placed(_blob_at(st, rev, file), quote, line, line_end)` gives (within its typed lines, else its one place); with none, `quote` the text of its lines there when not blank. A row neither places (its quote `"several"` or nowhere, or blank lines) is unchanged. Called where rows are recorded — the pass's `_final.residual_defects` on its `tree_sha`, a re-decision's reported rows on the `commit` it judged, `_apply_set_aside_answers`' refused set-asides on `_final.tree_sha` — and on a re-decision's standing defects, on the tree of the record that holds them (`_redecision_of`), so a row recorded without `lines_of` (an operator's answer's, or one recorded before rows carried it) is anchored there (#1483). |
 | `_DEFECT_RELOCATION_FIELDS` | `("quote", "lines_of")`: the fields that only locate a row on another tree (DESIGN §9 *A relocation field reaches no prompt*). |
@@ -13136,7 +13136,7 @@ with no round or no branch):
   repository, a commit of `base_sha`'s tree with each such file (a regular
   file at HEAD) at `tree`'s HEAD blob, through a throwaway
   `GIT_INDEX_FILE` (`<run-dir>/.cases-base-index`), `_SYNTHETIC_GIT_ENV`
-  and `_CASES_BASE_GIT_DATE` (a fixed date, so the same inputs are the same
+  and `_SYNTHETIC_GIT_DATE` (a fixed date, so the same inputs are the same
   commit), kept under `refs/leerie/cases-base` (`_CASES_BASE_REF`). The
   repository's `test` command, only when `resolve_test_files_scoped`; the
   tree's own run (`_capture_failing_test_ids(files=<test-case files>,
@@ -17737,10 +17737,10 @@ Functions:
   `solution_defect` keys of `vrec["live"]` not in `reported`, `keep_notes`
   its `unmet_item` / `keep_both_case` notes.
 - `_own_defects_rewritten(st, ge, own, head) -> list[str]`: the keys of the
-  rows of `own` that a commit of the group's repair wrote — `_defect_writers(
-  _git_at(_run_repo(st)), head, row, "<first own_defect_reasks entry's
-  post_sha>..<head>")` non-empty (DESIGN §8 *Written anew means written by
-  the repair*; #1534). Read from git each time, so a resume decides the same.
+  rows of `own` that the group's repair wrote — `_range_wrote_defect(
+  _git_at(_run_repo(st)), head, row, <first own_defect_reasks entry's
+  post_sha>, head)` (DESIGN §8 *Written anew means written by the repair*;
+  #1534, #1565). Read from git each time, so a resume decides the same.
 - `_own_defects_located(st, ge, own, rewritten) -> dict[str, list[str]]`:
   for each row of `own` whose key no `own_defect_reasks` entry without
   `error` named and is not in `rewritten`, the sorted keys of the `rows` of
@@ -19258,11 +19258,19 @@ and saved as it finishes:
   re-decision's `introduced_by[key][]` (`{round, group, keep_items}`);
   a new row with no typed path at all (no `file`, no `cause_paths`) is
   recorded there as `introduced_by[key] = "unlocated"` instead (DESIGN §8
-  rule 1; #1176). Who wrote a row is one predicate,
-  `_defect_writers(git_args, rev, row, rng) -> set[str]`: the commits of
-  `git rev-list <rng>` that git blame at `rev` names for each line span of
-  `_defect_spans(git_args, rev, row)` (`_blamed_commits`), plus those of
-  `git rev-list <rng> -- <paths>` for its whole-file spans. Where a row is
+  rule 1; #1176). Who wrote a row is one predicate, judged on the net
+  change (DESIGN §8 rule 1 *A commit range wrote what its net change
+  wrote*; #1565), `_range_wrote_defect(git_args, rev, row, pre, post) ->
+  bool`: with `net = _net_change_commit(git_args, pre, post, rev)`, true
+  when `net` is not None and git blame at `net[1]` (`_blamed_commits`)
+  names `net[0]` for a line span of `_defect_spans(git_args, rev, row)`,
+  or when `git diff --quiet <pre> <post> -- <path>` exits 1 for one of its
+  whole-file spans; never per commit. `_net_change_commit(git_args, pre,
+  post, rev) -> tuple[str, str] | None`: `(S, R)`, S `git commit-tree
+  <post>^{tree} -p <pre>` and R `git commit-tree <rev>^{tree} -p S`, made
+  with `_SYNTHETIC_GIT_ENV` and the fixed date `_SYNTHETIC_GIT_DATE`
+  (`@0 +0000`), so the same arguments make the same commits every time (a
+  resume decides the same); None when git refuses either. Where a row is
   is one function, `_defect_spans(git_args, rev, row) -> list[tuple[str,
   int | None, int | None]]`: its lines at `rev` (`_defect_on(git_args, row,
   rev, <its file at rev>)`; #1483) as `(path, lo, hi)` when it has a file
@@ -19273,8 +19281,8 @@ and saved as it finishes:
   `_spans_overlap(a, b) -> bool`: some span of `a` and some of `b` share a
   path and either is whole-file or their line ranges intersect.
   `_redrive_defect_introduced_by` reads it
-  at `commit` with each group's `rng` `<pre_sha>..<post_sha>`,
-  `_redrive_own_defects` at `head` with `<pre_sha>..<head>`.
+  at `commit` with each group's `pre_sha`, `post_sha`,
+  `_redrive_own_defects` at `head` with `pre_sha`, `head`.
   `open_defects()` sets the note's `keep_items` to
   `_redrive_defect_keep_items(introduced_by, watched, normalized,
   shown_idx, suite) -> [{item_index, item, probes: [{dir, file, case_name,

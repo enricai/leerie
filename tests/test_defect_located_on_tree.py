@@ -139,13 +139,13 @@ def test_blame_reads_the_moved_code_not_the_old_numbers(leerie, world):
     # The old numbers on the later commit hold the mover's code.
     assert leerie._blamed_commits(world.git, world.moved, PATH, 2, 2) == {
         world.moved}
-    assert leerie._defect_writers(world.git, world.moved, world.quoted,
-                                  f"{world.found}..{world.moved}") == set()
+    assert leerie._range_wrote_defect(world.git, world.moved, world.quoted,
+                                      world.found, world.moved) is False
     # Its writer is named when its range holds it.
     root = run_git_cwd_first_stdout(world.repo, "rev-list", "--max-parents=0",
                                     "HEAD")
-    assert leerie._defect_writers(world.git, world.moved, world.quoted,
-                                  f"{root}..{world.moved}") == {world.found}
+    assert leerie._range_wrote_defect(world.git, world.moved, world.quoted,
+                                      root, world.moved) is True
 
 
 def test_a_holds_is_checked_on_the_moved_code_after_two_carries(
@@ -353,9 +353,8 @@ def test_blame_of_a_rewritten_row_names_the_commit_that_wrote_it(
     """Who wrote the defect on C: the fixer's commit, which rewrote line 48
     — so its group owns it. Placed on line 3, blame named the author of
     another function, outside the range, and no group owned it."""
-    assert leerie._defect_writers(repeated.git, repeated.c, repeated.row,
-                                  f"{repeated.t}..{repeated.c}") == {
-        repeated.c}
+    assert leerie._range_wrote_defect(repeated.git, repeated.c, repeated.row,
+                                      repeated.t, repeated.c) is True
 
 
 def test_code_moved_to_another_file_is_unplaced_never_gone(
@@ -371,8 +370,8 @@ def test_code_moved_to_another_file_is_unplaced_never_gone(
     good = _holds(leerie, STILL.strip())
     assert leerie._standing_defect_holds_verified(
         repeated.st, repeated.row, good, 0, moved)
-    assert leerie._defect_writers(repeated.git, moved, repeated.row,
-                                  f"{repeated.c}..{moved}") == {moved}
+    assert leerie._range_wrote_defect(repeated.git, moved, repeated.row,
+                                      repeated.c, moved) is True
 
 
 def test_deleted_lines_are_unplaced_never_put_on_identical_text(
@@ -437,14 +436,17 @@ def test_line_numbers_are_gits_with_crlf_and_a_lone_cr(
     assert anchored["quote"].strip() == "flagged()"
     [at] = leerie._rows_on(st, [anchored], later)
     assert (at["line"], at["line_end"]) == (3, 3)
-    assert leerie._defect_writers(git, later, anchored,
-                                  f"{root}..{later}") == {found}
+    assert leerie._range_wrote_defect(git, later, anchored, root,
+                                      later) is True
+    assert leerie._range_wrote_defect(git, later, anchored, found,
+                                      later) is False
     # A span its quote narrows: lines 2-4 on `later`, the code on line 3.
     # Read as git counts lines, blame reads line 3 (the defect's writer);
     # a newline-translating read narrowed it to line 4, the next commit's.
     wide = {**anchored, "line": 2, "line_end": 4, "lines_of": later}
-    assert leerie._defect_writers(git, later, wide,
-                                  f"{root}..{later}") == {found}
+    assert leerie._range_wrote_defect(git, later, wide, root, later) is True
+    assert leerie._range_wrote_defect(git, later, wide, found,
+                                      later) is False
 
 
 def test_a_review_finding_whose_code_was_rewritten_is_no_evidence_for_a_row(

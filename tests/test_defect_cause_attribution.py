@@ -11,9 +11,9 @@ new defects (a build configuration, a CI workflow, a test file, each made a
 defect by test files the repair created), none was traced to it, no
 conflict was recorded, and they came back as anonymous standing defects.
 
-The rule: `_defect_writers` names the commits of a range that wrote a row —
-those git blame names for its typed lines, and those that changed one of
-its `cause_paths` (or its `file`, when it has no line). Both attributions
+The rule: `_range_wrote_defect` says whether a range wrote a row — on the
+range's net change, its typed lines, or a change of one of its
+`cause_paths` (or its `file`, when it has no line). Both attributions
 read it. A shipping-tree re-decision's row must name files of the commit it
 judged (`_validate_conformance_result(judged=)`), and a new row with no
 typed path is recorded `unlocated`.
@@ -83,38 +83,45 @@ def test_a_lineless_row_is_written_by_the_commit_that_changed_its_cause(
     """#1176's shape: the defect sits in a configuration the group never
     touched, made a defect by the test file the group created."""
     row = _row(file="tsconfig.json", cause_paths=["src/new.test.ts"])
-    assert leerie._defect_writers(world.git, world.head, row,
-                                  f"{world.base}..{world.head}") == {world.g1}
+    assert leerie._range_wrote_defect(world.git, world.head, row,
+                                      world.base, world.head) is True
+    # The group's later commit alone never changed the cause.
+    assert leerie._range_wrote_defect(world.git, world.head, row,
+                                      world.g1, world.head) is False
 
 
 def test_a_lineless_rows_own_file_is_its_cause(leerie, world):
     row = _row(file="src/new.test.ts")
-    assert leerie._defect_writers(world.git, world.head, row,
-                                  f"{world.base}..{world.head}") == {world.g1}
+    assert leerie._range_wrote_defect(world.git, world.head, row,
+                                      world.base, world.head) is True
+    assert leerie._range_wrote_defect(world.git, world.head, row,
+                                      world.g1, world.head) is False
 
 
 def test_a_cause_changed_only_before_the_range_names_no_writer(leerie, world):
     """The group never changed `tsconfig.json` nor `src/old.test.ts` in its
     range: no writer — a cause path is read in the range, not in history."""
     row = _row(file="tsconfig.json", cause_paths=["ci.yml"])
-    assert leerie._defect_writers(world.git, world.head, row,
-                                  f"{world.base}..{world.head}") == set()
+    assert leerie._range_wrote_defect(world.git, world.head, row,
+                                      world.base, world.head) is False
     row = _row(file="tsconfig.json", cause_paths=["src/old.test.ts"])
-    assert leerie._defect_writers(world.git, world.head, row,
-                                  f"{world.g1}..{world.head}") == set()
+    assert leerie._range_wrote_defect(world.git, world.head, row,
+                                      world.g1, world.head) is False
 
 
 def test_typed_lines_still_decide_their_own_file(leerie, world):
     """A row at a line is the writer of that line: the group changed line 2
     of `src/a.ts`, not line 1, and the whole file is no cause of a row that
     has a line."""
-    rng = f"{world.base}..{world.head}"
-    assert leerie._defect_writers(world.git, world.head,
-                                  _row(file="src/a.ts", line=2),
-                                  rng) == {world.g1}
-    assert leerie._defect_writers(world.git, world.head,
-                                  _row(file="src/a.ts", line=1),
-                                  rng) == set()
+    assert leerie._range_wrote_defect(world.git, world.head,
+                                      _row(file="src/a.ts", line=2),
+                                      world.base, world.head) is True
+    assert leerie._range_wrote_defect(world.git, world.head,
+                                      _row(file="src/a.ts", line=1),
+                                      world.base, world.head) is False
+    assert leerie._range_wrote_defect(world.git, world.head,
+                                      _row(file="src/a.ts", line=2),
+                                      world.g1, world.head) is False
 
 
 def test_introduced_by_names_the_group_for_a_lineless_row(leerie, world):
@@ -282,3 +289,88 @@ def test_a_shipping_tree_row_off_the_judged_tree_is_restated_by_its_round(
             rec["residual_defects"]
             if d["concrete_case"] == moved["concrete_case"]] == [
         ("src.py", ["lib.test.py"])]
+
+
+@pytest.fixture
+def churn(leerie, tmp_path):
+    """#1565's shape: a range of two commits, the first reformatting every
+    line of `src/big.ts` (a trailing blank each) along with a real edit of
+    line 5, the second restoring the format; a later commit outside the
+    range adds three lines above and rewrites another line."""
+    repo = tmp_path / "churn"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "t@t")
+    _git(repo, "config", "user.name", "t")
+    lines = [f"line {i}" for i in range(1, 21)]
+    pre = _commit(repo, {"src/big.ts": "\n".join(lines) + "\n",
+                         "src/other.ts": "x\n"}, "pre")
+    edited = [*lines[:4], "line 5 fixed", *lines[5:]]
+    _commit(repo, {"src/big.ts": "\n".join(f"{x}  " for x in edited) + "\n",
+                   "src/other.ts": "x  \n"}, "reformat, with the fix")
+    post = _commit(repo, {"src/big.ts": "\n".join(edited) + "\n",
+                          "src/other.ts": "x\n"}, "restore the format")
+    later_lines = ["a", "b", "c", *edited]
+    later_lines[12] = "line 10 rewritten later"
+    later = _commit(repo, {"src/big.ts": "\n".join(later_lines) + "\n"},
+                    "later")
+    return types.SimpleNamespace(repo=repo, pre=pre, post=post, later=later,
+                                 git=leerie._git_at(repo))
+
+
+def test_formatter_churn_writes_no_line_on_net(leerie, churn):
+    """Each commit of the pair rewrote line 15; on net the range wrote only
+    line 5. A row at line 15 is not the range's; one at line 5 is."""
+    c = churn
+    assert leerie._range_wrote_defect(c.git, c.post,
+                                      _row(file="src/big.ts", line=15),
+                                      c.pre, c.post) is False
+    assert leerie._range_wrote_defect(c.git, c.post,
+                                      _row(file="src/big.ts", line=5),
+                                      c.pre, c.post) is True
+    # A span holding line 5 is the range's; one ending just before is not.
+    assert leerie._range_wrote_defect(
+        c.git, c.post, _row(file="src/big.ts", line=3, line_end=5),
+        c.pre, c.post) is True
+    assert leerie._range_wrote_defect(
+        c.git, c.post, _row(file="src/big.ts", line=1, line_end=4),
+        c.pre, c.post) is False
+
+
+def test_a_lineless_row_is_written_only_by_a_net_change_of_its_file(
+        leerie, churn):
+    """`src/other.ts` was reformatted and put back: no net change, so a row
+    at no line of it (or naming it a cause) is not the range's, while
+    `src/big.ts`, changed on net, is."""
+    c = churn
+    for row in (_row(file="src/other.ts"),
+                _row(file="src/big.ts", line=15,
+                     cause_paths=["src/other.ts"])):
+        assert leerie._range_wrote_defect(c.git, c.post, row, c.pre,
+                                          c.post) is False
+    assert leerie._range_wrote_defect(c.git, c.post, _row(file="src/big.ts"),
+                                      c.pre, c.post) is True
+
+
+def test_net_lines_are_read_where_they_stand_on_a_later_commit(leerie, churn):
+    """Judged on a later commit: the range's line 5 is line 8 there, line 13
+    was rewritten after the range — the range wrote the first, not the
+    second, nor line 18 (its churned line 15, shifted)."""
+    c = churn
+    wrote = {n: leerie._range_wrote_defect(c.git, c.later,
+                                           _row(file="src/big.ts", line=n),
+                                           c.pre, c.post)
+             for n in (8, 13, 18)}
+    assert wrote == {8: True, 13: False, 18: False}
+
+
+def test_the_net_change_is_the_same_commits_every_time(leerie, churn):
+    """A resume reads the same history: the synthetic commits are fixed."""
+    c = churn
+    once = leerie._net_change_commit(c.git, c.pre, c.post, c.later)
+    assert once is not None and once == leerie._net_change_commit(
+        c.git, c.pre, c.post, c.later)
+    assert _git(c.repo, "rev-parse", f"{once[0]}^") == c.pre
+    assert _git(c.repo, "rev-parse", f"{once[1]}^") == once[0]
+    assert _git(c.repo, "rev-parse", f"{once[1]}^{{tree}}") == _git(
+        c.repo, "rev-parse", f"{c.later}^{{tree}}")
