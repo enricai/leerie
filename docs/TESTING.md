@@ -195,7 +195,16 @@ leerie's; it builds what it asserts about instead:
   repo-wide guard, refuses a read of a path its function waits to appear,
   and shows a published file is never read torn. What it does not see: a
   shell stub's own `while [ ! -e ]` and a reader in a helper of another
-  function than the wait.
+  function than the wait. That second one let #1571 through: the launcher
+  stub's `nerdctl run` wrote `run.argv` at its name one write per argument,
+  and a test polling `run_argv(w)` (the read inside the helper) got its
+  first lines only, without the `-e` it asked about. So the stub's writes
+  are held at the writer, whoever reads them: every file it writes for a
+  waiter goes through its one `pub` function (`run.argv` last of the run's
+  record, so its presence means the record is all there), and
+  `tests/test_launcher_stub_publishes_whole.py` watches the stub's `run`
+  with inotify — each file in `PUBLISHED` and the run-id file appears by a
+  rename, never created at its own name — a verdict no timing decides.
 
   *A child that waits for a signal says so only once it cannot lose it*
   (#1434). CPython's handler only sets a flag, read at the next bytecode or
@@ -9256,7 +9265,10 @@ pre-change launcher.
 
 `tests/launcher_stub_run.py` runs the real launcher with a stub `nerdctl`
 (shell builtins and absolute paths only) whose `run` records its argv and
-"runs the container" as a `sleep` that `kill` ends. Every process a launch
+"runs the container" as a `sleep` that `kill` ends. What it writes for a
+waiter (its argv, namespace, log name, container state and pid, the run-id
+file) it publishes whole, through its `pub` (#1571;
+`tests/test_launcher_stub_publishes_whole.py`). Every process a launch
 starts carries the world's own marker, `w["mark"]` (`child_marker`, beneath
 the running test's `PYTEST_LEERIE_TEST_ID`): `processes_marked(w["mark"])`
 is what of that launch is alive, and the test's teardown and the session's

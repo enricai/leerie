@@ -19,6 +19,16 @@ withholds it). `rm` without `-f` refuses a running container, as nerdctl's
 does; removing a container takes one line naming its image out of the
 world's `inuse` file.
 
+Every file the stub writes for a process that waits for it (`PUBLISHED` in
+the world, and the run-id file it writes for the orchestrator) is published
+whole through the stub's `pub`: written beside its name and renamed in. A
+file filled at its own name one write at a time is found by a poll part
+written: #1571's `run.argv`, one write per argument, was read with its first
+lines only (docs/TESTING.md *A file waited for is published whole*).
+`tests/test_launcher_stub_publishes_whole.py` watches each appear. The
+cidfile is written in place, as the runtime's own is: the launcher reads it
+only once the client has written it, and never waits for it to appear.
+
 The world answers every step of a launch, the image step too, so a test's
 verdict is about its subject and never about the host's BuildKit
 (docs/TESTING.md *A test's world is its own, not the host's*; #1254).
@@ -107,6 +117,12 @@ exec "__CAT__" "$@"
 
 APPARMOR_STATES = ("current", "none", "stale")
 
+# What the stub's `run` publishes in the world, in the order it does: the
+# run's record (run.argv last, so its presence means the record is all there),
+# then the container's state and pid.
+PUBLISHED = ("run.ns", "run.log-name", "run.argv", "container.state",
+             "container.pid")
+
 _STUB = r"""#!/bin/bash
 w="__WORLD__"
 printf '%s\n' "$*" >> "$w/nerdctl.calls"
@@ -178,6 +194,16 @@ c_del() {
     printf '%s\n' ${keep[@]+"${keep[@]}"} > "$w/inuse"
   fi
 }
+# A file a test (or the launcher) waits for is published whole: `pub FILE
+# FORMAT ARGS...` writes it beside its name and renames it in, so a reader
+# that finds it reads all of it, never a file still being filled one write
+# at a time (docs/TESTING.md *A file waited for is published whole*; #1571).
+pub() {
+  local f=$1 fmt=$2
+  shift 2
+  printf "$fmt" "$@" > "$f.tmp"
+  "__MV__" -f "$f.tmp" "$f"
+}
 case "$1" in
   namespace) exit 0 ;;
   images)
@@ -240,10 +266,11 @@ case "$1" in
     i_put "$3" "$IMG_SIZE"
     exit 0 ;;
   run)
-    { for a in "$@"; do printf '%s\n' "$a"; done; } > "$w/run.argv"
-    printf '%s\n' "$ns" > "$w/run.ns"
+    pub "$w/run.ns" '%s\n' "$ns"
     # A bare `-e NAME` takes its value from the client's environment.
-    printf '%s' "${LEERIE_LOG_NAME-}" > "$w/run.log-name"
+    pub "$w/run.log-name" '%s' "${LEERIE_LOG_NAME-}"
+    # Last of the run's record: a run.argv found means all of it is there.
+    pub "$w/run.argv" '%s\n' "$@"
     cid="" prev="" name="" label="" image="" crm="" img_next=""
     for a in "$@"; do
       [ -z "$img_next" ] || { image=$a; img_next=""; }
@@ -261,13 +288,11 @@ case "$1" in
       # created container cannot be killed.
       [ -z "$cid" ] || printf '__CID__\n' > "$cid"
       c_put "$name" __CID__ created "$label" "$image"
-      printf 'created\n' > "$w/container.state.tmp"
-      "__MV__" -f "$w/container.state.tmp" "$w/container.state"
+      pub "$w/container.state" 'created\n'
       "__SLEEP__" "$STUB_CREATED_SECONDS"
     fi
     c_put "$name" __CID__ running "$label" "$image"
-    printf 'running\n' > "$w/container.state.tmp"
-    "__MV__" -f "$w/container.state.tmp" "$w/container.state"
+    pub "$w/container.state" 'running\n'
     # The run the orchestrator names in its run-id file (STUB_RUN_ID), at
     # the host path the state root's bind mount gives it.
     if [ -n "${STUB_RUN_ID:-}" ]; then
@@ -278,9 +303,8 @@ case "$1" in
           LEERIE_RUN_ID_FILE=/leerie-state/*) ridf=${a#LEERIE_RUN_ID_FILE=/leerie-state/} ;;
         esac
       done
-      # Renamed in, as the orchestrator's own (`_record_run_id_for_launcher`).
-      printf '%s\n' "$STUB_RUN_ID" > "$sroot/$ridf.tmp"
-      "__MV__" -f "$sroot/$ridf.tmp" "$sroot/$ridf"
+      # Published, as the orchestrator's own (`_record_run_id_for_launcher`).
+      pub "$sroot/$ridf" '%s\n' "$STUB_RUN_ID"
     fi
     # What the container prints, for a test of the launcher's relay.
     [ -z "${STUB_RUN_PRINT:-}" ] || printf '%s\n' "$STUB_RUN_PRINT"
@@ -294,10 +318,7 @@ case "$1" in
       rc=$?
     else
       "__SLEEP__" "${STUB_RUN_SECONDS:-0}" &
-      # Written whole and renamed in, so a reader that sees the file
-      # sees the pid: the tests poll for its existence.
-      printf '%s\n' "$!" > "$w/container.pid.tmp"
-      "__MV__" -f "$w/container.pid.tmp" "$w/container.pid"
+      pub "$w/container.pid" '%s\n' "$!"
       [ -z "$cid" ] || printf '__CID__\n' > "$cid"
       wait "$!"
       rc=$?
