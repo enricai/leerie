@@ -20303,6 +20303,16 @@ consulted. So:
      as one the judge could not settle against the probe, which a person
      decides — the judge found nothing, and words claiming it found both
      can hold would tell the operator of a verdict nobody reached (#1539);
+   - an `unsettled` recorded with no call — a side's source or facts
+     unreadable, so no judge answered — is no verdict (*A pinned case no
+     verdict reads is no evidence either way*): the trade records that no
+     judge answered and why, and every word about it says so — the outcome
+     names the case as one no contradiction verdict was read for, with the
+     reason, which a person decides, and the intent question it raises says
+     no judge's verdict could be read, never that a judge could not settle
+     it. What a verdict's words say is whether a judge answered first and
+     its status second: a status alone does not tell an answer from none
+     (#1539);
    - a call that failed decides nothing and is asked at the next round's
      start, or, at the re-drive's end, stays undecided: the case stays a
      change, never task-required, and the outcome names it as one no

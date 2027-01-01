@@ -10407,7 +10407,7 @@ own. With the status rule reverted, 5 fail; with the withdrawal hook in
 checkout: a confined probe run cannot read it, and pytest's directory scan
 then errors.
 
-`tests/test_base_form_flip_trade.py` (17 tests; DESIGN §8 *A confirmed
+`tests/test_base_form_flip_trade.py` (20 tests; DESIGN §8 *A confirmed
 probe's reading is the task's to settle*, point 5, #1521, #1531), through
 the real `_run_delivery_redrive` (`Replay` over a repository whose base also
 holds a pinned pytest case), only `claude_p`, `_base_form_regressions` and
@@ -10448,7 +10448,14 @@ reason ends with the `_base_form_trade_text` words that the case can hold
 beside item 0's probe and no change kept both; `unsettled` (the intent
 question answered `no`) — one call, one question, nothing task-required, the
 reason ending in the words that the judge could not settle the case against
-item 0's probe and a person decides, never the both-can-hold words (#1539);
+item 0's probe and a person decides, never the both-can-hold words (#1539),
+both trades recording `answered`; facts no parse reads (`_contradiction_facts`
+erring) — no judge call, the trade `unsettled` with `answered` False and the
+two unreadable-facts reasons as `unread`, the one intent question saying no
+judge's verdict could be read (with them), and the reason ending in the words
+that no contradiction verdict was read for the case against item 0's probe
+(with them) and a person decides, never "could not settle" nor "can hold
+beside" (#1539, the verdict no judge gave of #1545);
 a failing judge — called once at the end, the trade undecided, nothing
 task-required, the reason ending in "no verdict read". Resume of a re-drive
 stopped before its end (`done` unset, the trade undecided): the resumed pass
@@ -10465,7 +10472,17 @@ contest re-decision removed 1, with the pass-start judging removed 1. The
 `unsettled` test and the `_base_form_trade_text` unit test fail on the
 origin/main before #1539 (96a7e6f98), and both fail again with `unsettled`
 given the both-can-hold words; a guard holds `_BASE_FORM_TRADE_WORDS` to
-every `CONTRADICTION_STATUSES` value but `exclusive`.
+every `CONTRADICTION_STATUSES` value but `exclusive`. A trade no judge
+answered is worded as none whatever its status (`answered` False, per case
+and reason; no `answered` at all is no answer, "no judge's answer recorded"),
+an answered `unsettled` keeping the judge's words; and
+`_contradiction_question` on an `unsettled`, base and run form, names a judge
+that could not settle only when one answered, else says no judge's verdict
+could be read with the verdict's `failures`. The no-call test and these two
+fail on the #1549 head before its rework (4610303f8) and on origin/main; with
+the renderer's `answered` check undone, the no-call test and the renderer unit
+test fail; with `_contradiction_judge_words` ignoring it, the no-call test and
+the question test fail.
 
 `tests/test_redrive_unhanded_base_form_restore.py` (6 tests; DESIGN §8 *A
 restore is the group's whoever was handed the case*, #1528, the #750 class),
