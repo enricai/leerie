@@ -14305,8 +14305,31 @@ verdict of another tree*, below), never whether it vetoes.
 Only when V5 holds, the decider also appends sentences about the unmet items
 themselves: the `unrouted_item` count and each one's reason, each contested
 probe (`_redrive_contest_text`) and each probe objection
-(`_redrive_objection_text`, with its ruling when one was made). They are not
-inputs: none can make the run
+(`_redrive_objection_text`, with its ruling when one was made). V5's count and
+those sentences are read from the one account of the run's unmet items,
+`_unmet_item_ledger(unmet, rds) -> {"items": [{item_index, item}…], "why":
+[{item_index, kind, record, driven?}…]}` (DESIGN §8 *Delivery re-drive* rule 8;
+#1553): `items` each item of `unmet` (the delivery verdict's unmet list, once
+per `item_index`, in its order; an entry with no integer `item_index` — a
+recheck's `unmet_after` may carry only its words — is one item with
+`item_index` None, named by its `item` words in a log line), `why` every
+recorded reason one of them stays unmet, over the re-drive records `rds`, in
+the outcome's order — `unrouted` (`unrouted_items`, with `driven`: the item is
+in some record's `items_driven`), `unclosable` (`item_unclosable`),
+`run_test_settled` (`run_test_settled` of an `item-<i>` note whose
+`run_test_notes` entry carries the same `intent_qid`), then per record
+`conflict` (its first `contested_probes` entry per item,
+`_redrive_contests_by_item`, then each later `own_defect` one of the same
+item, its own stopped part; #1551) and `objection` (`probe_objections`).
+`_unmet_why_text(w) -> str | None` is a reason's outcome sentence (None for an
+`unrouted` reason the outcome gives no sentence of its own). Every reader of
+the run's unmet items reads this account: the outcome, the delivery re-drive's
+skip line (`_redrive_log_skip`) and the line a pass starts with (both through
+`_unmet_items_said`), and the still-unmet evidence record
+(`_collect_unmet_evidence`, each item's conflict and objections);
+`tests/test_unmet_items_one_ledger.py` holds every function whose words count
+"unmet item(s)" to reaching it (calling it, or a function that does). They
+are not inputs: none can make the run
 `unconverged` on its own. What the run could not verify and does not veto on
 is reported, never an input: an `unconverged` subtask when V1 is not read
 (the PR's `## Unconverged` list), item rows `unknown` that a judge read or the failing-test-ID diff owns (`needs_human_verification`; an `unknown` row nothing read is V13),
@@ -19148,7 +19171,7 @@ and saved as it finishes:
   its key is listed in the entry's `swing_deferred` (sorted), its
   `unmet_item` items join `items_budget_skipped` and it is logged as a
   budget skip (`_redrive_log_skip(rnd, gi, "budget: not what granted the
-  group's swing", deferred)`), exactly
+  group's swing", deferred, unmet, rd)`), exactly
   as with no swing (DESIGN §8 rule 8 *A swing drives only what granted
   it*; #1508); the group's `notes`, `handed_probes`, `handed_parts` and
   `handed_defect_keeps` are read after this gate, of the `live` it drives),
@@ -19660,8 +19683,18 @@ and saved as it finishes:
   added to `items_budget_skipped`); a skipped group — `nothing_left`,
   `budget` or `head_unreadable` — is logged with its reason and the open
   work it leaves, its unmet item indices, solution-defect count and count
-  of its other notes
-  (`_redrive_log_skip(rnd, gi, reason, live)`; DESIGN §8 rule 8; #1002);
+  of its other notes, then, when the run has unmet items, the run's
+  (`_unmet_items_said(unmet, [rd])`, over `_unmet_item_ledger`: `; the run
+  has <n> unmet item(s): ` and each item with why it stays —
+  `_unmet_why_state(w)`, then ` — ` and the reason's words: `frozen by a
+  conflict — <_redrive_contest_text>` for each conflict that froze the item,
+  `frozen in part by a conflict` for an `own_defect` one (it stops only the
+  probe it named and its lines; #1551), `open` for an item with no recorded
+  reason; empty when there are none; the pass's
+  start line, whose notes count reads `<n> unmet item(s) to drive`,
+  ends with the same)
+  (`_redrive_log_skip(rnd, gi, reason, live, unmet, rd)`; DESIGN §8 rule 8;
+  #1002, #1553);
   a group that drives adds its items to
   `items_driven`; each member's
   counter is drawn in one group charge (`_charge_round(st,

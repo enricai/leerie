@@ -55789,6 +55789,160 @@ def _item_unclosable_text(got: dict) -> str:
             f"settled ({got.get('reason')})")
 
 
+def _unmet_item_ledger(unmet: Iterable[object],
+                       rds: Iterable[object]) -> dict:
+    """The one account of the run's unmet items every reader of them reads —
+    the outcome, the re-drive's skip and start lines, the still-unmet
+    evidence record (DESIGN §8 *Delivery re-drive* rule 8; #1553).
+    `items`: each item of the delivery verdict's unmet list `unmet`, once,
+    in its order, `{item_index, item}` — an entry with no `item_index` (a
+    recheck's `unmet_after` may carry only its words) is still one unmet
+    item, `item_index` None. `why`: every recorded reason one of them stays
+    unmet, over the re-drive records `rds`, in the outcome's order —
+    `unrouted`, `unclosable`, `run_test_settled`, then per record
+    `conflict` and `objection` — each `{item_index, kind, record}`
+    (`unrouted` with `driven`). An item a conflict froze — wholly, or the part an
+    own-defect conflict stopped — is here, with each conflict: it is
+    unmet."""
+    items: list[dict] = []
+    idx: set[int] = set()
+    for u in unmet:
+        if not isinstance(u, dict):
+            continue
+        i = u.get("item_index")
+        if not isinstance(i, int) or isinstance(i, bool):
+            i = None
+        elif i in idx:
+            continue
+        else:
+            idx.add(i)
+        items.append({"item_index": i, "item": str(u.get("item") or "")})
+    rds = [rd for rd in rds if isinstance(rd, dict)]
+    driven = {i for rd in rds for i in rd.get("items_driven") or []}
+    why: list[dict] = []
+    for rd in rds:
+        why += [{"item_index": u["item_index"], "kind": "unrouted",
+                 "record": u, "driven": u["item_index"] in driven}
+                for u in rd.get("unrouted_items") or []
+                if isinstance(u, dict) and u.get("item_index") in idx]
+    for rd in rds:
+        why += [{"item_index": int(i_), "kind": "unclosable", "record": got}
+                for i_, got in sorted((rd.get("item_unclosable")
+                                       or {}).items())
+                if isinstance(got, dict) and str(i_).isdigit()
+                and int(i_) in idx]
+    for rd in rds:
+        for k_, got in sorted((rd.get("run_test_settled") or {}).items()):
+            i_ = str(k_).removeprefix("item-")
+            now = (rd.get("run_test_notes") or {}).get(k_) or {}
+            if (isinstance(got, dict) and str(k_).startswith("item-")
+                    and i_.isdigit() and int(i_) in idx
+                    and now.get("intent_qid") == got.get("intent_qid")):
+                why.append({"item_index": int(i_), "kind": "run_test_settled",
+                            "record": got})
+    for rd in rds:
+        firsts = _redrive_contests_by_item(rd.get("contested_probes"))
+        why += [{"item_index": i, "kind": "conflict", "record": c}
+                for i, c in firsts.items() if i in idx]
+        # An own-defect conflict stops only the probe it named and its
+        # lines: each later one of the same item is its own stopped part,
+        # disclosed (DESIGN §8 *A conflict stops exactly what it is
+        # between*; #1551).
+        why += [{"item_index": c["item_index"], "kind": "conflict",
+                 "record": c}
+                for c in rd.get("contested_probes") or []
+                if isinstance(c, dict) and c.get("kind") == "own_defect"
+                and c.get("item_index") in idx
+                and c is not firsts.get(c.get("item_index"))]
+        why += [{"item_index": i, "kind": "objection", "record": o}
+                for i, objs in _redrive_objections_by_item(
+                    rd.get("probe_objections")).items() if i in idx
+                for o in objs]
+    return {"items": items, "why": why}
+
+
+def _unmet_why_text(w: dict) -> str | None:
+    """One reason of `_unmet_item_ledger` in the outcome's words; None for
+    an `unrouted` one the outcome gives no sentence of its own (its count
+    line names it)."""
+    i, r, kind = w["item_index"], w["record"], w["kind"]
+    if kind == "unrouted":
+        # Why no worker was handed it, said where the reader looks (DESIGN
+        # §8 *Delivery re-drive* rule 4): the probe is held-out content, so
+        # only the item words it tested are named.
+        if r.get("reason") == "unreproducible":
+            probed = _normalize_risk_text(r.get("probed") or "", 120)
+            return (f"item {i} is unmet on a confirmed falsifier probe"
+                    + (f" of its words \"{probed}\"" if probed else "")
+                    + ", which fails under B*; the probe is held-out "
+                    "content no fixer could see, so "
+                    + ("no re-drive worker was handed it (the item's "
+                       "other evidence was driven)" if w.get("driven")
+                       else "no re-drive round was spent on it"))
+        if r.get("reason") == "no_code_target":
+            return (f"item {i} is a constraint over the whole change "
+                    "whose unmet evidence names no code this run wrote "
+                    "that a re-drive worker may change, so no re-drive "
+                    "worker could be handed it")
+        if r.get("reason") == "after_last_round":
+            return (f"item {i}'s unmet evidence was confirmed on the "
+                    "tree that ships after the re-drive's last round, "
+                    "so no re-drive worker was handed it")
+        if w.get("driven"):
+            return (f"item {i} was driven on earlier evidence; its "
+                    "latest confirmed evidence reached no re-drive "
+                    f"worker ({r.get('reason')})")
+        return None
+    if kind == "unclosable":
+        return f"item {i} " + _item_unclosable_text(r)
+    if kind == "run_test_settled":
+        return f"item {i} " + _run_test_settled_text(r)
+    if kind == "conflict":
+        return _redrive_contest_text(r)
+    return _redrive_objection_text(r)
+
+
+# How a reason of `_unmet_item_ledger` names its item's state in a re-drive
+# log line.
+_UNMET_WHY_STATE = {"unrouted": "reached no re-drive worker",
+                    "unclosable": "settled", "run_test_settled": "settled",
+                    "conflict": "frozen by a conflict",
+                    "objection": "objected to by its fixer"}
+
+
+def _unmet_why_state(w: dict) -> str:
+    """The state a reason of `_unmet_item_ledger` names: an own-defect
+    conflict stops only the probe it named and its lines, so its item is
+    frozen in part (DESIGN §8 *A conflict stops exactly what it is between*;
+    #1551); every other conflict freezes the whole item."""
+    if w["kind"] == "conflict" and w["record"].get("kind") == "own_defect":
+        return "frozen in part by a conflict"
+    return _UNMET_WHY_STATE[w["kind"]]
+
+
+def _unmet_items_said(unmet: Iterable[object], rds: Iterable[object]) -> str:
+    """The run's unmet items for a re-drive log line, from their one account
+    (`_unmet_item_ledger` over the delivery verdict's unmet list `unmet` and
+    the re-drive records `rds`): `; the run has <n> unmet item(s): ` and each
+    item with why it stays — `open` when nothing recorded holds it. Empty
+    when the run has none."""
+    ledger = _unmet_item_ledger(unmet, rds)
+    parts = []
+    for it in ledger["items"]:
+        i = it["item_index"]
+        # A reason is recorded against an item index: an item with none
+        # has no recorded reason.
+        said = [f"{_unmet_why_state(w)} — "
+                + (_unmet_why_text(w) or str(w["record"].get("reason")))
+                for w in ledger["why"]
+                if i is not None and w["item_index"] == i]
+        parts.append((f"item {i} " if i is not None
+                      else f"item \"{it['item']}\" ")
+                     + ("; ".join(said) or "open"))
+    return (f"; the run has {len(parts)} unmet item(s): " + "; ".join(parts)
+            if parts else "")
+
+
 def _decide_outcome(st: State, *, any_commits: bool) -> str:
     """The run's single verdict — `done`, `no_work` or `unconverged` —
     written to `st.data["outcome"]` (and run.json) here and nowhere else
@@ -55880,106 +56034,28 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
                 + (f", the PR ships tree {_epoch_text(shipping)}" if shipping
                    else ", and the tree that ships could not be read"))
         elif unmet:
-            reasons.append(f"{len(unmet)} required item(s) still unmet")
+            # The one account of the run's unmet items (DESIGN §8 *Delivery
+            # re-drive* rule 8; #1553): the count and every reason below.
+            ledger = _unmet_item_ledger(
+                unmet, [h.get("delivery_redrive") for _a, h in
+                        _repo_holders(st.data)])
+            reasons.append(
+                f"{len(ledger['items'])} required item(s) still unmet")
             # An unmet item the re-drive could hand to no worker is said
             # so, typed (DESIGN §8 *An unmet item reaches its owner, or is
-            # recorded as reaching none*).
-            open_idx = {u.get("item_index") for u in unmet
-                        if isinstance(u, dict)}
-            rd_all = [h.get("delivery_redrive") or {}
-                      for _a, h in _repo_holders(st.data)]
-            unrouted = [u for rd in rd_all
-                        for u in rd.get("unrouted_items") or []
-                        if isinstance(u, dict)
-                        and u.get("item_index") in open_idx]
+            # recorded as reaching none*); then why each item stays: settled
+            # (#1409, #1505, #1471), a probe a measured conflict contested
+            # for a person to decide (rule 4), a fixer's objection.
+            unrouted = [w["record"] for w in ledger["why"]
+                        if w["kind"] == "unrouted"]
             if unrouted:
                 reasons.append(
                     f"{len(unrouted)} unmet item(s) reached no re-drive "
                     "worker (unrouted_item): " + ", ".join(
                         f"item {u['item_index']} ({u.get('reason')})"
                         for u in unrouted))
-            # Why no worker was handed it, said where the reader looks
-            # (DESIGN §8 *Delivery re-drive* rule 4): the probe is
-            # held-out content, so only the item words it tested are named.
-            driven = {i for rd in rd_all
-                      for i in rd.get("items_driven") or []}
-            for u in unrouted:
-                i = u["item_index"]
-                if u.get("reason") == "unreproducible":
-                    probed = _normalize_risk_text(u.get("probed") or "", 120)
-                    reasons.append(
-                        f"item {i} is unmet on a confirmed falsifier probe"
-                        + (f" of its words \"{probed}\"" if probed else "")
-                        + ", which fails under B*; the probe is held-out "
-                        "content no fixer could see, so "
-                        + ("no re-drive worker was handed it (the item's "
-                           "other evidence was driven)" if i in driven
-                           else "no re-drive round was spent on it"))
-                elif u.get("reason") == "no_code_target":
-                    reasons.append(
-                        f"item {i} is a constraint over the whole change "
-                        "whose unmet evidence names no code this run wrote "
-                        "that a re-drive worker may change, so no re-drive "
-                        "worker could be handed it")
-                elif u.get("reason") == "after_last_round":
-                    reasons.append(
-                        f"item {i}'s unmet evidence was confirmed on the "
-                        "tree that ships after the re-drive's last round, "
-                        "so no re-drive worker was handed it")
-                elif i in driven:
-                    reasons.append(
-                        f"item {i} was driven on earlier evidence; its "
-                        "latest confirmed evidence reached no re-drive "
-                        f"worker ({u.get('reason')})")
-            # An item the re-drive settled, typed (DESIGN §8 *A red check
-            # no kept change can close is handed once, then settled*,
-            # #1409; rule 1, #1505): it stays unmet.
-            for rd_ in rd_all:
-                for i_, got in sorted((rd_.get("item_unclosable")
-                                       or {}).items()):
-                    if (isinstance(got, dict)
-                            and str(i_).isdigit() and int(i_) in open_idx):
-                        reasons.append(
-                            f"item {i_} " + _item_unclosable_text(got))
-            # An item its fixer said a run-written test blocks, handed with
-            # that test as its contract and answered so again (DESIGN §8 *A
-            # note located in a test the run wrote is a question about that
-            # test*, #1471): it stays unmet, typed.
-            for rd_ in rd_all:
-                for k_, got in sorted((rd_.get("run_test_settled")
-                                       or {}).items()):
-                    i_ = str(k_).removeprefix("item-")
-                    now = ((rd_.get("run_test_notes") or {}).get(k_) or {})
-                    if (isinstance(got, dict) and str(k_).startswith("item-")
-                            and i_.isdigit() and int(i_) in open_idx
-                            and now.get("intent_qid") == got.get(
-                                "intent_qid")):
-                        reasons.append(
-                            f"item {i_} " + _run_test_settled_text(got))
-            # A probe a measured conflict contested, for a person to decide
-            # (rule 4): the item stays unmet, and the tests it conflicts
-            # with are named. A fixer's objection is named as its words.
-            for rd_ in rd_all:
-                for i, c in _redrive_contests_by_item(
-                        rd_.get("contested_probes")).items():
-                    if i in open_idx:
-                        reasons.append(_redrive_contest_text(c))
-                # An own-defect conflict stops only the probe it named and
-                # its lines: each later one of the same item is its own
-                # stopped part, disclosed (DESIGN §8 *A conflict stops
-                # exactly what it is between*; #1551).
-                firsts = _redrive_contests_by_item(
-                    rd_.get("contested_probes"))
-                reasons += [
-                    _redrive_contest_text(c) for c in
-                    rd_.get("contested_probes") or []
-                    if isinstance(c, dict) and c.get("kind") == "own_defect"
-                    and c.get("item_index") in open_idx
-                    and c is not firsts.get(c.get("item_index"))]
-                for i, objs in _redrive_objections_by_item(
-                        rd_.get("probe_objections")).items():
-                    if i in open_idx:
-                        reasons += [_redrive_objection_text(o) for o in objs]
+            reasons += [t for w in ledger["why"]
+                        if (t := _unmet_why_text(w)) is not None]
     # A regressed bar is work: a run that changed nothing did not do it
     # (DESIGN §8 *Done is a fixed bar per task*).
     # Each repository's bar.
@@ -102996,10 +103072,16 @@ def _redrive_refund_handed(rec: dict, charge: Iterable[dict] | None,
 
 
 def _redrive_log_skip(rnd: int, gi: int, reason: str,
-                      live: Iterable[dict]) -> None:
+                      live: Iterable[dict], unmet: Iterable[object],
+                      rd: dict) -> None:
     """Log a delivery re-drive group the pass does not drive, with its
     reason and the open work it leaves (DESIGN §8 rule 8): a pass that ends
-    with work open says why, never only `delivery re-drive: done` (#1002)."""
+    with work open says why, never only `delivery re-drive: done` (#1002).
+    Then the run's unmet items, read from the one account of them
+    (`_unmet_item_ledger` over the delivery verdict's unmet list `unmet` and
+    the pass's record `rd`): an item a conflict froze, wholly or in part, is
+    still unmet whatever notes a group holds, named with its conflict
+    (#1553)."""
     live = list(live)
     items = sorted({n["item_index"] for n in live
                     if n.get("kind") == "unmet_item"})
@@ -103010,7 +103092,7 @@ def _redrive_log_skip(rnd: int, gi: int, reason: str,
              + (f" {', '.join(map(str, items))}" if items else ""),
              f"{defects} solution defect(s)", f"{other} other note(s)"]
     log(f"  delivery re-drive r{rnd}g{gi}: skipped ({reason}) — it leaves "
-        + ", ".join(open_) + " open")
+        + ", ".join(open_) + " open" + _unmet_items_said(unmet, [rd]))
 
 
 def _redrive_escalation_open(notes: Iterable[dict]) -> bool:
@@ -122544,10 +122626,13 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         _save()
         return
     unrepro = await _off_loop(unreproducible_items)
+    # The run's unmet items are read from their one account (DESIGN §8
+    # *Delivery re-drive* rule 8; #1553); the notes a group can be handed
+    # are counted as what they are, the items to drive.
     log("phase 5: delivery re-drive — "
         f"{len(F)} failing shown set file(s), "
         f"{len(await _off_loop(open_items))} unmet "
-        f"item(s), {len(open_checks())} red merge check(s), "
+        f"item(s) to drive, {len(open_checks())} red merge check(s), "
         f"{len(await _off_loop(open_defects))} unfixed solution defect(s), "
         f"{len(open_base_forms())} existing test file(s) failing in their "
         "base form"
@@ -122558,7 +122643,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 ("no_code_target", "a process constraint with no evidence "
                                    "naming code a subtask changed"))
             for n in [sum(1 for u in unrepro
-                          if u.get("reason") == reason)] if n))
+                          if u.get("reason") == reason)] if n)
+        + _unmet_items_said(unmet_items(), [rec]))
     cap = int(caps.get("subtask_redrive_rounds",
                        DEFAULT_CAPS["subtask_redrive_rounds"]))
     budget = float(caps.get("redrive_budget_sec",
@@ -123208,7 +123294,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 ge["notes"] = sorted({n["kind"] for n in live})
                 if not live:
                     ge["skipped"] = "nothing_left"
-                    _redrive_log_skip(rnd, gi, "nothing_left", live)
+                    _redrive_log_skip(rnd, gi, "nothing_left", live,
+                                      unmet_items(), rec)
                     _save()
                     continue
                 # A scheduled escalation (`live` is narrowed to it above) is
@@ -123263,7 +123350,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             str(n["key"]) for n in deferred)
                         _redrive_log_skip(
                             rnd, gi, "budget: not what granted the group's "
-                            "swing", deferred)
+                            "swing", deferred, unmet_items(), rec)
                         rec["items_budget_skipped"] = sorted(
                             set(rec["items_budget_skipped"])
                             | {n["item_index"] for n in deferred
@@ -123272,7 +123359,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         ge["notes"] = sorted({n["kind"] for n in live})
                 if not members:
                     ge["skipped"] = "budget"
-                    _redrive_log_skip(rnd, gi, "budget", live)
+                    _redrive_log_skip(rnd, gi, "budget", live,
+                                      unmet_items(), rec)
                     rec["items_budget_skipped"] = sorted(
                         set(rec["items_budget_skipped"])
                         | {n["item_index"] for n in live
@@ -123330,7 +123418,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 pre_sha = await _branch_head_sha(str(staging))
                 if not pre_sha:
                     ge["skipped"] = "head_unreadable"
-                    _redrive_log_skip(rnd, gi, "head_unreadable", live)
+                    _redrive_log_skip(rnd, gi, "head_unreadable", live,
+                                      unmet_items(), rec)
                     break
                 ge["pre_sha"] = pre_sha
                 # A control note on a decided run-written case cites the
@@ -135520,10 +135609,16 @@ def _collect_unmet_evidence(st: "State",
     rds = [h.get("delivery_redrive") for _a, h in _repo_holders(st.data)
            ] if results is None else []
     rds = [r for r in rds if isinstance(r, dict)]
-    contests = _redrive_contests_by_item(
-        [c for r in rds for c in r.get("contested_probes") or []])
-    objections = _redrive_objections_by_item(
-        [o for r in rds for o in r.get("probe_objections") or []])
+    # Each item's conflict and objections from the one account of the run's
+    # unmet items (DESIGN §8 *Delivery re-drive* rule 8; #1553).
+    ledger = _unmet_item_ledger(gate.get("unmet_final") or [], rds)
+    contests: dict[int, dict] = {}
+    objections: dict[int, list[dict]] = {}
+    for w in ledger["why"]:
+        if w["kind"] == "conflict":
+            contests.setdefault(w["item_index"], w["record"])
+        elif w["kind"] == "objection":
+            objections.setdefault(w["item_index"], []).append(w["record"])
     for u in gate.get("unmet_final") or []:
         if not isinstance(u, dict) or "falsifier" not in (u.get("by") or []):
             continue
