@@ -199,6 +199,48 @@ def test_clean_result_exits_after_one_round(env, monkeypatch):
     assert warnings == []
 
 
+def test_a_test_file_the_implementer_deleted_is_not_handed_to_the_tests_axis(
+        env, monkeypatch):
+    """#1501: the implementer deletes a test file the run branch held and
+    adds another. The scoped tests command and the subtask's own tests name
+    only the file the tree holds — a deleted file handed to the runner
+    (`pytest tests/test_gone.py` exits 4) reads red on every round."""
+    c = env["leerie"]
+    wt, rb = env["worktree"], env["run_branch"]
+    # The run branch holds a test file (the fixture's branches already live
+    # in the run's repository, which the subtask tree shares).
+    (wt / "tests").mkdir()
+    (wt / "tests" / "test_gone.py").write_text("def test_x():\n    pass\n")
+    _run(["git", "add", "-A"], cwd=wt)
+    _run(["git", "commit", "-q", "-m", "run branch: a test"], cwd=wt)
+    _run(["git", "update-ref", f"refs/heads/{rb}", "HEAD"], cwd=wt)
+    (wt / "tests" / "test_new.py").write_text("def test_y():\n    pass\n")
+    _run(["git", "rm", "-q", "tests/test_gone.py"], cwd=wt)
+    _run(["git", "add", "-A"], cwd=wt)
+    _run(["git", "commit", "-q", "-m", "implementer: replace the test"],
+         cwd=wt)
+    monkeypatch.setattr(c, "resolve_blt", lambda *a, **k: {
+        "build": "", "lint": "", "test": "pytest"})
+    monkeypatch.setattr(c, "resolve_blt_scoped", lambda *a, **k: {
+        "test": "pytest {test_files}"})
+    seen: list[tuple[dict, list]] = []
+
+    async def _capture(tree, axes_map, st, caps, **kw):
+        seen.append((dict(axes_map), list(kw.get("own_tests") or [])))
+        return {}
+    monkeypatch.setattr(c, "_measure_axes", _capture)
+    _stub_run_conformer(c, [_clean_result()])
+
+    asyncio.run(c._run_conformance_phase(
+        env["sid"], env["run_dir"], str(wt), env["subtask"],
+        env["caps"], env["st"], env["models"], env["efforts"]))
+
+    assert seen, "the phase measured nothing"
+    for axes_map, own in seen:
+        assert axes_map.get("tests") == "pytest tests/test_new.py"
+        assert own == ["tests/test_new.py"]
+
+
 # --- malformed output: surfaced as warning, loop breaks --------------------
 
 def test_malformed_result_breaks_loop_with_warning(env):

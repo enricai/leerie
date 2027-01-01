@@ -4192,6 +4192,24 @@ dropped, 1; probe-contested breaks handed back, 2 of
 `tests/test_withheld_probe_reasked.py`; a case shown twice, 1 and the
 scenario; no cap, 1; the hand-back not put on record as the drive, 3.
 
+### A commit its verdict rolls back is never judged (#1509)
+
+`tests/test_redrive_rejected_commit_never_judged.py` (5 tests) pins DESIGN §8
+*A defect the group's own lines introduce is judged, and given back, in the
+round*: whether the round is rolled back is one decision
+(`_redrive_round_kept`), read by both the in-round judgment and the rollback.
+Real `_run_delivery_redrive` on `tests/test_shown_probe_contest.py`'s World
+and `tests/test_redrive_restored_regressions.py`'s RealWorld (real git, real
+pytest); stubbed `claude_p` and the contradiction verdict, `_own_defect_judge`
+wrapped to record the commit it judges. A passing probe that broke a pinned
+case: with a keep-both swing scheduled, or contested, the round is rolled
+back and its commit never judged; the kept swing is judged once, on its own
+commit; a judgment that would report own defects never hands the rejected
+commit back (the next call is the keep-both swing); a group its restored
+regressions keep beside a pinned break is still judged. On origin/main 4 of
+the 5 fail (the kept-beside-a-break test passes). Mutation: the judgment gate
+back to `not void`, the 3 rejected-round tests fail.
+
 ### A break is given back only beside sides a check measures, and a hand-back keeps what the round fixed (#1336)
 
 `tests/test_redrive_hand_back_measured_sides.py` (11 tests) pins DESIGN §8
@@ -10394,7 +10412,8 @@ still carrying its probe. Resume, State reloaded from disk: a trade with no
 decision but a recorded verdict is decided with no call, a decided trade is
 not asked again, and one with no verdict at all is judged. A failing judge
 decides nothing and the case stays work. The pair builder on its own (a case
-not restored, or carried by another group's attempt, pairs nothing; a probe
+not restored pairs nothing, and one restored by a group no attempt handed it
+to pairs, #1528; a probe
 no fixer may see pairs but is never judged; an unreadable saved probe pairs
 nothing) and the recorder (once per case, item and key). All 9 fail on
 origin/main; with the round-start judging removed, or the pairing at the
@@ -10419,6 +10438,34 @@ undecided trades, sorted, items joined; a case not in `changed`, a
 task-required trade and a probe no fixer may see named nowhere). The 6 fail
 on origin/main; with the end-of-loop judging removed 5 fail, with the
 contest re-decision removed 1, with the pass-start judging removed 1.
+
+`tests/test_redrive_unhanded_base_form_restore.py` (6 tests; DESIGN §8 *A
+restore is the group's whoever was handed the case*, #1528, the #750 class),
+through the real `_run_delivery_redrive` on the base-form World with a test
+the run wrote (`_keeping_world`), the case past its two base-form attempts
+(`_spent`: it rides along) and a residual solution defect open, so the one
+group is handed the defect only; stubbed `claude_p`, `_base_form_regressions`
+and the ratchet's IDs. A commit that restores the riding case: the group's
+`base_form_fixed` is `[CASE_A]`, the licence question and the follow-up's note
+name it, `run_test_change.base_cases` is `[CASE_A]`, the round is kept with
+the base restored and the run's test agreeing, the file's `fixed` gains it
+through an attempt `{round 1, group 0, handed: false, cases: [], kept}` while
+`_redrive_base_form_tries` stays 2 and nothing rides any more, and
+`_near_before_gate` is never called. A follow-up that `git revert`s its
+group's commit (the live shape): `base_form_given_back` `[CASE_A]`,
+`run_test_change.void` "gave back existing test case(s)…", rolled back to the
+start, nothing fixed. A commit that leaves the case failing, and one whose
+start already passed it, restore nothing (mode 1 not narrowed). A
+follow-up whose base-form check gives no verdict on its commit is void too,
+recorded `base_form_unmeasured_on_follow_up` with a "could not be measured"
+reason, never as a case given back. Plus
+`_redrive_base_form_measured_notes` on its own. All 6 fail on origin/main;
+with the base-form step gated on `bf_live` again, 5 fail; with the void
+removed, 2; with the near-first gate on `bf_live`, the credit attempt
+dropped, or the start measured only for handed notes, 1 each.
+`tests/test_base_form_flip_trade.py`'s pair builder now pairs a case a group
+restored whatever it was handed (its third case, rolled back by a group no
+attempt handed it to, pairs).
 
 `tests/test_probe_tradeoff_settled.py` (5 tests; DESIGN §8 *A line is
 settled once per item and kept probe, not once per probe file*, #925),
@@ -13826,6 +13873,33 @@ Falsified, one at a time: the shim writing a replacement as a `--place`, no
 removal, no replacement on the first run, the base snapshot left out, and the
 writability check made always true. Each turns its tests red.
 
+## An existing test newly failing is one fact for every reader (#1529)
+
+`tests/test_test_outcome_reads_base_form.py` (DESIGN §8 *What an existing
+test pins on the base holds on the tree that ships*, *A required item's
+existing-tests part reads this record too*). A required item's test-outcome
+verdict (`_test_outcome_verdict`) is `unmet` while the existing-behaviour
+record holds a pinned case `changed` on the same tree, naming it, though the
+failing-test-ID diff has no new ID; a task-required case, a record of
+another tree, one that raised, or none leaves the verdict byte for byte as
+the diff gives it; at several repositories each case is named with its
+repository. The rows (`_resettle_test_outcome_rows`) of a mixed item and of
+an item typed `test_id_diff` read it. The record's line names what the
+check did not measure (files with no verdict, less those the task forbids
+running; cases the B* budget left unsettled), so its "none" covers only what
+ran. End to end, over the base-form check's
+real git and pytest World: the real `_check_existing_behaviour` on a run that
+changes what an existing case pins and deletes the case leaves the row
+`unmet` naming it, and `_orchestrator_results_digest` lists the case beside
+the B* line's "none"; an unbroken tree keeps its row and its record says
+"none". On origin/main 6 of the first 9 tests fail (the 3 that pass are the
+unchanged controls). Mutation: the verdict ignoring the record fails 4; no
+row re-read after the check fails 1; no digest line fails 2; no
+not-measured line fails its own test. Spot test on
+the saved state of the measurement run behind #1529 (leerie 0.113.461): the
+verdict and item 1's row go from `met` to `unmet` naming the four cases, and
+the digest of its run branch's tree lists them.
+
 ## Every item the tree that ships reports met passed detection's bar on it
 
 `tests/test_met_items_refalsified_after_kept_rounds.py` replays the shape of
@@ -14720,14 +14794,37 @@ rewrites them from the record's `item_index`.
 a base test pinning `_REDRIVE_CONTEST_TESTS_MAX + 1` cases the honest fix
 breaks (DESIGN §8 *A pinned case no verdict reads is no evidence either
 way*, #602, #1383): the round is rolled back, nothing contested, no judge
-called, and a keep-both swing for the item is scheduled with every broken
+answers (Python: the facts script reads no case), and a keep-both swing for the item is scheduled with every broken
 case in `keep_pinned`; the swing runs on `MODEL_KEEP_BOTH_ESCALATION` at
 `EFFORT_KEEP_BOTH_ESCALATION` with every case in its prompt, its fix that
 keeps both is kept, and the outcome is `done`. When the swing breaks the
 same unjudged cases again it is `not_kept`, the item is still not contested,
-and the next round's fix is kept. A break of exactly the bound (judged)
-still contests. Both swing tests fail with the wide-break branch restored
-(no swing; #1383's spent turn). `tests/test_unadjudicated_break_no_evidence.py`
+and the next round's fix is kept. A break within one group's batch gets
+the swing too: its `unsettled` records carry no judge's answer, so they
+contest nothing (#1533). Both swing tests fail with the wide-break branch
+restored (no swing; #1383's spent turn).
+`tests/test_redrive_judge_every_broken_case.py` pins that every broken
+pinned case gets a contradiction verdict, in bounded batches (DESIGN §8 *A
+pinned case no verdict reads is no evidence either way*, #1533). Its Worlds
+drive the real `_run_delivery_redrive` with `claude_p` playing the
+implementer and the judge, and with the facts script's boundary stubbed (the
+title is the case, so the judge's prompt names it):
+`_REDRIVE_CONTEST_TESTS_MAX + 1` broken cases the task contradicts → the
+first group judges ten (`contradiction_calls` 10, the last in
+`contradiction_pending`), and its swing judges the last against the
+swing's probe in one call. Every break is then task-required, the commit
+that fixes the code and rewrites the tests is kept, and the item is met.
+On origin/main no case is ever judged and four groups end with the item
+unmet. All `both_can_hold` → every case stays in the swing's
+`keep_pinned`, nothing is contested, and the fix that keeps both is kept.
+Direct `_redrive_task_required` tests pin that a resumed group spends only
+the rest of its batch (`_redrive_newly_judged` is read from state), that
+calls per group never exceed the batch while every case is reached in
+`ceil(n / batch)` groups, and that `_redrive_adjudicated` drops a no-call
+`unsettled` and a failed call but keeps a judge's `unsettled`. 6 of its 8
+fail on origin/main. Mutations: restoring the all-or-nothing refusal fails
+5, dropping the budget 5, dropping the judge-answered filter 1, and judging
+base cases only against `unmet_item` probes 2. `tests/test_unadjudicated_break_no_evidence.py`
 drives the pure decision functions: two broken cases with no verdict get one
 swing keeping both; a failed judge call (`error`) is no verdict; after a
 spent swing only an item a verdict calls irreconcilable contests
@@ -14751,7 +14848,7 @@ scheduled in round 1 was skipped for `budget`). The existing keep-both and
 base-form tests run with rounds to spare, which is why they never saw it.
 `tests/test_contest_needs_irreconcilable_verdict.py` drives the real
 `_run_delivery_redrive` over the same world with 11 pinned cases broken —
-past the judge's bound, none judged in the round — and state a resumed run
+none answered by a judge in the round (Python) — and state a resumed run
 carries (DESIGN §8 *A keep-both swing before a reconcilable probe is
 contested*, #1524): with one earlier `both_can_hold` verdict on one of them
 and the item's swing spent (pre-#1524 key `keep_both:0`) on a different
@@ -16788,6 +16885,23 @@ is no `no_base_side`. Mutations: `_known_base_failures` gated back to a
 scoped replacement only fails the first 3; the discovery find's base
 measurement disabled fails the 2 discovery cases.
 
+## The paths a change is read as are the paths its tree holds
+
+#1501 (DESIGN §9 *The paths a change is read as are the paths its tree
+holds*). Two tests:
+- `tests/test_run_conformance_phase.py::test_a_test_file_the_implementer_deleted_is_not_handed_to_the_tests_axis`
+  drives the real `_run_conformance_phase` on the `env` fixture's real git
+  tree (only the conformer and `_measure_axes` stubbed, the latter to
+  capture what it is handed): the run branch holds `tests/test_gone.py`, the
+  implementer deletes it and adds `tests/test_new.py`, and every measurement
+  is handed exactly `pytest tests/test_new.py` with own tests exactly
+  `["tests/test_new.py"]`. On origin/main the command also names
+  `tests/test_gone.py`, which pytest refuses with exit 4.
+- `tests/test_scoped_axes.py::test_changed_files_reads_only_the_paths_the_tree_holds`
+  pins `_changed_files` on a real repository: the kept and added paths by
+  default, the removed one too only with `deleted=True`.
+Mutation: `--diff-filter=d` removed from `_changed_files` fails both.
+
 ## A subtask's own tests that did not run are no evidence for it
 
 `tests/test_own_tests_not_executed.py` (#1135, 7 tests) runs on the real
@@ -18329,6 +18443,31 @@ inspect list fails 7. `tests/test_tree_reader_tools.py` pinned the bench's
 measured verbs as the list's last six entries, in order; with the readers
 shared, they sit with the other readers, so its two asserts check that the
 list holds each (an allow list's order is not part of the grant).
+
+## A quoted or escaped character is literal to every shell rule (#1512)
+
+The command scan removed quotes and kept only whitespace's quoting, so the
+rules that refuse an expansion or a glob — a reader's `cd` target, a
+`${name=…}` expansion, a falsifier's probe-run word — could not tell a
+quoted `[` or `$` from one the shell expands, and refused both: a read-only
+worker's `cd "src/app/[locale]/(app)"; grep …` got no decision and the CLI
+refused the compound. The scan now keeps every character quoting makes
+literal marked (`_quoted`), the three rules read the marked words, and every
+other consumer reads them `_unquoted`.
+`tests/test_quoted_literal_reaches_the_rule.py` (5 functions, 11 cases)
+drives the real forbidden-command hook with the settings `_worker_guard`
+builds for each read-only list in a real checkout holding
+`src/app/[locale]/(app)` and `src/app/l`: the issue's `cd` — double-quoted,
+single-quoted, backslash-escaped, absolute — and `grep '${a=b}'` are allowed
+to every list, while `cd src/app/[locale]` (a glob matching `l`),
+`cd src/app/*`, a quoted path outside the tree, `cd "$HOME"` and
+`grep "${a=b}"` are not; the scan marks exactly what single quotes, double
+quotes (all but `$`) and a backslash make literal, and `_unquoted` gives back
+the dequoted text; `_forbidden_argvs`, `_forbidden_command_hit` and both
+whole-suite deny modes match quoted globs as before; and a falsifier's probe
+at `tests/test_[x].py` is a granted run quoted, refused unquoted. On
+origin/main 96a7e6f98: 6 fail, 5 pass (the no-weakening and deny cases).
+Undone (`_quoted` marks whitespace only): 6 fail.
 
 ## Every base-tree reader has the reader's verbs (#961)
 

@@ -17548,7 +17548,11 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   a correct verdict. A `met` whose record names no check then means
   only that nothing read it.
 - **A test outcome is the failing-test-ID diff's to settle, never prose —
-  but the diff settles only "existing tests do not newly fail".** A "no
+  but the diff settles only "existing tests do not newly fail".** It
+  settles it with the existing-behaviour record of the same tree: a pinned
+  case failing in its base form there, not task-required, is an existing
+  test newly failing too (*What an existing test pins on the base holds on
+  the tree that ships*, #1529). A "no
   regressions" item says more than that: behaviour the base had that no
   existing test pins, broken by the change, is a regression too, and the
   diff cannot see it (two runs claimed done carrying one each — a short
@@ -18528,7 +18532,10 @@ unmet, and its remediation is the routed conformer RUNNING them,
 which the recheck's fresh record then shows. The record also carries
 the orchestrator's OWN results, which no worker log holds: the
 final-tree build/lint/test axes it measured, the test IDs B* confirmed
-newly failing, and each held-out acceptance set's result on the judged
+newly failing, the existing-behaviour check's pinned cases failing in their
+base form and those the task requires breaking (*What an existing test pins
+on the base holds on the tree that ships*), and each held-out acceptance
+set's result on the judged
 commit (`_orchestrator_results_digest`), so an execution-shaped item is not
 called unmet merely because the run that settled it was leerie's own.
 A judge of an item on a commit gets every held-out result already
@@ -18861,8 +18868,10 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
     same in every language. The command starts with the template's words;
     it names at least one such file; every other word is one of those
     files' words, one of the template's own, an option or an option's
-    value; no word holds an expansion, a substitution or a glob; and no
-    word names a tracked file or a directory holding a tracked test file.
+    value; no word holds an expansion, a substitution or a glob the shell
+    would expand (a quoted or escaped character is literal: *A reader's
+    grant holds in every shape the shell composes it*); and no word names
+    a tracked file or a directory holding a tracked test file.
     The only assignments before it are the browser suite's own
     environment names.
 
@@ -20267,8 +20276,8 @@ consulted. So:
    base-form work, driven, escalated and then riding along, until the run
    ended `unconverged` with the conflict never ruled on. So at the group's
    rollback — its own, or a flip rollback of it once kept — each case it
-   restored (`base_form_fixed`) that one of its base-form attempts carried
-   is paired with each probe its commit flipped (`base_form_trades`, and
+   restored (`base_form_fixed`, measured whatever it was handed: *A
+   restore is the group's whoever was handed the case*) is paired with each probe its commit flipped (`base_form_trades`, and
    the pair in `trade_pairs`), and at the next round's start, before any
    base-form note is built — and once more when the re-drive ends, before
    its outcome is decided — each pair not yet decided goes to the
@@ -21158,19 +21167,44 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    rests on the adjudication below: a contradiction judge is asked, per
    broken pinned case, whether the case and the probe can both hold, and a
    break no verdict calls irreconcilable first earns a keep-both swing. A
-   broken case can carry no verdict: the judge reads at most
-   `_REDRIVE_CONTEST_TESTS_MAX` cases per group (a bound on its cost and
-   nothing more, so a commit breaking more is not judged at all), a judge
-   call can fail (`error`), and judging can stop before a case. Such a case
-   is unadjudicated, and an unadjudicated break is evidence neither that
-   the test and the item conflict nor that they can both hold, nor that the
-   implementation is hopeless. A break past the bound is not judged in part
-   or in batches across rounds either: with the contest resting only on a
-   verdict that calls a case irreconcilable, an unjudged case decides
-   nothing in any reader, so judging part of it adds no correctness — and
-   off JS/TS, where the facts script reads no case and every judged case is
-   `unsettled` before any call, judging part of it would contest the probe
-   at once, the reading #1383 measured as wrong. So it contests nothing,
+   broken case can carry no verdict yet. Every broken case is to be
+   judged: none is left out because there are many of them. What is
+   bounded is the judge's calls, never which cases it covers. A group
+   newly adjudicates at most `_REDRIVE_CONTEST_TESTS_MAX` of its broken
+   cases (a case newly adjudicated: one this group recorded a verdict for
+   that is not reused, whether the judge answered, failed, or could not be
+   asked); a case whose verdict on every side an earlier group already
+   recorded is read again at no cost (verdicts are keyed by case, form and
+   probe, never by commit). A case past the batch is *pending*: unsettled
+   pending a verdict, nothing recorded for it, and judging goes on to the
+   later cases whose verdicts are already there. The next group that
+   breaks it — typically the keep-both swing, told to keep it — reads the
+   recorded verdicts and newly adjudicates the next batch, so coverage of
+   a break grows group by group while each group's calls stay bounded. The
+   count is read from state (the group's own records), so a resumed group
+   spends no more than the batch; each group records its calls
+   (`contradiction_calls`) and its pending cases (`contradiction_pending`).
+   Measured (#1533, a TypeScript repository on 0.113.451): a round made
+   four items' probes pass and broke 13 pinned cases; under an
+   all-or-nothing bound none was ever judged, so a case the task
+   contradicts could never become task-required (*The run has one
+   task-required set*, below), and its item was driven to keep it until
+   its rounds ran out. A broken case also carries no verdict when a judge
+   call fails (`error`) and when judging stops before it — and an
+   `unsettled` no judge gave is no verdict either: off JS/TS the facts
+   script reads no case, so the case is `unsettled` before any call, and
+   that record says only that nobody was asked. Such a case is
+   unadjudicated, and an unadjudicated break is evidence neither that the
+   test and the item conflict nor that they can both hold, nor that the
+   implementation is hopeless (`_redrive_adjudicated` reads only verdicts
+   a judge answered). An earlier rule read the no-call `unsettled` as a
+   verdict that calls the case irreconcilable, which made judging part of
+   a large break contest the probe at once off JS/TS — the reading #1383
+   measured as wrong — and was why the bound was all or nothing; with the
+   no-call record read as what it is, both go. A no-call `unsettled` is
+   still a question for the intent resolver (*A test the run wrote is
+   judged too*), and its `yes` still settles the case task-required. So an
+   unadjudicated case contests nothing,
    and it withholds nothing: a probe whose open broken cases carry no
    verdict that calls one
    of them irreconcilable gets a keep-both swing for that set of cases,
@@ -21622,14 +21656,18 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    verdict on the run's form never makes the case's base form
    task-required on the tree that ships (`_redrive_task_required_cases`
    reads base-form verdicts only, and so does the run's one task-required
-   set, *The run has one task-required set*). The judge-call cap is the same
-   `_REDRIVE_CONTEST_TESTS_MAX` per group, over base and run-written cases
-   together, and a case over it is unadjudicated, which contests nothing
+   set, *The run has one task-required set*). The batch is the same
+   `_REDRIVE_CONTEST_TESTS_MAX` cases newly adjudicated per group, over base
+   and run-written cases together, and a case past it is pending —
+   unadjudicated until a later group's batch reaches it, contesting nothing
    (*A pinned case no verdict reads is no evidence either way*, above). In
    a keep-both swing (whose notes
    are `keep_both_case`, not
-   `unmet_item`), a run-written case is judged against the swing's probes
-   too; a base case is judged against `unmet_item` probes only, as before.
+   `unmet_item`), every broken case — run-written or base — is judged
+   against the swing's probes too: a verdict is the pair's, whichever note
+   handed the probe, so a case an earlier group judged is read again at no
+   cost, and a case its batch left pending, which the swing was told to
+   keep, is judged in the swing's own batch.
 
    *"Both can hold" does not keep a run-written case against an item.*
    A `both_can_hold` says only that some implementation could pass both,
@@ -21846,6 +21884,48 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    follow-up's licence holds against the base-form closure rule too (*A
    round changes what the test is run against, never the test*): a run's
    case often lives in the base case's own file.
+
+   *A restore is the group's whoever was handed the case.* Which notes a
+   group is handed decides what it is told, never what its commit is
+   measured against. Measured on a target repository's run (leerie
+   0.113.461, issue #1528): four pinned cases had had their two base-form
+   attempts, so they rode along with every later group rather than being
+   driven (*A fix that keeps both, on opus when sonnet could not*). Two
+   later groups, each handed only a solution defect, committed a change
+   that made all four pass in their base form (leerie's own self-check of
+   their original forms passed on it) — a keep-both fix. Only a group
+   handed a `base_form_case` note was measured for restores, so neither
+   got credit: the run-case licence asked about the run's own case
+   "against 0 existing case(s) the task keeps", its follow-up's note named
+   no base case, near tests alone decided the group before any base-form
+   measurement, and the follow-up ran `git revert` on its group's own
+   commit to keep the run's test passing. The given-back tree was the one
+   kept, twice, and it shipped; the run ended `unconverged` on exactly
+   those four cases. So every group's commit is measured against every
+   open base-form case of the run — each case of `base_form_open` no kept
+   attempt fixed (or one a later kept group broke again) and not in the
+   run's task-required set, handed, riding along or neither — and its
+   start is measured over the same files. A case is restored only as rule
+   4 always read it: failing in its base form on the group's start and
+   reported passing on its commit, against the run's base; unmeasured on
+   either is not restored, so nothing is excused that was not measured.
+   Its restores are the group's in every decision that reads them: the
+   rule-4 payment, zero progress, the licence's sides (above), the
+   kept-round decision (below), the trade pairs (*A confirmed probe's
+   reading is the task's to settle*, point 5), and the near-first gate
+   (*A round's near tests go before its worker's merge-check gate when
+   they cost less*). A kept group's restores join their file's `fixed`,
+   so no later group is handed a case already passing, without spending
+   the case's attempt budget, which counts only the rounds it was driven
+   on. And a run-written test never outranks a case its own round
+   restored: the same-round follow-up's commit is measured from the start
+   (above), and when a case the group's commit restored is no longer
+   reported restored there — given back, or unmeasured (recorded as
+   unmeasured, never as a failure: §9) — the follow-up is
+   void and the round rolls back, as one that lost a case it was to keep
+   does (*A run-written case the sides keep is handed back, not a veto*).
+   The follow-up's note names those cases to keep passing; the
+   measurement, not the note, decides.
 
    *A solution defect the latest judgment found outranks a test the run
    wrote.* The same rule has a second kind of side: a solution defect the
@@ -22112,10 +22192,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    as its test wrote it. The group that broke the pinned case is still rolled
    back; the swing is the *next* group's drive from the rolled-back tree, not
    a reprieve for the one that failed. A probe whose broken cases are not all
-   reconcilable by its verdicts — one `unsettled`, or one a verdict leaves a
-   regression — gets no swing and contests at once, the conservative
-   outcome. A broken case with no verdict (past the judge's bound, a failed
-   judge call, judging stopped before it) is no such verdict: it neither
+   reconcilable by its verdicts — one a judge answered `unsettled`, or one a
+   verdict leaves a regression — gets no swing and contests at once, the
+   conservative outcome. A broken case with no verdict (pending past the
+   group's batch, a failed judge call, an `unsettled` no judge gave, judging
+   stopped before it) is no such verdict: it neither
    blocks the swing nor contests, and the swing's `keep_pinned` names every
    open broken case, judged or not (*A pinned case no verdict reads is no
    evidence either way*, above). The verdicts still decide what is open: a
@@ -24829,9 +24910,11 @@ checks and alone decides the round. Its cost is the recorded durations of
 the files it will run, the merge checks' their recorded wall, as above;
 either unknown, or no near stage (a change whose reach is unknown has none),
 leaves the gate first. It decides alone in an acceptance repair round, and
-in a re-drive group (or its run-test follow-up) that carries no base-form
-case: a group that restored one may be kept with a break, so its near tests
-cannot reject it without that measurement. A near test confirmed new under
+in a re-drive group (or its run-test follow-up) whose commit is measured
+against no open base-form case — handed to it, riding along, or neither
+(*A restore is the group's whoever was handed the case*): a group that
+restored one may be kept with a break, so its near tests cannot reject it
+without that measurement. A near test confirmed new under
 B\* then rejects the round before the gate: no merge check is measured and
 nobody is re-asked, and that near verdict is the round's own (kept with the
 round's record, so its verdict and a resume read it and run neither the
@@ -26209,7 +26292,8 @@ subshells, `$(…)` and backticks), and the call is allowed when each one is
 - shell structure that runs no program: a control word, a `for <name> in`
   header, a reader builtin (`echo`, `printf`, `read`, `test`, `[`, `true`,
   `false`, `:`, `shift`, `break`, `continue`, `set --`), a `cd` to a
-  literal path inside the worker's working directory, or an assignment to a
+  literal path inside the worker's working directory, however it is
+  quoted, or an assignment to a
   name that neither the environment holds nor bash gives a meaning (its own
   variables, as its manual lists them: `IFS`, `PATH`, `CDPATH`, … — never
   decided by the name's case) — never a prefix assignment
@@ -26218,6 +26302,23 @@ subshells, `$(…)` and backticks), and the call is allowed when each one is
   `${name:=…}` expansion's, and `[[`, whose arithmetic can assign any
   name, is not a reader builtin. A variable the reader sets is its own
   data; it changes neither what a later command runs nor its environment.
+
+Whether a character is literal is the shell's quoting to say, and the split
+keeps it. The scan removes quotes, as the CLI matches rules on the dequoted
+text, but every character the shell reads literally because it is quoted or
+escaped, where unquoted it would split a word or expand — whitespace, `$`,
+a backtick, `*`, `?`, `[`, `~` — stays marked as quoted through the split,
+and only a rule's match or a path reads the text unmarked. A rule that
+refuses an expansion or a glob — the `cd` target above, a `${name=…}`
+expansion, a falsifier's probe-run word (below) — therefore refuses only one
+the shell would expand: `cd "src/app/[locale]/(app)"` is a literal path,
+`cd src/app/*` is not. Read from the dequoted text alone, a quoted `[` could
+not be told from a glob's, and the rule refused both: about 25 of 378 refused
+read-only calls in nine measurement runs were a `cd` into a quoted path
+holding brackets or parentheses, each a lost turn. Whitespace was the first
+character this was kept for (a quoted argument stays one word); the rest
+follow the same rule, and a deny reads the same unmarked text it always
+read.
 
 Anything else is left to the CLI, which decides as before. A base-tree
 reader's git holding an expansion whose value the command does not state
@@ -27363,6 +27464,35 @@ Left unsettled, a case the task asked to change would end the run
 `unconverged` though either B\* answer ends it `done` (#532, its judge's
 reproduction: a 300 s budget gave `done`, 1 s gave `unconverged`).
 
+*A required item's existing-tests part reads this record too.* "An existing
+test newly fails" is one fact with one definition, whoever reads it: a test ID
+B\* confirmed newly failing on the tree (`test_id_diff.new`), or a pinned case
+this record holds `changed` on that same tree — a case the run's edit to its
+test file hides from the diff, since the tree's own copy passes. A case in
+`task_required` is the task's change, not a regression, so it is in neither.
+The outcome's `existing_behaviour_changed` reason, a required item's
+test-outcome verdict (*A test outcome is the failing-test-ID diff's to
+settle*: an item typed `test_id_diff`, or a mixed item's part typed so) and
+the delivery judge's record of the orchestrator's own results (*Execution-shaped
+items are judged from the run's own records*) all read it: the verdict is
+`unmet` while any such case fails, naming each, and the record carries the
+check's result on the judged tree — its failing cases, or "none", its
+task-required cases as not regressions, and what it did not measure there
+(a file that gave no verdict, a case its B\* confirm left unsettled), so
+"none" is never read as covering those. A record of another tree than the one
+read says nothing about it, the same as a diff of another tree. Every item
+row's test outcome is read again whenever this record is written, as it is
+whenever the diff is, so the last check, on the tree that ships, reaches the
+rows the outcome reads. Measured before it (leerie 0.113.461, issue #1529): on
+the tree that ships, this record held four pinned cases failing in their base
+form, the diff of the same tree had no new ID, and the item "… causes no
+regressions in existing tests" — its "Existing tests do not newly fail" part
+typed `test_id_diff` — read `met`, its judge citing "orchestrator reports no
+newly failing tests". The outcome's separate `existing_behaviour_changed`
+reason named the four cases while the item's verdict read them met: the two
+readers of one fact disagreed, and a run with no other reason left would
+have carried a met no-regression item over failing pinned cases.
+
 **The record is saved before anything consumes it.** The measurement is the
 expensive half of the check: B\* pairs on a whole tree, tens of minutes on a
 large repository. What reads it — the cause classification, its intent
@@ -28129,7 +28259,19 @@ suite on the shipping tree). Measured (a target repository, TypeScript,
 leerie 0.113.282, #1314): 32 of 34 whole-suite runs of the large-suite runs
 were these in-round judgments, and 16 of them (8.3 of 18.5 h) were of
 commits the group then rolled back, 8 of the 10 for a pinned case its own
-tests found in minutes. Its *own defects* are the rows of its residual
+tests found in minutes. Whether the round is rolled back is one decision,
+taken once every other check has read the commit and before the judgment,
+and both read it: the judgment runs only on a commit it keeps, and the
+rollback only on one it does not — never one, then the other. Every route
+into a rollback counts, a break no hand-back reaches as much as the rest:
+pinned cases a passing probe broke that no verdict settles as task-required
+go to the keep-both swing or the contest, both of which roll the round back,
+so they too leave its commit unjudged — and no judgment can turn a commit
+the verdict rejected into a hand-back of its own defects. Measured (a target
+repository, TypeScript, leerie 0.113.450, #1509): two rounds of one run,
+each rolled back for such pinned cases, were each judged first (a whole-PR
+review on opus and the final conformance over about 317 test files, about
+17 min each), the result unused. Its *own defects* are the rows of its residual
 defects that the latest judgment before the round did not report and that a
 commit of the round's (`pre_sha`..HEAD) wrote — the one mechanical
 attribution rule 1 uses (*A defect a kept fix wrote is handed with that
@@ -33968,6 +34110,21 @@ subtask, backed by an expensive oracle run twice. A falsifier still has to
 run the subtask's own tests: a scoped run that leaves them unrun is no
 verdict for the subtask, and the canonical command measures it instead
 (*A subtask's own tests that did not run are no evidence for it*, below).
+
+**The paths a change is read as are the paths its tree holds.** *Designed
+2026-12-31 (#1501).* A diff names what a change removed beside what it left,
+and a removed path is no file to run, read or measure: handed to a scoped
+runner it is an error no round can fix (`pytest tests/test_gone.py` exits
+4, so the subtask's `tests` axis read red on every conformer round after its
+implementer deleted a test file). So the one reader of a tree's changed paths
+returns only the paths its tree still holds, and every command, scoped
+template and own-tests list built from it inherits that without a check of
+its own; the removals are read only where a removed path still means
+something — the coupling of tests to what changed, where a deleted fixture
+is still read by its tests (*A command the task forbids*). Before this,
+each consumer re-checked existence itself (the run-written cases' base
+status, a subtask's own tests, the limit's touched tests, the changed-line
+coverage), and the one that did not was the per-subtask axis.
 
 **A subtask runs the tests it names, even on a runner that can do more.**
 *Designed 2026-11-07.* An impact-analysis runner's `tests` axis runs its direct

@@ -500,14 +500,27 @@ def _judge_world(leerie, tmp_path, monkeypatch, n: int):
     return w, calls, rows, probe
 
 
-def test_the_cap_bounds_run_written_cases_too(leerie, tmp_path, monkeypatch):
-    w, calls, rows, probe = _judge_world(
-        leerie, tmp_path, monkeypatch, leerie._REDRIVE_CONTEST_TESTS_MAX + 1)
+def test_the_batch_bounds_run_written_cases_too(leerie, tmp_path,
+                                               monkeypatch):
+    """A group newly adjudicates at most `_REDRIVE_CONTEST_TESTS_MAX` cases,
+    base and run-written together; the one past its batch is pending and the
+    next group judges it (DESIGN §8 *A pinned case no verdict reads is no
+    evidence either way*, #1533)."""
+    m = leerie._REDRIVE_CONTEST_TESTS_MAX
+    w, calls, rows, probe = _judge_world(leerie, tmp_path, monkeypatch, m + 1)
     rec: dict = {}
     got = asyncio.run(leerie._redrive_task_required(
         w.st, w._caps(), {}, {}, w.staging, rec, rows, {}, rnd=1, gi=0,
         run_probes={0: probe}))
-    assert got == {} and calls == [] and not rec.get("contradiction_verdicts")
+    assert calls.count("contradiction_judge") == m
+    assert sorted(got) == sorted(r["id"] for r in rows[:m])
+    assert rows[m]["id"] not in {v["case"]
+                                 for v in rec["contradiction_verdicts"]}
+    got = asyncio.run(leerie._redrive_task_required(
+        w.st, w._caps(), {}, {}, w.staging, rec, rows, {}, rnd=2, gi=0,
+        run_probes={0: probe}))
+    assert calls.count("contradiction_judge") == m + 1
+    assert sorted(got) == sorted(r["id"] for r in rows)
 
 
 def test_a_swing_probe_judges_a_run_written_case(leerie, tmp_path,

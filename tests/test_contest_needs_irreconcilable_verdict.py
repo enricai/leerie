@@ -30,7 +30,7 @@ from tests.test_shown_probe_contest import HONEST, PIN_REL
 # cleared) applies to every `World` here too.
 from tests.test_shown_probe_contest import _quiet_host  # noqa: F401
 
-N = 11  # one past the judge's bound: nothing is judged in the round
+N = 11  # one past a group's batch; off JS/TS no judge is asked anyway
 
 
 def _case(k: int) -> str:
@@ -56,9 +56,13 @@ def _seed(w, *, verdict: dict | None, driven_keep: list[str]) -> None:
 
 
 def _verdict(status: str, **extra) -> dict:
+    """A verdict the judge answered (its answer fields recorded): an
+    `unsettled` with no call is no verdict (DESIGN §8 *A pinned case no
+    verdict reads is no evidence either way*, #1533)."""
     return {"case": _case(1), "file": PIN_REL, "item_index": 0,
             "probe_test_file": "falsify_probe/test_add_probe.py",
-            "round": 0, "group": 0, "status": status, "key": "k", **extra}
+            "round": 0, "group": 0, "status": status, "key": "k",
+            "mutually_exclusive": status != "both_can_hold", **extra}
 
 
 def test_a_new_case_set_gets_its_own_swing_not_a_contest(
@@ -78,8 +82,11 @@ def test_a_new_case_set_gets_its_own_swing_not_a_contest(
     assert "probe_conflict" not in first
     assert first["keep_both_scheduled"] == [0]
     assert rec["contested_probes"] == []
-    # No judge was asked this round: the only verdict is the seeded one.
-    assert [v["round"] for v in rec["contradiction_verdicts"]] == [0]
+    # No judge answered this round (the facts script reads no Python case,
+    # so the round's records are `unsettled` with no call): the only verdict
+    # is the seeded one.
+    assert [v["round"] for v in rec["contradiction_verdicts"]
+            if leerie._contradiction_answered(v)] == [0]
     [kb] = rec["keep_both_open"]
     assert kb["keep_pinned"] == ALL
     assert kb["key"] == leerie._keep_both_key(0, ALL) != "keep_both:0"
@@ -181,8 +188,10 @@ def test_a_set_is_spent_only_by_a_finished_swing_that_kept_all_of_it(leerie):
 
 def test_contest_rests_only_on_an_irreconcilable_verdict(leerie):
     pinned = [{"id": "f :: a"}, {"id": "f :: b"}]
-    bch = {"item_index": 0, "case": "f :: a", "status": "both_can_hold"}
-    uns = {"item_index": 1, "case": "f :: b", "status": "unsettled"}
+    bch = {"item_index": 0, "case": "f :: a", "status": "both_can_hold",
+           "mutually_exclusive": False}
+    uns = {"item_index": 1, "case": "f :: b", "status": "unsettled",
+           "mutually_exclusive": True}
     rec = {"contradiction_verdicts": [bch, uns]}
     assert leerie._redrive_contest_items(rec, [0, 1, 2], pinned) == [1]
 

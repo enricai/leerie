@@ -293,6 +293,7 @@ class World:
         self.calls: list[dict] = []
         self.edits: list = []
         self.answers: list[dict] = []
+        self.irreconcilable = False
         self.judged: list[str] = []
         self.ruling = judge_answer("deviation")
 
@@ -314,6 +315,14 @@ class World:
         world = self
 
         async def fake_claude_p(**kw):
+            if kw["schema_key"] in ("contradiction_judge",
+                                    "intent_resolver"):
+                # Only a World `irreconcilable` armed asks the judge: the
+                # facts script reads no Python case otherwise.
+                assert world.irreconcilable, kw["schema_key"]
+                return (IRRECONCILABLE
+                        if kw["schema_key"] == "contradiction_judge"
+                        else INTENT_NO)
             if kw["schema_key"] == "probe_objection_judge":
                 # The objection judge (DESIGN §8 *A probe is evidence only
                 # while its failure shows its deviation*): `world.ruling`
@@ -338,6 +347,40 @@ class World:
         return self.st.data["delivery_redrive"]
 
 
+# A contradiction judge's answer that calls the pinned case and the probe
+# irreconcilable without the facts an `exclusive` rests on: `unsettled`, a
+# verdict the judge gave (DESIGN §8 *A pinned case no verdict reads is no
+# evidence either way*). Its quotes verify against PIN_SRC and PROBE_SRC.
+IRRECONCILABLE = {
+    "same_entry_point": True, "same_input_by_meaning": False,
+    "same_observable": True, "mutually_exclusive": True,
+    "needs_new_distinction": False,
+    "evidence": [{"test": "pinned", "quote": "assert add(2, 2) == 0"},
+                 {"test": "independent", "quote": "assert add(2, 3) == 5"}],
+    "explanation": "add cannot both sum and zero equal arguments"}
+# The intent resolver: the task does not ask to change what the case pins.
+INTENT_NO = {"decision": "no.", "answer": "no", "status": "settled",
+             "evidence": [{"source": "task", "quote": TASK,
+                           "locator": "task.md"}]}
+
+
+def _irreconcilable(leerie, monkeypatch, w: "World") -> None:
+    """Arm `w`'s judge to call its broken pinned case irreconcilable, with
+    the facts script's read of a pytest file (its `assert` lines)."""
+    def facts(tree, src, case):
+        text = Path(src).read_text()
+        return {"reach_src": [text], "reads": [], "execs": [], "evals": [],
+                "imports": [], "title": case, "asserts": [
+                    {"start": n, "end": n} for n, ln in
+                    enumerate(text.splitlines(), 1)
+                    if ln.lstrip().startswith("assert ")]}
+
+    async def placed(st, tree, src, rel, case):
+        return facts(tree, src, case)
+    monkeypatch.setattr(leerie, "_probe_case_facts_placed", placed)
+    w.irreconcilable = True
+
+
 def _groups(rec: dict) -> list[dict]:
     """The groups an implementer drove (a member out of rounds is recorded
     `skipped`)."""
@@ -350,6 +393,7 @@ def test_a_probe_that_conflicts_with_an_existing_test_is_contested(
     """N3's shape: the fixer obeys the probe and breaks a case a test the
     base had pins, in a file the run never changed."""
     w = World(leerie, tmp_path)
+    _irreconcilable(leerie, monkeypatch, w)
     w.edits = [lambda w: w.commit({"calc.py": HONEST})]
     rec = w.run(monkeypatch)
     [g] = _groups(rec)
@@ -389,6 +433,7 @@ def test_loosening_the_pinning_test_is_a_conflict_too(
     test so its final form passes. Its base form, run against the commit,
     still fails, so the conflict stands."""
     w = World(leerie, tmp_path)
+    _irreconcilable(leerie, monkeypatch, w)
     w.edits = [lambda w: w.commit({"calc.py": HONEST,
                                    PIN_REL: PIN_LOOSENED})]
     rec = w.run(monkeypatch)
@@ -448,11 +493,13 @@ def test_breaking_a_test_the_run_added_is_a_pinned_case_too(
     a required item (DESIGN §8 *A test the run wrote is judged too*, #502):
     its broken case is a pinned case, read in the form the run wrote at the
     group's start, and goes to the contradiction judge like a base case.
-    Here nothing settles it (a pytest file's facts cannot be read, so the
-    verdict is `unsettled`, and no resolver answers), so the conflict rule
-    stands: rolled back, the probe contested, not driven again. The rule's
+    Here the judge calls it irreconcilable (`unsettled`, a verdict it gave)
+    and the resolver finds the task does not ask to change it, so the
+    conflict rule stands: rolled back, the probe contested, not driven
+    again. The rule's
     other outcomes are `tests/test_redrive_run_written_contradiction.py`."""
     w = World(leerie, tmp_path, pin_added_by_run=True)
+    _irreconcilable(leerie, monkeypatch, w)
     w.edits = [lambda w: w.commit({"calc.py": HONEST}),
                lambda w: w.commit({"calc.py": HONEST + "# again\n"})]
     rec = w.run(monkeypatch)
@@ -525,6 +572,7 @@ def test_the_pr_shows_the_conflict_and_the_objection(
     """The consumer: the run ends, `_record_unmet_evidence` records what is
     still unmet, and the PR's end-state section is rendered from it."""
     w = World(leerie, tmp_path)
+    _irreconcilable(leerie, monkeypatch, w)
     objection = {"probe_test_file": PROBE_REL,
                  "kind": "breaks_existing_test",
                  "reason": "add(2, 2) is pinned to 0"}
@@ -664,6 +712,7 @@ def test_a_suite_probe_that_conflicts_with_an_existing_test_is_contested(
     rolled back and the probe recorded contested; the PR names the suite's
     own command for it."""
     w = World(leerie, tmp_path, via_suite=True)
+    _irreconcilable(leerie, monkeypatch, w)
     w.edits = [lambda w: w.commit({"calc.py": HONEST})]
     rec = w.run(monkeypatch)
     [g] = _groups(rec)

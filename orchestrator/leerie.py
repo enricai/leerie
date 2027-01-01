@@ -37985,11 +37985,30 @@ def _rule_matches(text: str, pattern: str) -> bool:
     return re.fullmatch(rx, text, flags=re.DOTALL) is not None
 
 
-# Stands in for whitespace inside quotes while a command is scanned, so a
-# quoted argument stays ONE word to the prefix strip and the word-suffix
-# search (`PYTEST_ADDOPTS="-x -q" pytest tests/`); turned back into a space
-# before any glob match.
+# A character the shell reads literally because it is quoted or escaped,
+# where unquoted it would split a word or expand, stays marked while a
+# command is scanned (DESIGN §8 *A reader's grant holds in every shape the
+# shell composes it*): whitespace, so a quoted argument stays ONE word to
+# the prefix strip and the word-suffix search (`PYTEST_ADDOPTS="-x -q"
+# pytest tests/`); an expanding character, so a rule refusing an expansion
+# or a glob refuses only one the shell expands (`cd "src/[locale]"` names
+# one directory). `_unquoted` turns each back before any glob match or path.
 _QUOTED_SPACE = "\x00"  # not str.isspace(), unlike the ASCII separators
+_SHELL_EXPANDING = "$`*?[~"
+_QUOTED_STAND_IN = {c: chr(0xE000 + ord(c)) for c in _SHELL_EXPANDING}
+_UNQUOTE_EXPANDING = {ord(v): k for k, v in _QUOTED_STAND_IN.items()}
+_UNQUOTE = {**_UNQUOTE_EXPANDING, ord(_QUOTED_SPACE): " "}
+
+
+def _quoted(ch: str) -> str:
+    """`ch` as the scan keeps it when the shell reads it literally."""
+    return _QUOTED_SPACE if ch.isspace() else _QUOTED_STAND_IN.get(ch, ch)
+
+
+def _unquoted(text: str, *, spaces: bool = True) -> str:
+    """`text` from `_shell_subcommands` with every quoting mark read back;
+    with `spaces` False, quoted whitespace stays `_QUOTED_SPACE`."""
+    return text.translate(_UNQUOTE if spaces else _UNQUOTE_EXPANDING)
 
 
 def _shell_subcommands(cmd: str, *, heredoc_body: bool = False) -> list[str]:
@@ -38002,16 +38021,19 @@ def _shell_subcommands(cmd: str, *, heredoc_body: bool = False) -> list[str]:
     matched both live: it denied `echo "$(pytest tests/)"` (the inner one)
     and `pytest -k "$(cat k)" tests/` (the outer one); the substitution's
     place in the outer text is held by a `$_` word. Quotes are dropped, and
-    whitespace inside them is kept as `_QUOTED_SPACE` so a quoted argument
-    stays one word (an unbalanced quote falls back to plain spaces). Outside
+    a character they make literal that would split or expand is kept marked
+    (`_quoted`; `$` inside double quotes is never literal): whitespace so a
+    quoted argument stays one word, an expanding character so it is not
+    read as an expansion (an unbalanced quote falls back to the unmarked
+    text, `_unquoted`). Outside
     quotes the boundaries are `;`, `|`, `&` (so `&&` and `||` too), newline,
     a subshell's `(`/`)`, and `{`/`}` only as group words (whitespace or the
     string's edge on both sides) -- brace expansion such as `tests/{a,b}.py`
     is part of a word, which is how the CLI read it live. An unclosed
     substitution still contributes its outer command. Inside a
     substitution, while a `case` clause is open, a `)` ends a pattern, not
-    the substitution. A backslash escapes the next character (an escaped
-    blank stays in its word, as `_QUOTED_SPACE`), and a backslash-newline is
+    the substitution. A backslash escapes the next character (kept marked,
+    so an escaped blank stays in its word), and a backslash-newline is
     removed, as bash removes it. Redirections outside quotes (`> f`,
     `2>&1`, `<in`, `> "a b"`) are dropped with their target, unless the
     target holds a substitution, which runs and is scanned. Whitespace is
@@ -38079,7 +38101,7 @@ def _shell_subcommands(cmd: str, *, heredoc_body: bool = False) -> list[str]:
             if ch == "'":
                 quote = None
             else:
-                buf.append(_QUOTED_SPACE if ch.isspace() else ch)
+                buf.append(_quoted(ch))
             i += 1
             continue
         if quote == '"':
@@ -38087,14 +38109,14 @@ def _shell_subcommands(cmd: str, *, heredoc_body: bool = False) -> list[str]:
                 quote = None
             elif ch == "\\" and i + 1 < n:
                 i += 1
-                buf.append(s[i])
+                buf.append(_QUOTED_STAND_IN.get(s[i], s[i]))
             elif s.startswith("$(", i) or ch == "`":
                 if s.startswith("$((", i):
                     expans.append(["))", 0, len(subst) + 1, i + 2])
                 open_subst(")" if ch == "$" else "`", 2 if ch == "$" else 1)
                 continue
             else:
-                buf.append(_QUOTED_SPACE if ch.isspace() else ch)
+                buf.append(ch if ch == "$" else _quoted(ch))
             i += 1
             continue
         if heredoc_body and not subst:
@@ -38119,7 +38141,7 @@ def _shell_subcommands(cmd: str, *, heredoc_body: bool = False) -> list[str]:
             # `pytest`).
             nxt = s[i + 1]
             if nxt != "\n":
-                buf.append(_QUOTED_SPACE if nxt.isspace() else nxt)
+                buf.append(_quoted(nxt))
             i += 2
             continue
         # Expansions in which `<<` is a shift or a pattern, never a
@@ -38236,8 +38258,8 @@ def _shell_subcommands(cmd: str, *, heredoc_body: bool = False) -> list[str]:
     if quote is not None:
         # An unbalanced quote (an apostrophe in a comment or here-doc the
         # scan does not model) must not glue everything after it into one
-        # word: fall back to plain spaces, as before quoted spaces existed.
-        segs = [x.replace(_QUOTED_SPACE, " ") for x in segs]
+        # word: fall back to the unmarked text.
+        segs = [_unquoted(x) for x in segs]
     out = [seg for seg in (" ".join(x.split()) for x in segs) if seg]
     if heredoc_body:
         out = [seg for seg in out if seg != "$_"]
@@ -38355,12 +38377,12 @@ def _denied_by_full_suite_rules(cmd: str, patterns: list[str], *,
     for seg in _shell_subcommands(cmd):
         if anchored:
             # Quoted text stays quoted: the CLI ran `"pytest tests/"`.
-            starts = [_strip_command_prefixes(seg)]
+            starts = [_strip_command_prefixes(_unquoted(seg, spaces=False))]
         else:
             # Unanchored, a quoted span reads as words again, so a declared
             # paraphrase (`Run "pytest tests/" to verify`) is still stripped.
             words = seg.split()
-            starts = [" ".join(words[i:]).replace(_QUOTED_SPACE, " ")
+            starts = [_unquoted(" ".join(words[i:]))
                       for i in range(len(words))]
         if any(_rule_matches(c, p) for c in starts for p in patterns):
             return True
@@ -38721,7 +38743,7 @@ def _forbidden_argvs_env(cmd: str, depth: int = 0, keep_xargs: bool = False,
     nested shell's are still over-read."""
     if depth > _FORBID_MAX_DEPTH or not isinstance(cmd, str):
         return []
-    argvs = [[w.replace(_QUOTED_SPACE, " ") for w in seg.split()]
+    argvs = [[_unquoted(w) for w in seg.split()]
              for seg in _shell_subcommands(cmd)]
     shared = set(env)
     if environ is not None:
@@ -41502,8 +41524,11 @@ def _reader_command_granted(command: object, reader: Mapping, *,
         if not segs:
             return False
         for seg in segs:
-            words = [w.replace(_QUOTED_SPACE, " ") for w in seg.split()]
-            if any(_READER_EXPANSION_ASSIGN.search(w) for w in words):
+            # The expansion checks read `raw`, quoting marks kept: a quoted
+            # `$` or glob character is literal (`_quoted`).
+            raw = seg.split()
+            words = [_unquoted(w) for w in raw]
+            if any(_READER_EXPANSION_ASSIGN.search(w) for w in raw):
                 return False
             while words and words[0] in READER_CONTROL_WORDS:
                 words = words[1:]
@@ -41517,7 +41542,7 @@ def _reader_command_granted(command: object, reader: Mapping, *,
                         and (len(words) == 2 or words[2] == "in")):
                     return False
                 continue
-            if runs is not None and runs(words, cur):
+            if runs is not None and runs(raw[len(raw) - len(words):], cur):
                 continue
             assigned = False
             while words and _READER_ASSIGN.match(words[0]):
@@ -41539,7 +41564,8 @@ def _reader_command_granted(command: object, reader: Mapping, *,
                 # A prefix assignment reaches the program's environment.
                 return False
             if head == "cd":
-                if len(words) != 2 or any(c in words[1] for c in "$`~*?["):
+                if len(words) != 2 or any(c in raw[-1]
+                                          for c in _SHELL_EXPANDING):
                     return False
                 to = os.path.realpath(os.path.join(cur, words[1]))
                 if to != root_r and not to.startswith(root_r + os.sep):
@@ -41568,9 +41594,6 @@ FALSIFIER_SHELL_READS = (
     "git diff *", "git show *", "git log *", "git status *",
     "git ls-files *", "git grep *", "ls *", "cat *", "head *", "tail *",
     "wc *", "grep *", "rg *", "pwd", "echo *", "file *", "stat *")
-# A word a probe run may not hold: an expansion, a substitution's stand-in
-# (`$_`), a glob or a home reference — what it names is not read here.
-_PROBE_RUN_UNREAD_CHARS = frozenset("$`*?[~")
 # What the notice and the deny reason show in place of each placeholder.
 _PROBE_RUN_FORM_SHOWN = {
     "{files}": "<your probe file>", "{test_files}": "<your probe file>",
@@ -41673,8 +41696,9 @@ def _names_tracked_test(lane: Path, rel: str, globs: list[str]) -> bool:
 
 def _probe_run_granted(words: list[str], shell: Mapping, *, root: str,
                        cwd: str) -> bool:
-    """Whether the command `words` (one subcommand, run in `cwd` in the
-    checkout `root`) is a probe run the falsifier's shell grants (DESIGN §8
+    """Whether the command `words` (one subcommand as `_shell_subcommands`
+    gives it, quoting marks kept; run in `cwd` in the checkout `root`) is a
+    probe run the falsifier's shell grants (DESIGN §8
     *A falsifier's shell runs its probe and reads*): one of `shell["runs"]`'
     templates, its words first (after only its environment's
     assignments), naming at least one file that run may run — its `files`
@@ -41684,8 +41708,11 @@ def _probe_run_granted(words: list[str], shell: Mapping, *, root: str,
     template's own, an option or an option's value; no word unread here;
     no word naming a tracked file or a directory holding a tracked test
     file. Mechanical strings only."""
-    if any(c in w for w in words for c in _PROBE_RUN_UNREAD_CHARS):
+    # An expansion, a substitution's stand-in (`$_`), a glob or a home
+    # reference the shell would expand: what it names is not read here.
+    if any(c in w for w in words for c in _SHELL_EXPANDING):
         return False
+    words = [_unquoted(w) for w in words]
     lane = Path(os.path.realpath(root))
     globs = [g for g in shell.get("globs") or [] if isinstance(g, str)]
     created: list[str] | None = None
@@ -42052,7 +42079,7 @@ def _reader_literal_values(command: str) -> dict[str, set[str] | None]:
         # Another field separator splits a stated value where this cannot.
         return {}
     for seg in _shell_subcommands(command):
-        words = [w.replace(_QUOTED_SPACE, " ") for w in seg.split()]
+        words = [_unquoted(w) for w in seg.split()]
         while words and words[0] in READER_CONTROL_WORDS:
             words = words[1:]
         if words[:1] == ["for"] and len(words) >= 2:
@@ -42080,7 +42107,7 @@ def _reader_literal_values(command: str) -> dict[str, set[str] | None]:
         return {}
     # A name set any other way (`read f`, `export f=…`, `f+=…`, `${f:=…}`)
     # is a word of its own, or the head of one, beyond those counted above.
-    words = [w.replace(_QUOTED_SPACE, " ") for seg in
+    words = [_unquoted(w) for seg in
              _shell_subcommands(command) for w in seg.split()]
     for name in list(out):
         own = re.compile(re.escape(name) + r"(?:\+?=|\[|$)")
@@ -57722,8 +57749,17 @@ def _infer_build_lint_test(repo_root: Path,
     return {ax: (found.get(ax) or "") for ax in ("build", "lint", "test")}
 
 
-async def _changed_files(tree: str, base_ref: str) -> list[str]:
-    """Paths this worktree changed relative to `base_ref`.
+async def _changed_files(tree: str, base_ref: str, *,
+                         deleted: bool = False) -> list[str]:
+    """Paths this worktree changed relative to `base_ref` that its tree
+    still holds; with `deleted`, the paths it removed too.
+
+    A removed path is no file to run, read or measure: a scoped runner
+    handed one fails (`pytest tests/test_gone.py` exits 4) in a way no round
+    can fix, so every consumer reads the paths the tree holds, and only the
+    coupling of tests to what changed asks for the removals (a deleted
+    fixture is still read by its tests). DESIGN §9 *The paths a change is
+    read as are the paths its tree holds*.
 
     `-z` rather than newline splitting: git C-quotes any path containing a
     space or a non-ASCII byte in its default output, so `splitlines()` hands
@@ -57736,6 +57772,7 @@ async def _changed_files(tree: str, base_ref: str) -> list[str]:
     happens only at a wave boundary, so `<run_branch>..HEAD` is the subtask's
     own diff in every wave."""
     r = await _run_proc(["git", *_tree_git_args(tree), "diff", "-z", "--name-only",
+                        *(() if deleted else ("--diff-filter=d",)),
                         f"{base_ref}..HEAD"], cwd=tree)
     if r.returncode != 0:
         return []
@@ -60550,19 +60587,6 @@ def _axis_no_test_result(ax: dict | None) -> bool:
     return _axis_launch_failed(ax) or _axis_no_test_ran(ax)
 
 
-def _own_test_files(changed: Iterable[str], tree: str | Path,
-                    test_globs: list[str] | None) -> list[str]:
-    """A subtask's own tests: its changed files that are test-shaped
-    (`_is_test_file`) and still a regular file in `tree`, reached without
-    following a link (DESIGN §6 *Leerie never reads through a path confined
-    code shaped*), sorted (DESIGN §9 *A subtask's own tests that did not
-    run are no evidence for it*)."""
-    root = Path(str(tree))
-    return sorted({f for f in changed
-                   if _is_test_file(f, test_globs)
-                   and _regular_file_beneath(root, root / f)})
-
-
 def _own_tests_verdict(res: dict, own: list[str],
                        cases: list[dict] | None) -> dict:
     """`res`, a measured `tests` result, with `own_tests` recorded: `own`
@@ -61175,7 +61199,7 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
     # The tests this subtask added or changed: a tests run is evidence for
     # it only if they ran (DESIGN §9 *A subtask's own tests that did not
     # run are no evidence for it*).
-    own_tests = _own_test_files(changed, worktree, test_globs)
+    own_tests = sorted({f for f in changed if _is_test_file(f, test_globs)})
     subtask_axes, blt_scope = _select_subtask_axes(
         blt, resolve_blt_scoped(repo_root), changed, run_branch,
         scoped_mode, test_globs,
@@ -65721,7 +65745,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     ends with a verdict or times out adds its own (DESIGN §9 *A
     measurement's budget is its own command's recorded time*).
 
-    `own_tests`, a subtask's own test files (`_own_test_files`): the `tests`
+    `own_tests`, a subtask's own test files (its changed test files): the `tests`
     run asks for its report and records `own_tests` — those files and which
     of them the report lists with no executed case (None with no report).
     Any such file makes the result unmeasured, `own_tests_not_executed`,
@@ -66391,7 +66415,8 @@ async def _scoped_test_replacement(tree: str, st: "State", canonical: str,
         return _unmeasured(kind, f"not run: {because} and {why}")
 
     head = await _branch_head_sha(tree)
-    changed = await _changed_files(tree, base)
+    # The removed paths too: a deleted fixture still couples its readers.
+    changed = await _changed_files(tree, base, deleted=True)
     globs = resolve_test_file_globs(st.repo_root)
     # Read at `head` in the tree's own repository — the run's (DESIGN §6
     # *The run's own repository*), never the user's. The tests of what
@@ -66404,9 +66429,8 @@ async def _scoped_test_replacement(tree: str, st: "State", canonical: str,
         # Only what the limit lets run: the test files the run added or
         # changed, never widened to "be safe" — every other coupled file is
         # `not_run` below.
-        tests = sorted(c for c in changed
-                       if _is_test_case_file(c, globs)
-                       and (Path(tree) / c).is_file())
+        tests = sorted(c for c in await _changed_files(tree, base)
+                       if _is_test_case_file(c, globs))
         if not tests:
             return _gap("forbidden_no_touched_tests",
                         "the run added or touched no test file, and the "
@@ -77629,7 +77653,10 @@ def _orchestrator_results_digest(st: "State",
     """The orchestrator's OWN results for the executed-commands record
     (DESIGN §8 *Execution-shaped items are judged from the run's own
     records*): the final-tree build/lint/test axes it measured, the test IDs
-    B* confirmed newly failing, and each held-out acceptance set's result
+    B* confirmed newly failing, the existing-behaviour check's pinned cases
+    failing in their base form and those the task requires breaking
+    (`_existing_behaviour_digest_lines`, #1529), and each held-out
+    acceptance set's result
     on `tree`'s HEAD, from every measurement recorded on that commit,
     whichever phase took it (`_acceptance_digest_lines`; #1478) — a
     held-back set's verdict alone, never its files or case
@@ -77702,6 +77729,8 @@ def _orchestrator_results_digest(st: "State",
                     "test(s) failing on every base rerun too (pre-existing, "
                     "not this run's): " + "; ".join(pre[:10])
                     + (f" (+{len(pre) - 10} more)" if len(pre) > 10 else ""))
+        lines += _existing_behaviour_digest_lines(
+            holder.get("existing_behaviour"), head_tree, where)
     # Every repository's held-out results on its own staging HEAD (the tree
     # it ships), each looked up with that repository bound: a result's key
     # names the channel its repository's sets run through.
@@ -77716,6 +77745,62 @@ def _orchestrator_results_digest(st: "State",
                 _head_identity(_staging_path(st.run_dir, alias))[0],
                 f"{alias}/")
     return "\n".join(lines)
+
+
+def _existing_behaviour_digest_lines(rec: object, head_tree: str,
+                                     where: str) -> list[str]:
+    """`_orchestrator_results_digest`'s lines for one repository's
+    existing-behaviour record, while it is of `head_tree` and did not raise
+    (DESIGN §8 *What an existing test pins on the base holds on the tree
+    that ships*, #1529): the pinned cases failing in their base form, or
+    "none" — an existing test newly failing that the failing-test-ID diff
+    cannot see when the run edited the test — then the cases the task
+    requires breaking, as not regressions, then what it did not measure."""
+    if (not isinstance(rec, dict) or not head_tree or rec.get("error")
+            or rec.get("tree_sha") != head_tree):
+        return []
+
+    def shown(rows: list[dict]) -> str:
+        names = [str(r.get("id")) if not r.get("file")
+                 or str(r["file"]) in str(r.get("id"))
+                 else f"{r['file']}: {r.get('id')}"
+                 for r in rows[:_BASE_FORM_SHOWN]]
+        more = len(rows) - len(names)
+        return "; ".join(n[:200] for n in names) + (
+            f" (+{more} more)" if more > 0 else "")
+    head = f"[orchestrator existing-behaviour base-form check{where}]"
+    changed = [r for r in rec.get("changed") or [] if isinstance(r, dict)]
+    lines = [f"{head} pinned cases failing when the base's own test file "
+             "runs against the final tree: "
+             + (shown(changed) if changed else "none")]
+    excused = [r for r in rec.get("task_required") or []
+               if isinstance(r, dict)]
+    if excused:
+        lines.append(f"{head} {len(excused)} case(s) the task requires "
+                     "breaking (judged against the task): not a regression: "
+                     + shown(excused))
+    # What the check did not measure, so "none" above is never read as
+    # covering it; a file whose run the task forbids is the task's own
+    # constraint, not a gap (`_repo_behaviour_unmeasured`).
+    forbidden = rec.get("forbidden_by_task")
+    barred = ({str(x) for x in forbidden.get("files") or []}
+              if isinstance(forbidden, dict) else set())
+    files = [str(x) for x in [*(rec.get("unmeasured") or []),
+                              *(rec.get("unsupported") or [])]
+             if str(x) not in barred]
+    cases = [str(x) for x in rec.get("unsettled") or []]
+    gaps = [f"{len(xs)} {what} ("
+            + "; ".join(x[:200] for x in xs[:_BASE_FORM_SHOWN])
+            + (f" (+{len(xs) - _BASE_FORM_SHOWN} more)"
+               if len(xs) > _BASE_FORM_SHOWN else "") + ")"
+            for xs, what in ((files, "file(s) gave no verdict"),
+                             (cases, "case(s) not settled within the B* "
+                                     "budget"))
+            if xs]
+    if gaps:
+        lines.append(f"{head} not measured on the final tree: "
+                     + "; ".join(gaps))
+    return lines
 
 
 def _acceptance_digest_lines(st: "State", acc: object, head_sha: str,
@@ -78212,7 +78297,10 @@ def _test_outcome_verdict(st: "State",
     moved since, or a candidate B* left unsettled (`no_verdict`,
     `resource_affected`, `budget_short_unsettled`, budget exhausted, base
     unavailable). A candidate the budget alone kept short with at least
-    one finished pair is `new`, so unmet (DESIGN §9 step 4).
+    one finished pair is `new`, so unmet (DESIGN §9 step 4). A pinned case
+    the existing-behaviour record holds `changed` on this tree is an
+    existing test newly failing too: `unmet`, named in `base_form` and
+    `reason` (`_test_outcome_verdict_of`, #1529).
 
     At several repositories the item is of the whole change: every
     repository's diff (`_repo_record`) is read on its own tree, `tree_sha`
@@ -78220,16 +78308,26 @@ def _test_outcome_verdict(st: "State",
     repository; met only when every one is; else unknown, each reason
     naming its repository."""
     if not _multi_repo():
+        rec = _repo_record(st.data)
         return _test_outcome_verdict_of(
-            _repo_record(st.data).get("test_id_diff"),
-            tree_sha if not isinstance(tree_sha, Mapping) else None)
+            rec.get("test_id_diff"),
+            tree_sha if not isinstance(tree_sha, Mapping) else None,
+            rec.get("existing_behaviour"))
     trees = tree_sha if isinstance(tree_sha, Mapping) else {}
+    holders = st.data.get("repos") or {}
     each = {a: _test_outcome_verdict_of(
-        ((st.data.get("repos") or {}).get(a) or {}).get("test_id_diff"),
-        trees.get(a)) for a in _repo_aliases()}
+        (holders.get(a) or {}).get("test_id_diff"), trees.get(a),
+        (holders.get(a) or {}).get("existing_behaviour"))
+        for a in _repo_aliases()}
     new = [_shown_path(x, a) for a, v in each.items() for x in v["new"]]
-    if new:
-        return {"verdict": "unmet", "new": new, "reason": ""}
+    base_form = [_shown_path(x, a) for a, v in each.items()
+                 for x in v.get("base_form") or []]
+    if new or base_form:
+        return {"verdict": "unmet", "new": new,
+                **({"base_form": base_form} if base_form else {}),
+                "reason": "; ".join(f"{a}: {v['reason']}"
+                                    for a, v in each.items()
+                                    if v.get("base_form"))}
     unknown = [f"{a}: {v['reason']}" for a, v in each.items()
                if v["verdict"] == "unknown"]
     if unknown:
@@ -78237,14 +78335,29 @@ def _test_outcome_verdict(st: "State",
     return {"verdict": "met", "new": [], "reason": ""}
 
 
-def _test_outcome_verdict_of(diff: object, tree_sha: str | None) -> dict:
-    """`_test_outcome_verdict` of one repository's diff `diff`."""
+def _test_outcome_verdict_of(diff: object, tree_sha: str | None,
+                             behaviour: object = None) -> dict:
+    """`_test_outcome_verdict` of one repository's diff `diff` and its
+    existing-behaviour record `behaviour`: a pinned case the record holds
+    `changed` on `tree_sha` is an existing test newly failing, as a new ID
+    is (DESIGN §8 *What an existing test pins on the base holds on the tree
+    that ships*, #1529) — `unmet`, its case IDs in `base_form`, a key
+    present only then."""
+    changed = ([r for r in behaviour.get("changed") or []
+                if isinstance(r, dict)]
+               if isinstance(behaviour, dict) and tree_sha
+               and behaviour.get("tree_sha") == tree_sha
+               and not behaviour.get("error") else [])
+    base_form = [str(r.get("id")) for r in changed]
+    new = ([str(x) for x in diff.get("new") or []]
+           if isinstance(diff, dict) else [])
+    if new or base_form:
+        return {"verdict": "unmet", "new": new,
+                **({"base_form": base_form} if base_form else {}),
+                "reason": _base_form_reason(changed) if changed else ""}
     if not isinstance(diff, dict):
         return {"verdict": "unknown", "new": [],
                 "reason": "no failing-test-ID diff was recorded"}
-    new = [str(x) for x in diff.get("new") or []]
-    if new:
-        return {"verdict": "unmet", "new": new, "reason": ""}
     reason = _test_outcome_unknown_reason(diff, tree_sha)
     if reason:
         return {"verdict": "unknown", "new": [], "reason": reason}
@@ -78257,10 +78370,13 @@ def _met_except_reason(parts: list[str], part: dict) -> str:
     `met except: <parts>, <verdict> — <why>`."""
     why = str(part.get("reason") or "")
     if part.get("verdict") == "unmet":
+        # The new IDs, then the base-form cases' reason, when either is.
         new = [str(x) for x in part.get("new") or []]
-        why = ("new failing test(s) confirmed against the base: "
-               + ", ".join(new[:5])
-               + (f" (+{len(new) - 5} more)" if len(new) > 5 else ""))
+        why = "; ".join(x for x in (
+            ("new failing test(s) confirmed against the base: "
+             + ", ".join(new[:5])
+             + (f" (+{len(new) - 5} more)" if len(new) > 5 else ""))
+            if new else "", why) if x)
     return (f"met except: {'; '.join(parts)}, {part.get('verdict')}"
             + (f" — {why}" if why else ""))
 
@@ -103038,19 +103154,48 @@ def _redrive_set_sides(before: dict, after: dict,
     return out
 
 
-# The most pinned cases a re-drive group's break is judged on: a bound on the
-# contradiction judge's calls, never a verdict.
+# The most pinned cases one re-drive group newly adjudicates: a bound on the
+# contradiction judge's calls, never on which cases are read and never a
+# verdict (`_redrive_task_required`). It also bounds the set sides a group's
+# run-written cases are judged against, and the run-written cases the
+# intent resolver's licence questions take (`_redrive_break_judged`).
 _REDRIVE_CONTEST_TESTS_MAX = 10
 
 
 def _redrive_break_judged(pinned: list[dict]) -> bool:
-    """Whether a group's broken pinned cases are few enough for the
-    contradiction judge to read (`_REDRIVE_CONTEST_TESTS_MAX`, base and
-    run-written together). One past the bound is not adjudicated: no
-    evidence either way, it contests nothing and withholds no keep-both
-    swing (DESIGN §8 *A pinned case no verdict reads is no evidence either
-    way*)."""
+    """Whether a group's run-written cases are few enough for the intent
+    resolver's licence questions (`_redrive_judged_run_cases`,
+    `_redrive_kept_run_undecided`): at most `_REDRIVE_CONTEST_TESTS_MAX`.
+    The contradiction judge reads every broken case, in batches
+    (`_redrive_task_required`)."""
     return len(pinned) <= _REDRIVE_CONTEST_TESTS_MAX
+
+
+def _redrive_newly_judged(rec: dict, rnd: int, gi: int) -> set[str]:
+    """The cases re-drive group `gi` of round `rnd` newly adjudicated: those
+    of its own `contradiction_verdicts` records (`round`, `group`) that are
+    not reused (`reused_from`) — answered, failed, or recorded unsettled
+    with no call. Its batch (`_REDRIVE_CONTEST_TESTS_MAX`) is spent on these,
+    read from state so a resumed group spends no more (DESIGN §8 *A pinned
+    case no verdict reads is no evidence either way*)."""
+    return {str(v.get("case")) for v in rec.get("contradiction_verdicts")
+            or [] if isinstance(v, dict) and v.get("round") == rnd
+            and v.get("group") == gi and "reused_from" not in v}
+
+
+def _contradiction_answered(v: dict) -> bool:
+    """Whether a judge answered a contradiction verdict: it carries the
+    judge's answer (`mutually_exclusive`, recorded only after a call
+    returns). A failed call (`error`) and an `unsettled` recorded with no
+    call — a side's source or facts unreadable — are no verdict (DESIGN §8
+    *A pinned case no verdict reads is no evidence either way*)."""
+    return "mutually_exclusive" in v and not v.get("error")
+
+
+def _contradiction_called(v: dict) -> bool:
+    """Whether a contradiction verdict's record asked the judge: answered,
+    or an attempt that failed (`error`)."""
+    return _contradiction_answered(v) or bool(v.get("error"))
 
 
 def _falsifier_probe_set(item_index: int, dir_: str, rel: str, *,
@@ -103509,9 +103654,10 @@ def _redrive_base_form_flip_trades(rec: dict, ge: dict, rnd: int, gi: int,
                                    suite: dict | None) -> list[dict]:
     """The base-form trades of rolled-back group `(rnd, gi)` (DESIGN §8 *A
     confirmed probe's reading is the task's to settle*, point 5; #1521):
-    each case it restored (`ge["base_form_fixed"]`) that one of its
-    base-form attempts carried (`rec["base_form_driven"]`, the attempt's
-    round and group), against each probe its commit flipped (`flipped`,
+    each case it restored (`ge["base_form_fixed"]`, measured whatever it was
+    handed: *A restore is the group's whoever was handed the case*, #1528),
+    its file its `base_form_open` note's, against each probe its commit
+    flipped (`flipped`,
     item -> samples) whose `_redrive_probe_key` is a `falsifier:` key —
     `{case, file, item_index, probe_key, case_id, probe, round, group}`,
     `probe` the flipped sample as a fixer may be shown it
@@ -103519,12 +103665,10 @@ def _redrive_base_form_flip_trades(rec: dict, ge: dict, rnd: int, gi: int,
     item and key."""
     restored = set(ge.get("base_form_fixed") or [])
     cases: dict[str, str] = {}
-    for d in (rec.get("base_form_driven") or {}).values():
-        for a in d.get("attempts") or []:
-            if (a.get("round"), a.get("group")) == (rnd, gi):
-                for c in a.get("cases") or []:
-                    if c in restored:
-                        cases.setdefault(str(c), str(d.get("file") or ""))
+    for n in rec.get("base_form_open") or []:
+        for c in n.get("cases") or []:
+            if c in restored:
+                cases.setdefault(str(c), str(n.get("file") or ""))
     out: dict[tuple[str, int, str], dict] = {}
     for i, smps in flipped.items():
         for smp in smps:
@@ -104153,7 +104297,8 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
                                  efforts: dict, staging: Path, rec: dict, *,
                                  base: str, case: dict,
                                  item_index: int | None, probe: dict,
-                                 rnd: int, gi: int) -> dict:
+                                 rnd: int, gi: int,
+                                 fresh: bool = True) -> dict | None:
     """One `contradiction_judge` verdict on a pinned case (`{id, file}`)
     against item `item_index`'s shown probe (`{dir, file, case_name}`) — or,
     with `item_index` None, against a shown held-out set case the group's
@@ -104183,7 +104328,13 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
     its verdict records `form` and `rev`, and its `key` is over that text,
     so it is reused while the text is unchanged and never stands for
     another form (DESIGN §8 *A test the run wrote is judged too*). A set
-    side's key also covers its case: a set file holds several."""
+    side's key also covers its case: a set file holds several.
+
+    `fresh=False`: the group's batch is spent (`_redrive_task_required`),
+    so only an answer already recorded is read — the item's own, else one
+    reused as above — and None when there is none, with no record and no
+    call: the case is pending (DESIGN §8 *A pinned case no verdict reads is
+    no evidence either way*)."""
     rel, prel = str(case.get("file") or ""), str(probe.get("file") or "")
     set_case = str(probe.get("set_case") or "")
     run = case.get("form") == "run" and bool(case.get("rev"))
@@ -104204,6 +104355,8 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
     except OSError:
         probe_src = None
     if pinned_src is None or probe_src is None:
+        if not fresh:
+            return None
         out["failures"] = [("the run's test file at the group's start"
                             if run else "the pinned file at the base")
                            + " or the probe is unreadable"]
@@ -104231,6 +104384,8 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
                               for k in ("item_index", "round", "group")}
         verdicts.append(out)
         return out
+    if not fresh:
+        return None
     g = await _off_loop(_js_source_graph, repo, at)
     code = {r: g["src"][r] for r in _contradiction_code_files(
         g, [(rel, pinned_src), (prel, probe_src)]) if r in g.get("src", {})}
@@ -104334,11 +104489,16 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
     `both_can_hold` verdict the rest are judged too, so a later case some
     verdict settles task-required is left out of the keep-both swing's
     cases to keep (`_redrive_keep_both_schedule`; DESIGN §8 *A keep-both
-    swing before a reconcilable probe is contested*). Cases
-    `_redrive_break_judged` refuses (more than
-    `_REDRIVE_CONTEST_TESTS_MAX`, base and run-written together) are not
-    judged: unadjudicated, they contest nothing and block no swing (DESIGN
-    §8 *A pinned case no verdict reads is no evidence either way*). A case
+    swing before a reconcilable probe is contested*). Every case is read,
+    however many: what is bounded is the judge's calls — the group newly
+    adjudicates at most `_REDRIVE_CONTEST_TESTS_MAX` cases, base and
+    run-written together (`_redrive_newly_judged`, read from state) — and a
+    case past that batch is asked only for a verdict already recorded
+    (`fresh=False`); with none on any side it is pending, unadjudicated: it
+    neither settles nor ends the judging, contests nothing and blocks no
+    swing, and a later group that breaks it judges it in its own batch
+    (DESIGN §8 *A pinned case no verdict reads is no evidence either
+    way*). A case
     of a test the run wrote (`form: run`) is judged against `run_probes`
     when given (the group's
     keep-both probes too), a base case against `probes` only; a case with
@@ -104352,14 +104512,17 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
     sides = list(set_sides)
     if len(sides) > _REDRIVE_CONTEST_TESTS_MAX:
         sides = []
-    if (not pinned or not (probes or run_probes or sides) or not base
-            or not _redrive_break_judged(pinned)):
+    if not pinned or not (probes or run_probes or sides) or not base:
         return {}
     out: dict[str, dict] = {}
     all_reconcilable = True
     for case in pinned:
         got = None
         reconcilable = False
+        cid = str(case.get("id"))
+        batch = _redrive_newly_judged(rec, rnd, gi)
+        fresh = cid in batch or len(batch) < _REDRIVE_CONTEST_TESTS_MAX
+        read = False
         run = case.get("form") == "run"
         ps = run_probes if run and run_probes is not None else probes
         against = ([(i, ps[i]) for i in sorted(ps)]
@@ -104367,7 +104530,11 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
         for i, side in against:
             v = await _contradiction_verdict(
                 st, caps, models, efforts, staging, rec, base=base,
-                case=case, item_index=i, probe=side, rnd=rnd, gi=gi)
+                case=case, item_index=i, probe=side, rnd=rnd, gi=gi,
+                fresh=fresh)
+            if v is None:
+                continue
+            read = True
             log(f"  delivery re-drive r{rnd} g{gi}: contradiction judge on "
                 f"{case.get('id')} vs "
                 + (f"item {i}'s probe" if i is not None
@@ -104384,6 +104551,11 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
             if _contradiction_rule(v) == "task_required":
                 got = v
                 break
+        if got is None and not read and not fresh and against:
+            log(f"  delivery re-drive r{rnd} g{gi}: {cid} pending — the "
+                f"group's batch of {_REDRIVE_CONTEST_TESTS_MAX} newly "
+                "judged case(s) is spent; a later group judges it")
+            continue
         all_reconcilable = all_reconcilable and reconcilable
         if got is None:
             if not all_reconcilable:
@@ -105262,6 +105434,7 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
                                    base_cases: list[str] | None = None,
                                    defects: list[str] | None = None,
                                    keep: list[str] | None = None,
+                                   restored: Iterable[str] | None = None,
                                    near_first: Callable[[], Awaitable[
                                        dict | None]] | None = None
                                    ) -> str | None:
@@ -105276,7 +105449,12 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
     `keep` names the cases of those it is to keep passing as they assert,
     each of which must be reported passed on its commit
     (`_redrive_kept_run_cases`; *A run-written case the sides keep is
-    handed back, not a veto*). Recorded in
+    handed back, not a veto*). `restored`: the cases of existing tests the
+    group's commit restored in their base form; those no licence names as a
+    side are named in the note to keep passing — the caller's measurement
+    of the follow-up's commit, not the note, voids one that gives a case
+    back (*A restore is the group's whoever was handed the case*, #1528).
+    Recorded in
     `ge["run_test_change"]`. Returns staging's new head for the caller to
     measure from the start, or None: no new commit (the cases stay new
     failures), or a void follow-up (`void`: it left its tree unclean, or
@@ -105299,10 +105477,18 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
            + (f" ({len(keep)} to keep as they assert)" if keep else "")
            if base_cases or defects else "are task-required")
         + " — the implementer changes them in this round")
+    text = (note if note is not None else
+            _redrive_run_test_note(licensed, files, items))
+    also = sorted({str(c) for c in restored or ()} - set(base_cases or ()))
+    if also:
+        rec_["restored_kept"] = also
+        text += ("\nYour commit also made these existing test cases — tests "
+                 "the repository had at the run's base — pass again as the "
+                 "base wrote them; keep every one of them passing, and do "
+                 "not revert the commit that did it:\n"
+                 + "\n".join(f"  - `{c}`" for c in also))
     rec_["implementer"] = await _redrive_drive(
-        leerie_dir, st, caps, models, staging, members,
-        note if note is not None else
-        _redrive_run_test_note(licensed, files, items), ge=ge,
+        leerie_dir, st, caps, models, staging, members, text, ge=ge,
         effort=effort, label=f"{label}-run-test")
     reask = _keeping_risks(_clean_tree_reasker(
         st, caps, log_sid=f"{label}-run-test", cwd=str(staging),
@@ -113089,6 +113275,28 @@ def _redrive_base_form_riding(st: "State", rec: dict) -> list[dict]:
     return out
 
 
+def _redrive_base_form_measured_notes(st: "State", rec: dict,
+                                      handed: Iterable[dict]) -> list[dict]:
+    """The base-form notes a group's commit is measured against (DESIGN §8
+    *A restore is the group's whoever was handed the case*): every open case
+    of the run, whatever the group was handed — the notes it was handed
+    (`handed`) and each case `_redrive_base_form_open` or
+    `_redrive_base_form_riding` still holds — one note per key, sorted by
+    key, `{kind, key, file, base, cases}`, each case once, in order. Which
+    notes a group is handed decides what it is told, never what its commit
+    is measured against."""
+    out: dict[str, dict] = {}
+    for n in [*handed, *_redrive_base_form_open(st, rec),
+              *_redrive_base_form_riding(st, rec)]:
+        m = out.setdefault(n["key"], {
+            "kind": "base_form_case", "key": n["key"],
+            "file": n["file"], "base": str(n.get("base") or ""),
+            "cases": []})
+        m["cases"] += [str(c) for c in n.get("cases") or []
+                       if str(c) not in m["cases"]]
+    return [out[k] for k in sorted(out)]
+
+
 def _redrive_base_form_attempt(rec: dict, notes: list[dict], *, rnd: int,
                                group: int, model: str,
                                effort: str | None) -> None:
@@ -113108,18 +113316,39 @@ def _redrive_base_form_attempt(rec: dict, notes: list[dict], *, rnd: int,
         d["outcome"] = "interrupted"
 
 
-def _redrive_base_form_settled(rec: dict, notes: list[dict],
-                               ge: dict) -> None:
-    """What the attempt at each base-form note came to: `rolled_back` (with
-    the reason), `no_change`, or `kept` with the cases it fixed, which join
-    the file's `fixed`. A rolled-back attempt whose commit held some of its
-    cases in their base form, rolled back on required items the ratchet's
-    judge confirmed unmet with cited parts, records those cases (`held`)
-    and items (`unmet`, `_redrive_rollback_unmet`): evidence about the
-    cases (DESIGN §8 *A keep-both round the required items rolled back is
-    evidence about the case*)."""
+def _redrive_base_form_settled(rec: dict, notes: list[dict], ge: dict,
+                               measured: Iterable[dict] = (), *,
+                               attempt: dict | None = None) -> None:
+    """What the attempt at each base-form note the group was handed
+    (`notes`) came to: `rolled_back` (with the reason), `no_change`, or
+    `kept` with the cases it fixed, which join the file's `fixed`. A
+    rolled-back attempt whose commit held some of its cases in their base
+    form, rolled back on required items the ratchet's judge confirmed unmet
+    with cited parts, records those cases (`held`) and items (`unmet`,
+    `_redrive_rollback_unmet`): evidence about the cases (DESIGN §8 *A
+    keep-both round the required items rolled back is evidence about the
+    case*). Held is what the group's own commit restored, a case a
+    follow-up gave back or left unmeasured (`base_form_given_back`,
+    `base_form_unmeasured_on_follow_up`) included.
+
+    What its commit restored of the notes it was measured against
+    (`measured`, `_redrive_base_form_measured_notes`) is the group's
+    whatever it was handed (DESIGN §8 *A restore is the group's whoever was
+    handed the case*, #1528): a handed note's attempt records every case of
+    its key the commit restored; a note it was not handed gets an attempt of
+    its own (`attempt`'s `round`, `group`, `model`, `effort`, `handed:
+    false`, `cases: []`, so no case's attempt budget is spent) when it
+    carries something — kept with cases fixed, or rolled back with
+    evidence."""
     unmet = _redrive_rollback_unmet(ge) if ge.get("rolled_back") else []
+    fixed_now = set(ge.get("base_form_fixed") or [])
+    held_now = (fixed_now | set(ge.get("base_form_given_back") or [])
+                | set(ge.get("base_form_unmeasured_on_follow_up") or []))
+    of_key = {m["key"]: set(m.get("cases") or []) for m in measured}
+    handed = set()
     for n in notes:
+        handed.add(n["key"])
+        cases = set(n["cases"]) | of_key.get(n["key"], set())
         d = rec.setdefault("base_form_driven", {}).setdefault(n["key"], {
             "file": n["file"], "cases": list(n["cases"]), "fixed": [],
             "attempts": [{}]})
@@ -113127,19 +113356,46 @@ def _redrive_base_form_settled(rec: dict, notes: list[dict],
         if ge.get("rolled_back"):
             a.update(outcome="rolled_back", fixed=[],
                      reason=str(ge.get("rollback_reason") or ""))
-            held = sorted(set(ge.get("base_form_fixed") or [])
-                          & set(n["cases"]))
+            held = sorted(held_now & cases)
             if held and unmet:
                 a.update(held=held, unmet=unmet)
         elif ge.get("no_change"):
             a.update(outcome="no_change", fixed=[])
         else:
-            a.update(outcome="kept", fixed=sorted(
-                set(ge.get("base_form_fixed") or []) & set(n["cases"])))
-        d["fixed"] = sorted(set(d.get("fixed") or []) | set(a["fixed"]))
-        if d.get("reopened"):
-            d["reopened"] = sorted(set(d["reopened"]) - set(a["fixed"]))
-        d["outcome"] = a["outcome"]
+            a.update(outcome="kept", fixed=sorted(fixed_now & cases))
+        _redrive_base_form_attempt_done(d, a)
+    for m in measured:
+        if m["key"] in handed or ge.get("no_change"):
+            continue
+        cases = set(m.get("cases") or [])
+        a = {**(attempt or {}), "cases": [], "handed": False,
+             "escalation": False}
+        if ge.get("rolled_back"):
+            held = sorted(held_now & cases)
+            if not (held and unmet):
+                continue
+            a.update(outcome="rolled_back", fixed=[], held=held,
+                     unmet=unmet, reason=str(ge.get("rollback_reason")
+                                             or ""))
+        else:
+            fixed = sorted(fixed_now & cases)
+            if not fixed:
+                continue
+            a.update(outcome="kept", fixed=fixed)
+        d = rec.setdefault("base_form_driven", {}).setdefault(m["key"], {
+            "file": m["file"], "cases": list(m.get("cases") or []),
+            "fixed": [], "attempts": []})
+        d["attempts"].append(a)
+        _redrive_base_form_attempt_done(d, a)
+
+
+def _redrive_base_form_attempt_done(d: dict, a: dict) -> None:
+    """A finished attempt `a` at base-form record `d`: its `fixed` join the
+    file's, leave its `reopened`, and its outcome is the file's."""
+    d["fixed"] = sorted(set(d.get("fixed") or []) | set(a["fixed"]))
+    if d.get("reopened"):
+        d["reopened"] = sorted(set(d["reopened"]) - set(a["fixed"]))
+    d["outcome"] = a["outcome"]
 
 
 def _redrive_rollback_unmet(ge: dict) -> list[dict]:
@@ -113237,18 +113493,21 @@ def _redrive_keep_both_open(rec: dict) -> list[dict]:
 def _redrive_adjudicated(rec: dict, i: int, pinned: list[dict]) -> list[dict]:
     """The verdicts that adjudicate item `i`'s probe against the broken
     pinned cases still in question (`pinned`): those this run recorded
-    (`contradiction_verdicts`) for the item on one of those cases, less a
-    failed call (`error`), which adjudicated nothing, and less one that
-    settles its case task-required (`_contradiction_rule`), which conflicts
-    with no item (DESIGN §8 *A case the task requires to change conflicts
-    with no item*) — a verdict an earlier group recorded, which a break past
-    the judge's bound reaches without judging it again. A case with none —
-    past the bound, judging stopped before it — is unadjudicated (DESIGN §8
-    *A pinned case no verdict reads is no evidence either way*)."""
+    (`contradiction_verdicts`) for the item on one of those cases that a
+    judge answered (`_contradiction_answered`) — a failed call (`error`) and
+    an `unsettled` recorded with no call (a side's source or facts
+    unreadable) adjudicated nothing — less one that settles its case
+    task-required (`_contradiction_rule`), which conflicts with no item
+    (DESIGN §8 *A case the task requires to change conflicts with no item*)
+    — a verdict an earlier group recorded, which a later break reaches
+    without judging it again. A case with none — pending past a group's
+    batch, judging stopped before it, nobody asked — is unadjudicated
+    (DESIGN §8 *A pinned case no verdict reads is no evidence either
+    way*)."""
     ids = {str(c.get("id")) for c in pinned}
     return [v for v in rec.get("contradiction_verdicts") or []
             if isinstance(v, dict) and v.get("item_index") == i
-            and str(v.get("case")) in ids and not v.get("error")
+            and str(v.get("case")) in ids and _contradiction_answered(v)
             and _contradiction_rule(v) != "task_required"]
 
 
@@ -114194,6 +114453,13 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
                                                   st, rec)
     st.save()
     _set_base_form_gap(st, rec)
+    # Every row's test outcome reads this record with the diff (DESIGN §8
+    # *What an existing test pins on the base holds on the tree that
+    # ships*, #1529): read again whenever it is written, as for the diff. A
+    # record of no tree git could read is of no row's tree.
+    if tree_sha:
+        _resettle_test_outcome_rows(
+            st, await _staging_view_trees(st) if _multi_repo() else tree_sha)
 
 
 async def _judge_existing_behaviour(st: "State", caps: dict, models: dict,
@@ -118198,6 +118464,14 @@ def _redrive_rollback_why(ge: dict) -> list[tuple[str, str]]:
                     "held-back case or broke a control")]
 
 
+def _redrive_round_kept(v: dict, void: bool) -> bool:
+    """Whether every check of a re-drive round's verdict keeps its commit:
+    the one decision its in-round judgment and its rollback both read, so no
+    commit is judged and then rolled back (DESIGN §8 *A defect the group's
+    own lines introduce is judged, and given back, in the round*; #1509)."""
+    return not (v["worse"] or void)
+
+
 def _redrive_rollback_reason(ge: dict) -> str:
     """Why a group was rolled back, in words (`_redrive_rollback_why`)."""
     return "; ".join(t for _c, t in _redrive_rollback_why(ge))
@@ -118570,6 +118844,11 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
     members = list(vrec["members"])
     live, gnotes = vrec["live"], vrec["gnotes"]
     bf_live, kb_live = vrec["bf_live"], vrec["kb_live"]
+    # What its commit is measured against: every open base-form case, handed
+    # or not (DESIGN §8 *A restore is the group's whoever was handed the
+    # case*). A drive recorded before `bf_open` measured its start over its
+    # handed notes' files only, so those are all it can be measured on.
+    bf_open = vrec.get("bf_open", bf_live)
     probe_sets, staged = vrec["probe_sets"], vrec["staged"]
     bf_start, escalate = vrec["bf_start"], bool(vrec["escalate"])
     effort, label, pre_sha = vrec["effort"], vrec["label"], vrec["pre_sha"]
@@ -118656,16 +118935,17 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 H1 = (None if unm_h and len(unm_h) == len(held)
                       else _redrive_carry(H, H1, unm_h))
             after_fail = {**F1, **(H1 or {})}
-            if bf_live:
-                # Whether the group made its base-form cases pass, as
+            if bf_open:
+                # Whether the group made open base-form cases pass, as
                 # the base wrote them, against the run's base, having
-                # failed on its start. First: a group that restored
-                # a regression may be kept with a break, so it is
-                # measured as a kept group is (rule 4).
+                # failed on its start — whether or not it was handed them
+                # (#1528). First: a group that restored a regression may be
+                # kept with a break, so it is measured as a kept group is
+                # (rule 4).
                 async def base_form() -> dict:
                     bf_now: dict = {}
                     fixed = await _redrive_base_form_fixed(
-                        st, caps, staging, bf_live,
+                        st, caps, staging, bf_open,
                         label=f"redrive-r{rnd}g{gi}-base-form",
                         log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
                         start=bf_start, measured_out=bf_now)
@@ -118674,6 +118954,46 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                                         base_form)
                 ge["base_form_fixed"] = bf["fixed"]
                 _redrive_base_form_remember(rec, bf["now"])
+                if not followed:
+                    # What the group's own commit restored: a same-round
+                    # follow-up may give none of it back. On the record the
+                    # verdict is read from, so a hand-back that carries the
+                    # follow-up (`keeps`) and a resume read it too.
+                    vrec["base_form_restored_own"] = list(bf["fixed"])
+                else:
+                    # A run-written test never outranks a case its own
+                    # round restored: a follow-up whose commit no longer
+                    # has one reported restored — given back, or
+                    # unmeasured — is void, and the round rolls back
+                    # (DESIGN §8 *A restore is the group's whoever was
+                    # handed the case*; #1528).
+                    lost = sorted(set(vrec.get("base_form_restored_own")
+                                      or ()) - set(bf["fixed"]))
+                    # Measured failing there is given back; a case with no
+                    # verdict there is unmeasured, never a failure (DESIGN
+                    # §9 *A timeout is no verdict*), and voids it as unproven.
+                    now = bf["now"]
+                    of = {c: n["file"] for n in bf_open for c in n["cases"]}
+                    given = [c for c in lost
+                             if of.get(c) in (now.get("files") or ())
+                             and c in (now.get("failing") or ())
+                             and c not in (now.get("unknown") or ())]
+                    unmeasured = [c for c in lost if c not in given]
+                    if given:
+                        ge["base_form_given_back"] = given
+                    if unmeasured:
+                        ge["base_form_unmeasured_on_follow_up"] = unmeasured
+                    if lost:
+                        ge.setdefault("run_test_change", {})["void"] = (
+                            ("its run-test follow-up gave back existing "
+                             "test case(s) its group's commit restored in "
+                             "their base form: "
+                             + ", ".join(given[:_BASE_FORM_SHOWN])
+                             if given else
+                             "its run-test follow-up could not be measured "
+                             "on the existing test case(s) its group's "
+                             "commit restored in their base form: "
+                             + ", ".join(unmeasured[:_BASE_FORM_SHOWN])))
             may_keep = bool(ge.get("base_form_fixed"))
             # A test an earlier attempt broke is the round's to keep
             # passing, whatever its distance from this diff.
@@ -118802,15 +119122,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             found: dict[str, dict] = dict(held)
             settled: dict[str, dict] = {}
             if breaks and (probe_fixed or set_sides):
+                # Every case is judged against every probe the group was
+                # handed, a keep-both swing's too: a verdict is the pair's,
+                # whichever note handed the probe, and a swing breaks the
+                # cases an earlier group's batch left pending (DESIGN §8 *A
+                # pinned case no verdict reads is no evidence either way*).
                 shown_probes = {
-                    n["item_index"]: n["probe"] for n in live
-                    if n["kind"] == "unmet_item"
-                    and n.get("item_index") in probe_fixed
-                    and isinstance(n.get("probe"), dict)}
-                # A test the run wrote is judged against every probe
-                # the group was handed, a keep-both swing's too; a
-                # base case keeps `unmet_item` probes only.
-                run_probes = {
                     n["item_index"]: n["probe"] for n in live
                     if n["kind"] in ("unmet_item", "keep_both_case")
                     and n.get("item_index") in probe_fixed
@@ -118822,7 +119139,6 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                             [c for c in breaks
                              if str(c["id"]) not in held],
                             shown_probes, rnd=rnd, gi=gi,
-                            run_probes=run_probes,
                             set_sides=set_sides)
                     except Exception as e:
                         log(f"  delivery re-drive r{rnd} g{gi}: "
@@ -118833,6 +119149,23 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 found = {**held, **await _redrive_step(
                     st, rec, vrec, "task_required", post_sha,
                     task_required)}
+                # The group's judge calls, bounded by its batch, and the
+                # breaks no verdict of the run reads yet: pending, a later
+                # group's batch reaches them (DESIGN §8 *A pinned case no
+                # verdict reads is no evidence either way*).
+                ge["contradiction_calls"] = sum(
+                    1 for v in rec.get("contradiction_verdicts") or []
+                    if isinstance(v, dict) and v.get("round") == rnd
+                    and v.get("group") == gi and "reused_from" not in v
+                    and _contradiction_called(v))
+                seen = {str(v.get("case")) for v in
+                        rec.get("contradiction_verdicts") or []
+                        if isinstance(v, dict)}
+                pending = sorted(str(c["id"]) for c in breaks
+                                 if str(c["id"]) not in held
+                                 and str(c["id"]) not in seen)
+                if pending:
+                    ge["contradiction_pending"] = pending
             settled = (found if found and set(found) == {
                 str(c["id"]) for c in breaks} else {})
             # A case the task requires to change conflicts with no item:
@@ -118912,7 +119245,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     keep=[c for c, v in licensed
                           if v.get("intent_decision") == "no"]
                     if bf_note else None,
-                    near_first=None if bf_live else lambda: _near_before_gate(
+                    restored=ge.get("base_form_fixed") or None,
+                    near_first=None if bf_open else lambda: _near_before_gate(
                         st, caps, staging, pre_sha, ids_before,
                         label=f"redrive-r{rnd}g{gi}",
                         log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
@@ -119301,6 +119635,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 + (["test ids"] if newv["unmeasured"] else []))
             v = await audited(sets_verdict(), "break_audit_discovered")
             void = void or ge["zero_progress"]
+        # Whether the round is rolled back is decided here, once, and both
+        # the judgment and the rollback read it: a commit is never judged
+        # and then rolled back, nor a rejected one handed back its own
+        # defects (DESIGN §8 *A defect the group's own lines introduce is
+        # judged, and given back, in the round*; #1509).
+        kept = _redrive_round_kept(v, void)
         back: dict | None = None
         if v["worse"] and not void and not pinned:
             # Rejected only for cases its commit broke: its worker sees each
@@ -119342,7 +119682,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                         "why": f"its commit broke {len(ids)} test case(s)",
                         "note": _broken_case_reask_note(
                             rows, pre_sha, _diff_base(st) or "")}
-        elif not void:
+        elif kept:
             # Every other check keeps the commit: now, and only now, it is
             # judged (DESIGN §8 *A defect the group's own lines introduce is
             # judged, and given back, in the round*). The judgment is
@@ -119409,7 +119749,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                  "merge_checks": (rat.get("merge_checks")
                                   or vrec.get("merge_checks") or {})},
                 back, w0=w0, basis=basis, prints=prints)
-        if v["worse"] or void:
+        if not kept:
             contested: list[dict] = []
             withdrawn: set[int] = set()
             if pinned:
@@ -119758,7 +120098,10 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                             {"fixed": fa, "tracked_test": fb,
                              "file": f, "round": rnd})
                 log(f"  WARNING: {reason}")
-    _redrive_base_form_settled(rec, bf_live, ge)
+    _redrive_base_form_settled(rec, bf_live, ge, bf_open,
+                               attempt={"round": rnd, "group": gi,
+                                        "model": vrec["model"],
+                                        "effort": effort})
     _redrive_keep_both_settled(rec, kb_live, ge)
     # A probe the fixer objected to as wrong, still failing on the tree the
     # group leaves, is ruled on there (DESIGN §8 *A probe is evidence only
@@ -120104,11 +120447,13 @@ async def _redrive_commit_gates(st: "State", caps: dict, staging: Path,
         _h, breaches = await _commit_breaches_of_head(
             st, staging, pre_sha, gnotes, staged, prints, gates=gates,
             change=change)
-    if not unclean and not breaches and not drive["bf_live"]:
+    if not unclean and not breaches and not drive.get("bf_open",
+                                                     drive["bf_live"]):
         # Its near tests first when they cost less than the merge checks:
-        # with no base-form case they alone decide the group (DESIGN §8 *A
-        # round's near tests go before its worker's merge-check gate when
-        # they cost less*).
+        # with no open base-form case to measure its commit against they
+        # alone decide the group (DESIGN §8 *A round's near tests go before
+        # its worker's merge-check gate when they cost less*). A drive
+        # recorded before `bf_open` measured its handed notes only.
         near_first = await _near_before_gate(
             st, caps, staging, pre_sha, drive["ids_before"],
             label=f"redrive-r{rnd}g{gi}",
@@ -122101,12 +122446,16 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # is worker time, not wall time*).
                 w0 = _worker_seconds()
                 bf_start: dict | None = None
-                if bf_live:
+                # Every open base-form case, handed to it or not: what its
+                # commit is measured against (DESIGN §8 *A restore is the
+                # group's whoever was handed the case*; #1528).
+                bf_open = _redrive_base_form_measured_notes(st, rec, bf_live)
+                if bf_open:
                     # The base form on the group's start, before its worker
                     # runs: a case is restored only when it failed there
                     # (DESIGN §8 rule 4). A commit measured already is read
                     # from its record, never run twice.
-                    bf_files = sorted({n["file"] for n in bf_live})
+                    bf_files = sorted({n["file"] for n in bf_open})
                     bf_start = _redrive_base_form_recall(rec, pre_sha,
                                                          bf_files)
                     if bf_start is None:
@@ -122190,7 +122539,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     drive = {
                         "round": rnd, "group": gi, "members": members,
                         "live": live, "gnotes": gnotes, "bf_live": bf_live,
-                        "kb_live": kb_live, "probe_sets": probe_sets,
+                        "bf_open": bf_open, "kb_live": kb_live,
+                        "probe_sets": probe_sets,
                         "keep_probe_sets": keep_sets,
                         "staged": staged, "bf_start": bf_start,
                         "escalate": escalate, "effort": effort,
@@ -126687,8 +127037,7 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
         changed = await _changed_files(tree, base_ref)
         over = sorted(f for f in changed if _is_test_file(f, globs)
                       or _is_test_case_file(f, globs))
-        files = sorted(f for f in over if _is_test_case_file(f, globs)
-                       and (Path(tree) / f).is_file())
+        files = sorted(f for f in over if _is_test_case_file(f, globs))
         if not files:
             out.update(measured=True, why="no run-written test-case file")
             return out
@@ -127270,11 +127619,10 @@ async def _measure_subtask_lines(sid: str, tree: Path, base_ref: str,
     changed = await _changed_files(str(tree), base_ref)
     prods = sorted(f for f in changed
                    if f.endswith(_COV_SRC_EXT)
-                   and not _is_test_file(f, globs) and (tree / f).is_file()
+                   and not _is_test_file(f, globs)
                    and (scope is None or f in scope))
     own = sorted(f for f in changed
-                 if f.endswith(_COV_SRC_EXT) and _is_test_case_file(f, globs)
-                 and (tree / f).is_file())
+                 if f.endswith(_COV_SRC_EXT) and _is_test_case_file(f, globs))
     lines = {p: await _changed_line_numbers(tree, base_ref, p) for p in prods}
     prods = [p for p in prods if lines[p]]
     rec.update(measured=True, prods=prods, own_tests=own,

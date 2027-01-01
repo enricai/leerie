@@ -276,9 +276,13 @@ def test_a_failed_call_decides_nothing_and_the_case_stays_work(
 # --- the pair builder ---------------------------------------------------
 
 def _rec(cases=(CASE,), rnd=1, gi=0) -> dict:
-    return {"base_form_driven": {f"base-form:{PIN}": {
-        "file": PIN, "cases": list(cases), "fixed": [],
-        "attempts": [{"round": rnd, "group": gi, "cases": list(cases)}]}}}
+    return {"base_form_open": [{
+                "kind": "base_form_case", "key": f"base-form:{PIN}",
+                "file": PIN, "cases": list(cases)}],
+            "base_form_driven": {f"base-form:{PIN}": {
+                "file": PIN, "cases": list(cases), "fixed": [],
+                "attempts": [{"round": rnd, "group": gi,
+                              "cases": list(cases)}]}}}
 
 
 def _sample(tmp_path: Path, lead_sets=()) -> dict:
@@ -297,10 +301,11 @@ def _sample(tmp_path: Path, lead_sets=()) -> dict:
     ({"base_form_fixed": [CASE]}, 1, 0, 1),
     # Not restored by the group: its commit traded nothing for it.
     ({"base_form_fixed": []}, 1, 0, 0),
-    # Restored, but carried by another group's attempt.
-    ({"base_form_fixed": [CASE]}, 2, 0, 0),
+    # Restored by a group no attempt handed it to: its commit traded the
+    # case for the probe all the same (#1528).
+    ({"base_form_fixed": [CASE]}, 2, 0, 1),
 ])
-def test_only_a_case_the_group_restored_and_carried_pairs(
+def test_only_a_case_the_group_restored_pairs_whatever_it_was_handed(
         leerie, tmp_path, ge, rnd, gi, expect):
     got = leerie._redrive_base_form_flip_trades(
         _rec(), ge, rnd, gi, {3: [_sample(tmp_path)]}, [], None)
