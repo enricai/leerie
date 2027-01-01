@@ -98016,20 +98016,63 @@ def _coupling_tail_ends(path: str, tail: list[str]) -> bool:
             and _coupling_tails_meet(segs, tail))
 
 
+def _coupling_holds(path: str, tail: list[str]) -> set[str]:
+    """The directories holding `path`, at any depth, that the non-empty
+    `tail` ends (`_coupling_tail_ends`)."""
+    segs = path.split("/")
+    return {d for d in ("/".join(segs[:k])
+                        for k in range(len(tail), len(segs)))
+            if _coupling_tail_ends(d, tail)}
+
+
+def _coupling_held_before(tree: str | Path, d: str,
+                          written: frozenset[str]) -> bool:
+    """True when the directory `d` of the confirm checkout `tree` (the view
+    beneath the sandbox's overlay) held, before the runs, an entry they did
+    not write: a file, a link (at the entry or on the way, never followed)
+    or anything in a subdirectory."""
+    root = Path(tree)
+    if not _lexists_beneath(root, root / d):
+        return False
+    try:
+        names = _listdir_beneath(root, root / d)
+    except OSError:
+        return True
+    return any(_coupling_held_before(tree, f"{d}/{n}", written)
+               if _dir_beneath_exists(root, root / d / n)
+               else f"{d}/{n}" not in written for n in names)
+
+
 def _coupling_names_written(lit: str, written: frozenset[str],
-                            tracked: set[str]) -> bool:
+                            tracked: set[str], *,
+                            tree: str | Path | None = None) -> bool:
     """True when the read path literal `lit` names only files the probe's
     runs wrote (DESIGN §8 *Delivery detection*): its tail
     (`_coupling_lit_tail`) is non-empty, ends some `written` path segment by
     segment, and ends no `tracked` path that is not written (a literal that
-    may name the commit's own file is not the run's output)."""
+    may name the commit's own file is not the run's output). With `tree`,
+    `lit` is a listed directory's pattern, naming every file under the
+    directories its tail ends (`_coupling_holds`): some written file is
+    under one, no tracked unwritten file is under any, and none the runs
+    wrote into held anything before them they did not write
+    (`_coupling_held_before`, #1568)."""
     tail = _coupling_lit_tail(lit)
-    return (any(_coupling_tail_ends(w, tail) for w in written)
-            and not any(_coupling_tail_ends(t, tail)
-                        for t in tracked if t not in written))
+    if tree is None:
+        return (any(_coupling_tail_ends(w, tail) for w in written)
+                and not any(_coupling_tail_ends(t, tail)
+                            for t in tracked if t not in written))
+    if not tail:
+        return False
+    dirs = {d for w in written for d in _coupling_holds(w, tail)}
+    return (bool(dirs)
+            and not any(_coupling_holds(t, tail)
+                        for t in tracked if t not in written)
+            and not any(_coupling_held_before(tree, d, written)
+                        for d in dirs))
 
 
-def _coupling_probe_writes_none_of(facts: dict, pathy: list[str]) -> bool:
+def _coupling_probe_writes_none_of(facts: dict, pathy: list[str], *,
+                                   listed: bool = False) -> bool:
     """True when the probe itself — any case of its file, since the confirm
     runs run them all — put nothing at the paths `pathy` names, so what the
     runs wrote there is the exercised code's (DESIGN §8 *Delivery
@@ -98037,7 +98080,9 @@ def _coupling_probe_writes_none_of(facts: dict, pathy: list[str]) -> bool:
     and execs (`file_execs`); no exec names a text or copying tool; every
     write names its target by a path literal; and no target's tail and a
     read literal's tail end one another (`_coupling_tails_meet`, a
-    substitution standing for any text within its segment). Facts without
+    substitution standing for any text within its segment). With `listed`
+    (the read lists a directory, so it reaches any file there) every write's
+    targets are JSON paths: data, as a JSON read is (#1568). Facts without
     either list (an older script) say nothing: False."""
     writes, execs = facts.get("file_writes"), facts.get("file_execs")
     if not isinstance(writes, list) or not isinstance(execs, list):
@@ -98052,7 +98097,8 @@ def _coupling_probe_writes_none_of(facts: dict, pathy: list[str]) -> bool:
         targets = [_coupling_lit_tail(str(x))
                    for x in ((w or {}).get("lits") or [])
                    if _COUPLING_PATHY_RE.search(str(x))]
-        if not any(targets):
+        if not any(targets) or (listed and not all(
+                t[-1].endswith(".json") for t in targets if t)):
             return False
         for t in targets:
             for r in reads:
@@ -98063,7 +98109,8 @@ def _coupling_probe_writes_none_of(facts: dict, pathy: list[str]) -> bool:
 
 def _coupling_is_run_output(entry: dict, facts: dict,
                             written: frozenset[str], copied_in: bool,
-                            repo: str | Path, sha: str) -> bool:
+                            repo: str | Path, sha: str,
+                            tree: str | Path) -> bool:
     """True when the file a read or a module load (`entry`, with the facts'
     `fresh` and `lits`) reaches is what the probe's run produced, not the
     tree's (DESIGN §8 *Delivery detection*): with nothing copied, linked or
@@ -98071,20 +98118,31 @@ def _coupling_is_run_output(entry: dict, facts: dict,
     fresh, or one whose every pathy literal names only files the confirm
     runs wrote (`_coupling_names_written`, against the paths tracked at
     `sha`) where the probe's file itself put nothing
-    (`_coupling_probe_writes_none_of`). What the exercised code wrote while
-    the probe ran is its behaviour, whatever the file's type and whether it
-    is read as text or loaded as a module (#637, #847, #997)."""
+    (`_coupling_probe_writes_none_of`); a path that is an entry of a
+    directory listing (`listed`, the facts' patterns of the directories
+    listed) where each directory held only what the runs wrote, in the
+    confirm checkout `tree`. What the exercised code wrote while the probe
+    ran is its behaviour, whatever the file's type, whether it is read as
+    text or loaded as a module and however its path was found (#637, #847,
+    #997, #1568)."""
     if copied_in:
         return False
     if entry.get("fresh") is True:
         return True
-    pathy = [x for x in (str(y) for y in (entry.get("lits") or []))
-             if _COUPLING_PATHY_RE.search(x)]
-    if not (pathy and written
-            and _coupling_probe_writes_none_of(facts, pathy)):
+    # A listing path's literals are its directory's, which its patterns
+    # judge whole: every file under the directory is the runs' or none is.
+    listed = [str(x) for x in entry.get("listed") or []]
+    pathy = [] if listed else [
+        x for x in (str(y) for y in (entry.get("lits") or []))
+        if _COUPLING_PATHY_RE.search(x)]
+    if not ((pathy or listed) and written
+            and _coupling_probe_writes_none_of(facts, pathy,
+                                               listed=bool(listed))):
         return False
     tracked = _git_paths_at(repo, sha)
-    return all(_coupling_names_written(x, written, tracked) for x in pathy)
+    return all(_coupling_names_written(x, written, tracked, tree=tree)
+               if listed else _coupling_names_written(x, written, tracked)
+               for x in listed or pathy)
 
 
 def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
@@ -98098,8 +98156,10 @@ def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
     file's text (R1: any read but of a JSON path, of a path inside a
     directory the probe made fresh, `fresh` in the facts, or of files the
     probe's confirm runs wrote, `written` — paths relative to the confirm
-    checkout, `_coupling_names_written`, where the probe's file itself put
-    nothing, `_coupling_probe_writes_none_of` — either of the last two only
+    checkout, `_coupling_names_written`, named by a literal or listed from
+    a directory holding only them (`listed`, in `tree`), where the probe's
+    file itself put nothing, `_coupling_probe_writes_none_of` — either of
+    the last two only
     with nothing copied, linked or moved in from elsewhere), evaluates code
     text that is not a value the exercised code handed over (R2: the facts'
     `evals`; their `runtime_evals` are behaviour, #929), loads a module
@@ -98133,7 +98193,8 @@ def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
         pathy = [x for x in lits if _COUPLING_PATHY_RE.search(x)]
         if pathy and all(x.endswith(".json") for x in pathy):
             continue
-        if _coupling_is_run_output(r, facts, written, copied_in, repo, sha):
+        if _coupling_is_run_output(r, facts, written, copied_in, repo, sha,
+                                   tree):
             continue
         reasons.append(f"R1 {r.get('fn')}({','.join(lits)[:80]})")
     for e in facts.get("execs") or []:
@@ -98147,7 +98208,7 @@ def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
     # probe ran is its behaviour (#997).
     for ld in facts.get("loads") or []:
         if not _coupling_is_run_output(ld, facts, written, copied_in,
-                                       repo, sha):
+                                       repo, sha, tree):
             reasons.append("R2 " + ("require_nonliteral"
                                     if ld.get("fn") == "require"
                                     else "dynamic_import_nonliteral"))
