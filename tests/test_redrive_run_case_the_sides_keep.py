@@ -15,7 +15,8 @@ later round met the same case, and the defect shipped unfixed.
 Now a `no` licenses the same-round follow-up too, of the other kind: the
 group's implementer keeps what the case asserts, changing the code or the
 case's form only, and each kept case must be reported passed on the
-follow-up's commit (`_redrive_kept_run_cases`) or the follow-up is void.
+commit the group ends on, asserting what it did (`_redrive_kept_case_read`,
+`tests/test_redrive_kept_case_asserts.py`), or the group is rolled back.
 
 The re-drive tests drive the real `_run_delivery_redrive` on the #753 and
 #750 Worlds (`tests/test_redrive_solution_defect_outranks_run_test.py`,
@@ -23,8 +24,8 @@ The re-drive tests drive the real `_run_delivery_redrive` on the #753 and
 group loop, licence, follow-up, clean-tree gate, added-test rule and
 rollback. Stubbed: `claude_p` (implementer, intent resolver), the ratchet's
 failing-test IDs, and — in those TypeScript Worlds, which have no runner —
-the kept-case measurement, whose real form is driven on a real confined
-pytest run below.
+the kept-case read, whose real form is driven on a real confined pytest run
+in `tests/test_redrive_kept_case_asserts.py`.
 """
 from __future__ import annotations
 
@@ -42,15 +43,16 @@ DROPPED = "// (case removed)\n"
 
 
 def _kept_cases_stub(leerie, monkeypatch, rel: str) -> list[dict]:
-    """The kept-case measurement on the World's TypeScript tree: a case is
-    reported passed unless the follow-up dropped it."""
+    """The kept-case read on the World's TypeScript tree: a case is reported
+    passed, asserting what it did, unless the follow-up dropped it."""
     seen: list[dict] = []
 
-    async def kept(st, caps, staging, cases, **kw):
+    async def kept(st, caps, staging, pre_sha, head, cases, **kw):
         seen.append(dict(cases))
-        t = _git(staging, "show", f"HEAD:{rel}")
-        return sorted(cases) if "removed" in t else []
-    monkeypatch.setattr(leerie, "_redrive_kept_run_cases", kept)
+        t = _git(staging, "show", f"{head}:{rel}")
+        lost = sorted(cases) if "removed" in t else []
+        return {"void": bool(lost), "changed": [], "lost": lost}
+    monkeypatch.setattr(leerie, "_redrive_kept_case_read", kept)
     return seen
 
 
@@ -79,11 +81,13 @@ def test_a_no_hands_the_case_back_and_the_defect_fix_is_kept(
     assert g["new_failures"] == []
     ch = g["run_test_change"]
     assert ch["cases"] == [sd.RUN_CASE] and ch["files"] == [sd.RUN_REL]
-    assert ch["kept_cases"] == [sd.RUN_CASE]
+    assert ch["kept_cases"] == {sd.RUN_CASE: sd.RUN_REL}
     assert ch["defects"] == [w.key]
     assert "void" not in ch and ch["post_sha"] == g["post_sha"]
-    # The kept case was measured on the follow-up's commit, by its file.
-    assert seen == [{sd.RUN_CASE: sd.RUN_REL}]
+    assert "kept_case_breach" not in g
+    # The kept case was read on the commit the group ends on, by its file,
+    # to be reported passed.
+    assert seen == [{sd.RUN_CASE: (sd.RUN_REL, True)}]
     # The follow-up went to the same group's implementer, told to keep
     # what the case asserts, never to change it to agree with the fix.
     assert len(w.resolved) == 1 and len(w.calls) == 2
@@ -105,7 +109,7 @@ def test_a_no_hands_the_case_back_and_the_defect_fix_is_kept(
 def test_a_follow_up_that_drops_the_kept_case_is_void(
         leerie, tmp_path, monkeypatch):
     """The ratchet sees no failure once the case is gone; the kept-case
-    measurement does, and the round is rolled back on its void."""
+    read does, and the round is rolled back on it."""
     w = sd._defect_world(leerie, tmp_path, monkeypatch, answer="no")
     _kept_cases_stub(leerie, monkeypatch, sd.RUN_REL)
     start = _git(w.staging, "rev-parse", "HEAD")
@@ -113,9 +117,10 @@ def test_a_follow_up_that_drops_the_kept_case_is_void(
     w.run()
     g = sd._group(w)
     assert g["rolled_back"]
-    assert g["run_test_change"]["void"] == (
-        "its run-test follow-up did not keep these cases reported "
-        f"passing, as they assert: {sd.RUN_CASE}")
+    assert g["kept_case_breach"] == {"void": True, "changed": [],
+                                     "lost": [sd.RUN_CASE]}
+    assert (f"{sd.RUN_CASE} (not reported as kept on its commit)"
+            in g["rollback_reason"])
     assert _git(w.staging, "rev-parse", "HEAD") == start
     assert "FIXED" not in w.a_text("HEAD")
     assert _git(w.staging, "show", f"HEAD:{sd.RUN_REL}") == \
@@ -163,8 +168,8 @@ def test_a_no_against_a_restored_base_case_is_handed_back_too(
     assert g["base_form_fixed"] == [bf.CASE_A]
     ch = g["run_test_change"]
     assert (ch["cases"], ch["base_cases"], ch["kept_cases"]) == (
-        [bf.RUN_CASE], [bf.CASE_A], [bf.RUN_CASE])
-    assert seen == [{bf.RUN_CASE: bf.RUN_REL}]
+        [bf.RUN_CASE], [bf.CASE_A], {bf.RUN_CASE: bf.RUN_REL})
+    assert seen == [{bf.RUN_CASE: (bf.RUN_REL, True)}]
     note = w.calls[1]["prompt"]
     assert bf.CASE_A in note and bf.RUN_CASE in note
     assert "with the behaviour it asserts unchanged" in note
@@ -199,55 +204,26 @@ def test_the_note_splits_cases_to_change_from_cases_to_keep(leerie):
     assert "so the run's cases are what must change." in only
 
 
-# --- the kept-case measurement, on a real runner -----------------------------
-
-def test_kept_cases_are_those_reported_passed(leerie, tmp_path):
-    """Real git, real confined pytest: of the cases asked about, a passing
-    one is kept, a failing one and one the file no longer has are not."""
-    from tests.test_existing_behaviour_base_form import World as BaseWorld
-    w = BaseWorld(leerie, tmp_path)
-    w.commit({"tests/test_cases.py": "def test_a():\n    assert True\n\n"
-              "def test_b():\n    assert False\n"})
-    rel = "tests/test_cases.py"
-    a, b, gone = (f"{rel} :: tests.test_cases.{n}"
-                  for n in ("test_a", "test_b", "test_gone"))
-    got = asyncio.run(leerie._redrive_kept_run_cases(
-        w.st, w.caps, w.staging, {a: rel, b: rel, gone: rel}, label="k",
-        log_path=w.st.run_dir / "logs" / "k.log"))
-    assert got == sorted([b, gone])
-    assert asyncio.run(leerie._redrive_kept_run_cases(
-        w.st, w.caps, w.staging, {a: rel}, label="k2",
-        log_path=w.st.run_dir / "logs" / "k2.log")) == []
-
+# --- a kept-case read with no verdict ---------------------------------------
 
 def test_an_unmeasured_kept_case_records_why(leerie, tmp_path, monkeypatch):
-    """A kept-case measurement with no verdict is no failure: the follow-up
-    is unproven and not kept, and its typed reason and budget are on
-    record."""
+    """A kept-case read with no verdict is no failure: the change is
+    unproven and not kept, and its typed reason and budget are on record."""
     w = sd._defect_world(leerie, tmp_path, monkeypatch, answer="no")
 
-    async def timed_out(st, caps, staging, cases, *, why=None, **kw):
-        why.update(reason="timed_out", budget_sec=900.0)
-        return None
-    monkeypatch.setattr(leerie, "_redrive_kept_run_cases", timed_out)
+    async def timed_out(st, caps, staging, pre_sha, head, cases, **kw):
+        return {"void": True, "changed": [], "lost": [],
+                "unmeasured": {"reason": "timed_out", "budget_sec": 900.0}}
+    monkeypatch.setattr(leerie, "_redrive_kept_case_read", timed_out)
     w.edits = [sd._fix, _rewrite(sd.RUN_REL, FORM_KEPT)]
     w.run()
-    ch = sd._group(w)["run_test_change"]
-    assert ch["kept_cases_unmeasured"] == {"reason": "timed_out",
-                                           "budget_sec": 900.0}
-    assert ch["void"] == ("its run-test follow-up could not be measured on "
-                          "the cases it was to keep passing (timed_out)")
-    assert sd._group(w)["rolled_back"]
-
-
-def test_no_tests_command_is_a_typed_no_verdict(leerie, monkeypatch):
-    monkeypatch.setattr(leerie, "resolve_blt", lambda root: {})
-    st = type("S", (), {})()
-    st.repo_root = "/nonexistent"
-    why: dict = {}
-    got = asyncio.run(leerie._redrive_kept_run_cases(
-        st, {}, None, {"t :: c": "t"}, label="k", log_path=None, why=why))
-    assert got is None and why == {"reason": "no_scoped_tests_command"}
+    g = sd._group(w)
+    assert g["kept_case_breach"]["unmeasured"] == {"reason": "timed_out",
+                                                   "budget_sec": 900.0}
+    assert g["rolled_back"]
+    assert ("the check that it kept what a test case this run wrote and the "
+            "task keeps asserts gave no verdict (timed_out)"
+            in g["rollback_reason"])
 
 
 def test_an_open_answer_licenses_nothing(leerie, monkeypatch):

@@ -14779,29 +14779,62 @@ fail.
 case the sides keep is handed back, not a veto*, issue #901). Its re-drive
 tests drive the real `_run_delivery_redrive` on the #753 and #750 Worlds
 above with the resolver answering `no`; besides those Worlds' stubs, the
-kept-case measurement (`_redrive_kept_run_cases`) is stubbed there, since
-their TypeScript trees have no runner.
+kept-case read (`_redrive_kept_case_read`) is stubbed there, since their
+TypeScript trees have no runner; its real form is in
+`tests/test_redrive_kept_case_asserts.py` below.
 `test_a_no_hands_the_case_back_and_the_defect_fix_is_kept`: the defect's fix
 breaks the run's case, the follow-up note tells the same worker to keep what
 it asserts (code or form only, never delete, skip or loosen), its form change
 is measured, and the group is kept with the fix (`kept_cases`, the defect
 driven); on main the round rolled back "1 test(s) newly fail".
 `test_a_follow_up_that_drops_the_kept_case_is_void`: the ratchet sees no
-failure once the case is gone, the kept-case measurement does, and the round
-rolls back on the void. `test_a_follow_up_that_leaves_the_kept_case_red_rolls_back`
+failure once the case is gone, the kept-case read does (`lost`), and the
+round rolls back on `kept_case_breach`.
+`test_a_follow_up_that_leaves_the_kept_case_red_rolls_back`
 pins the keep wording of the next note.
 `test_a_no_against_a_restored_base_case_is_handed_back_too` is #750's side.
 `test_an_open_answer_licenses_nothing` pins that a question still open
 licenses neither kind. `test_the_note_splits_cases_to_change_from_cases_to_keep`
-pins a mixed licence's note. `test_kept_cases_are_those_reported_passed`
-runs the real `_redrive_kept_run_cases` on a real confined pytest run (a
-passing case kept; a failing one and one the file no longer has not), and
-`test_an_unmeasured_kept_case_records_why` its typed no-verdict reason.
+pins a mixed licence's note. `test_an_unmeasured_kept_case_records_why`
+pins a read with no verdict: rolled back, `unchecked_existing_test`, its
+typed reason on record.
 Mutation: with `if d != "yes": return {}` restored in
-`_redrive_judged_run_licence`, six fail (the five re-drive tests and
-`test_an_open_answer_licenses_nothing`); with the kept-case check disabled,
-four fail; with the open-answer guard dropped,
+`_redrive_judged_run_licence`, the re-drive tests and
+`test_an_open_answer_licenses_nothing` fail; with the verdict's `kept_case`
+read disabled, four fail; with the open-answer guard dropped,
 `test_an_open_answer_licenses_nothing` fails.
+
+## A case the task keeps asserts, after a round, what it asserted before
+
+`tests/test_redrive_kept_case_asserts.py` (DESIGN §8 *A case the task keeps
+asserts, after a round, what it asserted before*, issue #1563). Real git and
+real confined pytest on the World of
+`tests/test_existing_behaviour_base_form.py`, whose base — the run's own
+start — subtracts where `add` should add; the run's commit adds the fix and
+its own test, and each round's commit is made by hand.
+`test_a_loosened_kept_case_is_a_breach` is the issue's shape: a control
+note's `run_case` decided `keep_what_it_asserts` cites the case's lines, the
+round loosens the assertion inside them, and `_commit_breaches_of_head`
+returns no `added_test_breach` (the located licence passes it) but
+`kept_case_breach` `changed` (failed on the run's start in the found form,
+passed in the loosened one), with the re-ask part naming the case; on main
+the breaches were `{}`. `test_a_form_only_change_is_kept` (no breach, the
+read on record), `test_a_renamed_kept_case_is_a_breach` (`changed` and
+`lost`), `test_a_case_decided_yes_is_not_held`,
+`test_the_read_is_made_once_per_commit`; the follow-up's kept cases:
+`test_a_follow_up_kept_case_must_be_reported_passed`,
+`test_a_follow_up_that_loosens_a_kept_case_is_void`,
+`test_a_void_or_uncommitted_follow_up_keeps_nothing`; then
+`test_an_unchanged_file_is_not_read`,
+`test_no_tests_command_is_a_typed_no_verdict` (void, no re-ask part,
+`unchecked_existing_test`), `test_the_rollback_names_each_case_and_why`, and
+`test_same_cases_on_another_commit_compares_only_the_named_cases`
+(`_same_cases_verdicts(at=, cases=)`). The IDs are the round's commit's
+(the file on disk); on the run's start the file is placed and pytest names
+it by its module, so the named cases are matched by `_case_title`.
+Mutation: with the read dropped from `_commit_breaches_of_head`, three fail;
+with named cases matched by their whole ID instead of `_case_title`, four
+fail (the loosening reads as unchanged).
 
 ## Run-written is decided per case, not per file
 
@@ -19728,17 +19761,28 @@ said "change this test case to what the item requires"; each round's rewrite
 was an added-test breach, because the breach check's licence
 (`_redrive_located_ranges`) listed by hand the note shapes it read and a
 control note's `run_case` was not one, so the re-ask restored the file whole
-and the case shipped failing. `tests/test_redrive_run_case_licence.py` (10
+and the case shipped failing. `tests/test_redrive_run_case_licence.py` (11
 tests). Run path: the real `_run_delivery_redrive` over the process world of
 `tests/test_redrive_located_test_lines.py` (real git, State, group loop,
 added-test rule, re-ask and rollback; stubbed `claude_p` and the item
 re-check), the open control the real `_redrive_break_note` of a kept round in
 `pending_controls`, the unmet item located at another case's line. Pinned by
-value: for a settled, a `yes` and a `no` case, the round's rewrite of the
+value: for a settled and a `yes` case, the round's rewrite of the
 case's lines is kept (no re-ask, `added_test_breach == []`, the rewrite at
 HEAD), its entry shows `run_case {test_file, start_line 4, end_line 6,
 case_decision}` with the `run_case` carve-out, and the kept note is
-unchanged; the same rewrite plus a file-level line is still a breach whose
+unchanged; a `no` case is shown its lines and carve-out the same way, but
+the rewrite loosens what it asserts (`toBe(2)` to `toBeGreaterThan(1)`), so
+since #1563 it is not kept: no `added_test_breach`, a `kept_case_breach`
+whose read this runner-less world leaves unmeasured
+(`no_scoped_tests_command`), rolled back, the case at HEAD as it was
+(`test_a_kept_case_is_licensed_but_its_loosening_is_not_kept`); a form
+change of it (`toBe(2)` to `toBe(1 + 1)`) that the kept-case read finds
+keeps what it asserts is read once, on the group's commit, at the drive —
+the verdict reuses that read as its `kept_case@<sha>` step — and the round
+is kept with the change (`test_a_kept_case_s_form_change_is_read_once_and_kept`;
+mutation: the read not moved into the verdict's steps — read twice, it
+fails); the same rewrite plus a file-level line is still a breach whose
 `located_spans` cite `[[4, 6], [9, 9]]` and name `[[1, 1]]` outside; an
 undecided case shows no `run_case`, no carve-out, and its rewrite is rolled
 back. Real git: `_redrive_run_case_lines` gives the case's own lines (a

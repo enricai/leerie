@@ -106121,15 +106121,16 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
     it was handed (`defects`, their keys) (*A base case the task keeps
     outranks a test the run wrote*, *A solution defect the latest judgment
     found outranks a test the run wrote*, `_redrive_judged_run_note`);
-    `keep` names the cases of those it is to keep passing as they assert,
-    each of which must be reported passed on its commit
-    (`_redrive_kept_run_cases`; *A run-written case the sides keep is
-    handed back, not a veto*). `restored`: the cases of existing tests the
-    round's commits restored in their base form (`base_form_restores`);
-    those no licence names as a side are named in the note to keep passing
-    — the caller's measurement of the follow-up's commit, not the note,
-    rolls back a round that gives a case back (*A restore is the group's
-    whoever was handed the case*, #1528, #1547).
+    `keep` names the cases of those it is to keep passing as they assert
+    (`kept_cases`, each with its file), which the group's verdict holds to
+    what they asserted (`_redrive_kept_case_read`; *A run-written case the
+    sides keep is handed back, not a veto*, *A case the task keeps asserts,
+    after a round, what it asserted before*). `restored`: the cases of
+    existing tests the round's commits restored in their base form
+    (`base_form_restores`); those no licence names as a side are named in
+    the note to keep passing — the caller's measurement of the follow-up's
+    commit, not the note, rolls back a round that gives a case back (*A
+    restore is the group's whoever was handed the case*, #1528, #1547).
     Recorded in
     `ge["run_test_change"]`. Returns staging's new head for the caller to
     measure from the start, or None: no new commit (the cases stay new
@@ -106146,7 +106147,8 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
             "from_sha": post_sha,
             **({"base_cases": sorted(base_cases)} if base_cases else {}),
             **({"defects": sorted(defects)} if defects else {}),
-            **({"kept_cases": sorted(keep)} if keep else {})}
+            **({"kept_cases": {c: files[c] for c in sorted(keep)}}
+               if keep else {})}
     ge["run_test_change"] = rec_
     log(f"  {label}: {len(licensed)} case(s) of tests the run wrote "
         + ("are judged against sides the round carried out"
@@ -106222,63 +106224,92 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
                         "none of the cases it was to change: "
                         + ", ".join(stray[:_BASE_FORM_SHOWN]))
         return None
-    if keep:
-        why: dict = {}
-        lost = await _redrive_kept_run_cases(
-            st, caps, staging, {c: files[c] for c in keep},
-            label=f"{label}-kept-cases",
-            log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG, why=why)
-        if lost is None:
-            # No verdict, never a failure: the follow-up is unproven, so it
-            # is not kept, and why is on record (DESIGN §9 *A timeout is no
-            # verdict*).
-            rec_["kept_cases_unmeasured"] = why or {
-                "reason": "no_runner_verdict"}
-            rec_["void"] = ("its run-test follow-up could not be measured on "
-                            "the cases it was to keep passing ("
-                            + str(rec_["kept_cases_unmeasured"].get("reason"))
-                            + ")")
-            return None
-        if lost:
-            rec_["void"] = ("its run-test follow-up did not keep these cases "
-                            "reported passing, as they assert: "
-                            + ", ".join(lost[:_BASE_FORM_SHOWN]))
-            return None
     return head
 
 
-async def _redrive_kept_run_cases(st: "State", caps: dict, staging: Path,
-                                  cases: dict[str, str], *, label: str,
-                                  log_path: Path,
-                                  why: dict | None = None
-                                  ) -> list[str] | None:
-    """The cases of `cases` (`{case id: its file}`) that the runner, run
-    over their files on staging's commit, does not report `passed` —
-    missing from its report or failing — sorted; None when there is no
-    tests command, no scoped run or no report (unmeasured, never a pass;
-    `why`, a dict, then says why, typed: `_capture_failing_test_ids`' own
-    `{reason: timed_out, budget_sec}` or `{reason: no_runner_verdict}`, or
-    `{reason: no_scoped_tests_command}`).
-    A same-round follow-up that was to keep a run-written case as it
-    asserts may change its form, never drop it (DESIGN §8 *A run-written
-    case the sides keep is handed back, not a veto*). Runner IDs only, every
-    language."""
+def _redrive_kept_cases(notes: Iterable[dict], change: dict | None
+                        ) -> dict[str, tuple[str, bool]]:
+    """`{case id: (its file, passing)}` of every run-written case a
+    re-drive group was licensed to change while the task keeps what it
+    asserts (DESIGN §8 *A case the task keeps asserts, after a round, what
+    it asserted before*): a control note's `run_case` decided
+    `keep_what_it_asserts` with its lines (`_redrive_note_licensed_lines`;
+    #1550), and each `kept_cases` entry of the group's same-round
+    follow-up that committed and is not void (`change`,
+    `ge["run_test_change"]`; #901), which must be reported passed
+    (`passing`). Pure."""
+    out: dict[str, tuple[str, bool]] = {}
+    for n in notes:
+        rc = n.get("run_case") if isinstance(n, dict) else None
+        if (isinstance(rc, dict)
+                and rc.get("decision") == "keep_what_it_asserts"
+                and any(x["source"] == "run_case"
+                        for x in _redrive_note_licensed_lines(n))):
+            out[str(n["key"])] = (str(rc["file"]), False)
+    if change and change.get("post_sha") and not change.get("void"):
+        out.update({str(c): (str(f), True) for c, f in
+                    (change.get("kept_cases") or {}).items()})
+    return out
+
+
+async def _redrive_kept_case_read(st: "State", caps: dict, staging: Path,
+                                  pre_sha: str, head: str,
+                                  kept: dict[str, tuple[str, bool]], *,
+                                  label: str, log_path: Path) -> dict:
+    """Whether a re-drive group's commit `head` kept what each case of
+    `kept` (`_redrive_kept_cases`) asserted at its start `pre_sha` (DESIGN
+    §8 *A case the task keeps asserts, after a round, what it asserted
+    before*; #1563): `{void, changed[], lost[], unmeasured?}`. Only a case
+    whose file, or its snapshot, `pre_sha`..`head` changed is read. On the
+    run's own start (`_acceptance_own_start`) its file's two forms must
+    report it alike (`_same_cases_verdicts(at=)` over the kept IDs; a file
+    they do not is `changed`, its kept cases named); on `head` its file's
+    runner report must still name it, `passed` where `passing` (`lost`
+    otherwise). A read giving no verdict is `unmeasured`, typed
+    (`_capture_failing_test_ids`' `why`, `no_own_start`,
+    `no_scoped_tests_command`, or `no_runner_verdict`): the change is
+    unproven, so it is void too. Runner IDs only, every language."""
+    repo = _run_repo(st)
+
+    def moved(f: str) -> bool:
+        snap = _base_form_snapshot(f)
+        return any(_git_blob_bytes(repo, pre_sha, p)
+                   != _git_blob_bytes(repo, head, p)
+                   for p in (f, *([snap] if snap else [])))
+    read = {c: v for c, v in kept.items()
+            if await _off_loop(moved, v[0])}
+    out: dict = {"void": False, "changed": [], "lost": []}
+    if not read:
+        return out
+    files = sorted({f for f, _p in read.values()})
+    own = _acceptance_own_start(st)
     cmd = (resolve_blt(st.repo_root).get(_AXIS_CMD_KEY["tests"])
            or "").strip()
-    if not cmd or not resolve_test_files_scoped(st.repo_root):
-        if why is not None:
-            why["reason"] = "no_scoped_tests_command"
-        return None
-    timeout = float(caps.get("worker_timeout_sec",
-                             DEFAULT_CAPS["worker_timeout_sec"]))
+    if not own or not cmd or not resolve_test_files_scoped(st.repo_root):
+        out.update(void=True, unmeasured={
+            "reason": "no_own_start" if not own
+            else "no_scoped_tests_command"})
+        return out
+    same = await _same_cases_verdicts(
+        st, caps, staging, pre_sha, head, files, label=f"{label}-start",
+        log_path=log_path, at=own, cases=read)
+    why: dict = {}
     got = await _capture_failing_test_ids(
-        str(staging), cmd, st, caps, label=label, log_path=log_path,
-        timeout=timeout, serial=True, files=sorted(set(cases.values())),
-        why=why)
-    if got is None:
-        return None
+        str(staging), cmd, st, caps, label=f"{label}-head",
+        log_path=log_path, timeout=float(caps.get(
+            "worker_timeout_sec", DEFAULT_CAPS["worker_timeout_sec"])),
+        serial=True, files=files, why=why)
+    if got is None or any(v is None for v in same.values()):
+        out.update(void=True, unmeasured=why if got is None else {
+            "reason": "no_runner_verdict"})
+        return out
     have = got.get("cases") or {}
-    return sorted(c for c in cases if have.get(c) != "passed")
+    out["changed"] = sorted(c for c, (f, _p) in read.items()
+                            if same[f] is False)
+    out["lost"] = sorted(c for c, (_f, p) in read.items()
+                         if c not in have or (p and have[c] != "passed"))
+    out["void"] = bool(out["changed"] or out["lost"])
+    return out
 
 
 def _redrive_objection_text(o: dict) -> str:
@@ -111034,21 +111065,29 @@ async def _comment_only_verdicts(st: "State", caps: dict, staging: Path,
 async def _same_cases_verdicts(st: "State", caps: dict, staging: Path,
                                pre_sha: str, post_sha: str,
                                files: list[str], *, label: str,
-                               log_path: Path) -> dict[str, bool | None]:
+                               log_path: Path, at: str | None = None,
+                               cases: Iterable[str] | None = None
+                               ) -> dict[str, bool | None]:
     """Per test-case file of `files`, changed between `pre_sha` and
     `post_sha`, whether the repository's runner reports the same cases for
-    both forms on the round's commit — the measurement the comment rule and
-    the layout licence both rest on (DESIGN §8 *A change to a test's
-    comments alone is no change to the test, when its runner agrees*, *No
-    re-drive round changes a test the run added*): its `pre_sha` form run
-    in place of its own (`_base_form_place(base=pre_sha)`, held-out
-    sandbox), then its own form, each once
-    (`_capture_failing_test_ids(serial=True)`). True when both report the
-    same case IDs with the same outcomes — two runs that each collect no
-    case of the file agree (DESIGN §9 *A clean run's report is the runner's
-    answer about what it collects*) — False when they differ, None when
-    unmeasured (no report, no scoped test command, a path not written
-    through, or staging not at `post_sha`)."""
+    both forms — the measurement the comment rule, the layout licence and
+    the kept-case read rest on (DESIGN §8 *A change to a test's comments
+    alone is no change to the test, when its runner agrees*, *No re-drive
+    round changes a test the run added*, *A case the task keeps asserts,
+    after a round, what it asserted before*). On the round's commit (`at`
+    None): its `pre_sha` form run in place of its own
+    (`_base_form_place(base=pre_sha)`, held-out sandbox), then its own
+    form. On commit `at` (a tree of the run's measurement pool there,
+    `_validity_tree`): each form placed there in turn, `pre_sha`'s then
+    `post_sha`'s. Each run once (`_capture_failing_test_ids(serial=True)`).
+    True when both report the same case IDs with the same outcomes — only
+    the cases of `cases`, when given, each matched by its title
+    (`_case_title`; absent from both agrees) — two runs
+    that each collect no case of the file agree (DESIGN §9 *A clean run's
+    report is the runner's answer about what it collects*) — False when
+    they differ, None when unmeasured (no report, no scoped test command, a
+    path not written through, no tree at `at`, or, on the round's commit,
+    staging not at `post_sha`)."""
     repo = _run_repo(st)
     files = list(files)
     out: dict[str, bool | None] = {f: None for f in files}
@@ -111056,29 +111095,58 @@ async def _same_cases_verdicts(st: "State", caps: dict, staging: Path,
         return out
     cmd = (resolve_blt(st.repo_root).get(_AXIS_CMD_KEY["tests"])
            or "").strip()
-    after = await _branch_head_sha(str(staging)) or ""
+    after = at or await _branch_head_sha(str(staging)) or ""
     if not cmd or not resolve_test_files_scoped(st.repo_root) or (
-            after != post_sha):
+            at is None and after != post_sha):
         return out
-    pairs, taken, removed = await _off_loop(
-        _base_form_place, st, repo, pre_sha, files, [after])
+    # A named case is matched by its title (`_case_title`): a runner may
+    # name its file otherwise where the file is placed than where it is on
+    # disk (`_runner_report_cases`' `class_files`), and each run is of one
+    # file.
+    only = None if cases is None else {_case_title(c) for c in cases}
     timeout = float(caps.get("worker_timeout_sec",
                              DEFAULT_CAPS["worker_timeout_sec"]))
-    for f in files:
-        if f in taken:
-            continue
-        start = await _capture_failing_test_ids(
-            str(staging), cmd, st, caps, label=f"{label}-start-form",
-            log_path=log_path, timeout=timeout, serial=True, files=[f],
-            replace=tuple(p for p in pairs
-                          if p[1] in (f, _base_form_snapshot(f))),
-            remove=removed.get(after, ()))
-        own = await _capture_failing_test_ids(
-            str(staging), cmd, st, caps, label=f"{label}-own-form",
-            log_path=log_path, timeout=timeout, serial=True, files=[f])
-        if start is None or own is None:
-            continue
-        out[f] = (start.get("cases") or {}) == (own.get("cases") or {})
+    lease = None
+    tree = str(staging)
+    if at is not None:
+        try:
+            lease = await _validity_tree(st, caps, at)
+        except AcceptanceTreeError as e:
+            log(f"  {label}: no tree at {at[:12]} ({e}) — unmeasured")
+            return out
+        tree = str(lease["path"])
+    try:
+        forms = [await _off_loop(_base_form_place, st, repo, sha, files,
+                                 [after])
+                 for sha in ((pre_sha,) if at is None
+                             else (pre_sha, post_sha))]
+        for f in files:
+            if any(f in taken for _p, taken, _r in forms):
+                continue
+            got = []
+            for name, (pairs, _t, removed) in zip(("start", "end"), forms):
+                got.append(await _capture_failing_test_ids(
+                    tree, cmd, st, caps, label=f"{label}-{name}-form",
+                    log_path=log_path, timeout=timeout, serial=True,
+                    files=[f],
+                    replace=tuple(p for p in pairs
+                                  if p[1] in (f, _base_form_snapshot(f))),
+                    remove=removed.get(after, ())))
+            if at is None:
+                got.append(await _capture_failing_test_ids(
+                    tree, cmd, st, caps, label=f"{label}-own-form",
+                    log_path=log_path, timeout=timeout, serial=True,
+                    files=[f]))
+            if any(g is None for g in got):
+                continue
+            a, b = ((g.get("cases") or {}) for g in got)
+            if only is not None:
+                a, b = ({_case_title(c): v for c, v in x.items()
+                         if _case_title(c) in only} for x in (a, b))
+            out[f] = a == b
+    finally:
+        if lease is not None:
+            _release_measurement_tree(lease)
     return out
 
 
@@ -112132,7 +112200,9 @@ def _redrive_committed_staged(staging: Path, pre_sha: str, post_sha: str,
 # round's gate is of that kind too (#1092), but read beside them in
 # `_commit_breaches_of_head`: it runs a confined script, so it needs the
 # execution lock and the tree's grants, and its record is a dict
-# (`ge["gate"]`), not a list of paths.
+# (`ge["gate"]`), not a list of paths. So is the kept-case read (#1563): it
+# runs the case's file on the run's own start and on the commit, and its
+# record is a dict (`ge["kept_case_breach"]`).
 COMMIT_DECIDED_FIELDS = ("added_test_breach", "test_closure_breach",
                          "committed_staged", "conflict_lines_breach")
 
@@ -112219,6 +112289,16 @@ CONFLICT_LINES_BREACH_PART = (
     "Put those lines back exactly as they were at the commit this round "
     "started from ({base}) (line numbers as at {base}; read them with `git "
     "show {base}:<file>`), and make the fix somewhere else.\n")
+KEPT_CASE_BREACH_PART = (
+    "It changed what test case(s) this run wrote assert, which the task "
+    "keeps as they assert — you may change only their form, never loosen, "
+    "drop, skip or rename them:\n"
+    "{cases}\n"
+    "Put back what each asserts as it was at the commit this round started "
+    "from ({base}) (read it with `git show {base}:<file>`): keep the case "
+    "and its name, and change the production code, or only the case's form "
+    "(an exact argument, a whole-object, a snapshot or a call-count match), "
+    "so it asserts the same behaviour.\n")
 ESCALATION_GATE_PART = (
     "It weakens a test, or hides missing required data or an error, which "
     "this last round may not:\n"
@@ -112252,9 +112332,11 @@ def _commit_breach_parts(breaches: dict, pre_sha: str) -> str:
     and the cited ones to keep (#1409), then the other test files (a
     run-added one by its path, a closure entry not already named in its
     words), then the
-    shown source in history, then the escalation gate's findings
-    (`_escalation_gate_rows`). Empty when nothing there is the worker's to
-    undo."""
+    shown source in history, then the kept cases whose assertion it changed
+    (`kept_case_breach`, `KEPT_CASE_BREACH_PART`), then the conflicted
+    lines, then the escalation gate's findings (`_escalation_gate_rows`).
+    Empty when nothing there is the worker's to undo (a kept-case read with
+    no verdict among them)."""
     base = str(pre_sha)[:12]
     located = breaches.get("located_spans") or {}
 
@@ -112280,6 +112362,11 @@ def _commit_breach_parts(breaches: dict, pre_sha: str) -> str:
             base=base, files="\n".join(
                 f"  - `{p}`" for p in breaches["committed_staged"]))
     gate_rows = _escalation_gate_rows(breaches.get("gate") or {})
+    kc = breaches.get("kept_case_breach") or {}
+    kept_rows = sorted({*(kc.get("changed") or []), *(kc.get("lost") or [])})
+    if kept_rows:
+        parts += KEPT_CASE_BREACH_PART.format(
+            base=base, cases="\n".join(f"  - `{c}`" for c in kept_rows))
     if breaches.get("conflict_lines_breach"):
         parts += CONFLICT_LINES_BREACH_PART.format(
             base=base, lines="\n".join(
@@ -112311,12 +112398,18 @@ async def _redrive_escalation_gate_read(st: "State", staging: Path,
 async def _commit_breaches_of_head(st: "State", tree: Path, pre_sha: str,
                                    notes: list[dict], staged: list[dict],
                                    prints: dict[int, frozenset[bytes]], *,
+                                   caps: dict, kept_reads: dict[str, dict],
                                    gates: dict[str, dict] | None = None,
                                    change: dict | None = None
                                    ) -> tuple[str | None, dict]:
     """`tree`'s HEAD and `_redrive_commit_breaches_at` of `pre_sha`..HEAD
     against the run's base, with the repository's test globs; `{}` when
-    HEAD is unreadable or `pre_sha`. `gates` is given for an escalated round
+    HEAD is unreadable or `pre_sha`. The kept-case read of HEAD
+    (`_redrive_kept_case_read` over `_redrive_kept_cases(notes, change)`;
+    DESIGN §8 *A case the task keeps asserts, after a round, what it
+    asserted before*), kept in `kept_reads` by commit and made once per
+    commit, joins them as `kept_case_breach` when it voids the round.
+    `gates` is given for an escalated round
     (DESIGN §8 *A breach the group's own commit made is decided, and given
     back, at once*; #1092): the escalation gate's read of HEAD
     (`_redrive_escalation_gate_read`), kept in `gates` by commit and made
@@ -112328,6 +112421,14 @@ async def _commit_breaches_of_head(st: "State", tree: Path, pre_sha: str,
         _redrive_commit_breaches_at, _run_repo(st), _diff_base(st) or "",
         tree, pre_sha, head, notes, resolve_test_file_globs(st.repo_root),
         staged, prints, change)
+    kept = _redrive_kept_cases(notes, change)
+    if kept:
+        if head not in kept_reads:
+            kept_reads[head] = await _redrive_kept_case_read(
+                st, caps, tree, pre_sha, head, kept, label="kept-case",
+                log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG)
+        if kept_reads[head]["void"]:
+            found["kept_case_breach"] = kept_reads[head]
     if gates is not None:
         if head not in gates:
             gates[head] = await _redrive_escalation_gate_read(
@@ -112985,6 +113086,7 @@ async def _commit_breach_gate(st: "State", tree: Path, pre_sha: str,
                               prints: dict[int, frozenset[bytes]], *,
                               caps: dict, label: str,
                               reask: Callable[..., Awaitable[None]],
+                              kept_reads: dict[str, dict],
                               gates: dict[str, dict] | None = None,
                               change: dict | None = None
                               ) -> list[dict]:
@@ -112995,9 +113097,10 @@ async def _commit_breach_gate(st: "State", tree: Path, pre_sha: str,
     `caps["commit_breach_reasks"]` re-asks were spent, `reask(
     _commit_breach_reask_note(breaches, pre_sha), "breach")` (the same
     worker, `_clean_tree_reasker`); a re-ask that raises spends its attempt.
-    `gates` (an escalated round's) goes to `_commit_breaches_of_head`; a
-    breach with no part the worker can undo (an AST script that could not
-    run) asks nothing.
+    `kept_reads` and `gates` (an escalated round's) go to
+    `_commit_breaches_of_head`; a breach with no part the worker can undo
+    (an AST script that could not run, a kept-case read with no verdict)
+    asks nothing.
     Returns one `{post_sha, breaches, error?}` per re-ask. The caller checks
     I1 again after any re-ask and reads the breaches once more to decide."""
     cap = int(caps.get("commit_breach_reasks",
@@ -113005,8 +113108,8 @@ async def _commit_breach_gate(st: "State", tree: Path, pre_sha: str,
     asked: list[dict] = []
     while len(asked) < cap:
         head, breaches = await _commit_breaches_of_head(
-            st, tree, pre_sha, notes, staged, prints, gates=gates,
-            change=change)
+            st, tree, pre_sha, notes, staged, prints, caps=caps,
+            kept_reads=kept_reads, gates=gates, change=change)
         if not breaches or not _commit_breach_parts(breaches, pre_sha):
             break
         asked.append({"post_sha": head, "breaches": breaches})
@@ -119752,6 +119855,21 @@ def _redrive_rollback_why(ge: dict) -> list[tuple[str, str]]:
                     "it changed what an existing test pinned on the base: "
                     + _base_form_reason([{"id": i} for i in
                                          ge["base_form_changed"]])))
+    kc = ge.get("kept_case_breach") or {}
+    if kc.get("changed") or kc.get("lost"):
+        why.append(("broke_existing_test",
+                    "it changed what a test case this run wrote and the task "
+                    "keeps asserts: "
+                    + "; ".join(
+                        [f"{c} (reads otherwise on the run's start)"
+                         for c in kc.get("changed") or []]
+                        + [f"{c} (not reported as kept on its commit)"
+                           for c in kc.get("lost") or []])))
+    elif kc.get("unmeasured"):
+        why.append(("unchecked_existing_test",
+                    "the check that it kept what a test case this run wrote "
+                    "and the task keeps asserts gave no verdict ("
+                    + str(kc["unmeasured"].get("reason")) + ")"))
     gate = ge.get("gate") or {}
     if gate.get("void"):
         parts = [f"{k} {gate[k]}" for k in ("weakened", "schema", "ast")
@@ -120975,6 +121093,21 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                                                       post_sha))
             ge["gate"] = eg
             void = void or eg["void"]
+        # What a kept case asserts holds on the commit the group ends on too,
+        # the follow-up's kept cases among them (DESIGN §8 *A case the task
+        # keeps asserts, after a round, what it asserted before*; #1563):
+        # read at the drive's commit already, its step on record.
+        kept_cases = _redrive_kept_cases(gnotes, ge.get("run_test_change"))
+        if kept_cases:
+            kc = await _redrive_step(
+                st, rec, vrec, "kept_case", post_sha,
+                lambda: _redrive_kept_case_read(
+                    st, caps, staging, pre_sha, post_sha, kept_cases,
+                    label=f"redrive-r{rnd}g{gi}-kept-case",
+                    log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG))
+            if kc["void"]:
+                ge["kept_case_breach"] = kc
+                void = True
         rat: dict = {}
         # A group a cheaper check rejected before its tests — a merge check
         # or the read of its met items — still goes through the ratchet,
@@ -121876,6 +122009,10 @@ async def _redrive_commit_gates(st: "State", caps: dict, staging: Path,
     gates: dict[str, dict] | None = (
         drive.setdefault("escalation_gate", {}) if drive["escalate"]
         else None)
+    # So is the kept-case read, once per commit, its step the verdict's own
+    # there (DESIGN §8 *A case the task keeps asserts, after a round, what
+    # it asserted before*).
+    kept_reads: dict[str, dict] = drive.setdefault("kept_case", {})
     if not unclean:
         # A breach its own commit decided — a rule read from its commits
         # alone, which no later stage can license — goes back to the same
@@ -121884,8 +122021,8 @@ async def _redrive_commit_gates(st: "State", caps: dict, staging: Path,
         # I1 again.
         b_asked = await _commit_breach_gate(
             st, staging, pre_sha, gnotes, staged, prints, caps=caps,
-            label=f"redrive-r{rnd}g{gi}", reask=reask, gates=gates,
-            change=change)
+            label=f"redrive-r{rnd}g{gi}", reask=reask,
+            kept_reads=kept_reads, gates=gates, change=change)
         if b_asked:
             ge["commit_breach_reasks"] = [
                 *(ge.get("commit_breach_reasks") or []), *b_asked]
@@ -121894,8 +122031,8 @@ async def _redrive_commit_gates(st: "State", caps: dict, staging: Path,
                 reask=reask, branch=branch, base=pre_sha)
     if not unclean:
         _h, breaches = await _commit_breaches_of_head(
-            st, staging, pre_sha, gnotes, staged, prints, gates=gates,
-            change=change)
+            st, staging, pre_sha, gnotes, staged, prints, caps=caps,
+            kept_reads=kept_reads, gates=gates, change=change)
     if not unclean and not breaches and not drive.get("bf_open",
                                                      drive["bf_live"]):
         # Its near tests first when they cost less than the merge checks:
@@ -121924,8 +122061,8 @@ async def _redrive_commit_gates(st: "State", caps: dict, staging: Path,
                 reask=reask, branch=branch, base=pre_sha)
             if not unclean:
                 _h, breaches = await _commit_breaches_of_head(
-                    st, staging, pre_sha, gnotes, staged, prints,
-                    gates=gates, change=change)
+                    st, staging, pre_sha, gnotes, staged, prints, caps=caps,
+                    kept_reads=kept_reads, gates=gates, change=change)
     return unclean, breaches, drive_mc, near_first
 
 
@@ -122021,7 +122158,7 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
     _charge_redrive_time(st, _worker_seconds() - w0)
     drive_sha = await _branch_head_sha(str(staging))
     vrec = {k: v for k, v in drive.items()
-            if k not in ("escalation_gate", "hand_back")}
+            if k not in ("escalation_gate", "kept_case", "hand_back")}
     steps = dict(drive.get("steps") or {})
     if near_first and near_first["post_sha"] == drive_sha:
         steps[f"near@{drive_sha}"] = near_first["verdict"]
@@ -122030,6 +122167,9 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
     gate_read = (drive.get("escalation_gate") or {}).get(drive_sha)
     if gate_read is not None:
         steps[f"gate@{drive_sha}"] = gate_read
+    kept_read = (drive.get("kept_case") or {}).get(drive_sha)
+    if kept_read is not None:
+        steps[f"kept_case@{drive_sha}"] = kept_read
     vrec.update({"drive_sha": drive_sha, "head": drive_sha,
                  "steps": steps, "merge_checks": drive_mc})
     rec["in_flight"].pop("drive", None)
