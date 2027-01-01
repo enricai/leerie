@@ -19421,6 +19421,42 @@ probe facts read back to `read_text` — 3 fail; the re-run read — 1; the
 effects script back to TypeScript's line count — 4; `_runner_lines` to `[n]`
 — 12; `_blob_at` back to `text=True` — 1.
 
+### What a round is told to change in a test the run added, it may change (#1550)
+
+A TypeScript run (leerie 0.113.460): a run-written case the intent resolver
+had settled task-required rode four rounds as an open control whose detail
+said "change this test case to what the item requires"; each round's rewrite
+was an added-test breach, because the breach check's licence
+(`_redrive_located_ranges`) listed by hand the note shapes it read and a
+control note's `run_case` was not one, so the re-ask restored the file whole
+and the case shipped failing. `tests/test_redrive_run_case_licence.py` (10
+tests). Run path: the real `_run_delivery_redrive` over the process world of
+`tests/test_redrive_located_test_lines.py` (real git, State, group loop,
+added-test rule, re-ask and rollback; stubbed `claude_p` and the item
+re-check), the open control the real `_redrive_break_note` of a kept round in
+`pending_controls`, the unmet item located at another case's line. Pinned by
+value: for a settled, a `yes` and a `no` case, the round's rewrite of the
+case's lines is kept (no re-ask, `added_test_breach == []`, the rewrite at
+HEAD), its entry shows `run_case {test_file, start_line 4, end_line 6,
+case_decision}` with the `run_case` carve-out, and the kept note is
+unchanged; the same rewrite plus a file-level line is still a breach whose
+`located_spans` cite `[[4, 6], [9, 9]]` and name `[[1, 1]]` outside; an
+undecided case shows no `run_case`, no carve-out, and its rewrite is rolled
+back. Real git: `_redrive_run_case_lines` gives the case's own lines (a
+one-line case among one-line siblings: its line alone, though `_case_block`
+reads the whole describe), and nothing for an undecided case, a case
+declared nowhere, one found on two lines, or a renamed case whose short tail
+sits in another case's title. The guard (a repo guard by what it reads):
+every note kind `_redrive_note` renders, read from its source, has notes
+here; for each, the lines its rendered entry hands out to change equal
+`_redrive_located_ranges`, and the carve-outs shown are
+`_redrive_licence_sources`; it found the `unmet_item` carve-out reading as
+every entry's `locations` while only a process item's are licensed. All 10
+fail on `origin/main` (the three keep tests on the breach re-ask itself).
+Mutations: the `run_case` source dropped from `_redrive_note_licensed_lines`
+— 5 fail; `own=True`, the one-line rule and the title rule
+dropped together — 3; the title rule alone — 1.
+
 ## A turn is taken once (#1285)
 
 `tests/test_redrive_turn_taken_once.py` drives the real

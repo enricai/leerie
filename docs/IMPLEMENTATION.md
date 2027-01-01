@@ -9483,10 +9483,12 @@ against the task before anything restores it*; rows below).
 | `_base_form_case_file_kept(base_text, pre_text, post_text, *, own_lines=False)` | Whether a round that left a base-form case file as `post_text` kept its test (DESIGN §8 *A round changes what the test is run against, never the test*): `post_text` is not None and, with each text's lines (`str.splitlines(keepends=True)`; `pre_text` None reads as no lines) and the base lines another text matches taken from `difflib.SequenceMatcher(None, base, other, autojunk=False).get_matching_blocks()`, the base lines `pre_text` matches are, in their order, a subsequence of the base lines `post_text` matches, and every line of `post_text` that the base→post match leaves unmatched is a line of `pre_text`. The round is read from its start: a base line already absent from `pre_text` (a case the task changes) is not required (issue #751). Whole lines, no parsing; `_base_form_closure_breach` passes each blob's raw bytes (`_git_blob_bytes`) decoded `utf-8` with `surrogateescape`, so two different undecodable bytes are two different lines. `own_lines=True` (a same-round follow-up's licence, `_base_form_closure_breach(followed=)`; DESIGN §8 *A base case the task keeps outranks a test the run wrote*, #750) drops the last condition: lines of its own are allowed, the base lines its start had must still be there in the base's order. |
 | `_base_form_closure_breach(repo, base, pre_sha, post_sha, case_files, globs=None, comment_verdicts=None, licensed=None, followed=None)` | Each path `git diff --name-status pre_sha post_sha` changed that is in `_base_form_closure(pre_sha)` and either is a base-form case file — `_base_form_case`, a suffix outside `_BASE_FORM_NO_REPORT_EXT`, present at `base` — whose blobs at `base`, `pre_sha` and `post_sha` fail `_base_form_case_file_kept` (for a path in `followed` — a same-round follow-up's file the group's own commit left alone, `_redrive_licensed_test_files`, never a located or layout licence — with `own_lines=True`) ("<path> (a base-form case file whose base lines were changed or removed, or with lines neither the base nor the round's start had)"), or is any other closure file not, at `post_sha`, the same blob as at `base` ("<path> (its cases' test closure, not put back exactly as at the run's base)"); or is a test file present at `pre_sha` and absent at `base` ("<path> (a test this run added)", `_redrive_added_test_breach`'s entries, with `comment_verdicts` and `licensed`); `[]` when none. `comment_verdicts=None` (`_comment_only_verdicts`' result): a path of `_comment_only_files(pre_sha, post_sha)` whose verdict is `True` is none of these, whichever it is; `False`, `None` or no entry leaves it to the rules above. |
 | `_redrive_licensed_test_files(repo, pre_sha, post_sha, change)` | The test files a group's same-round follow-up was licensed to change and did (DESIGN §8 *No re-drive round changes a test the run added*, *A test the run wrote is judged too*), sorted: `change` is `ge["run_test_change"]` (`_redrive_run_test_change`); `[]` when it is absent, `void`, or has no `post_sha` (no commit) or no `from_sha`; else each of `change["files"]` that `git diff --name-only --no-renames pre_sha change["from_sha"]` does not name (the group's own commit left it alone) and that is present at `post_sha` (deleting it is no change of its cases). Paths and blobs only. |
-| `_redrive_located_ranges(notes)` | The cited line ranges `{os.path.normpath(path): [(s, e)]}` the located licence covers (DESIGN §8 *No re-drive round changes a test the run added*): over every `unmet_item` note with `process` true, its every `locations` entry (the per-recipient list, uncapped — the note shows every one), and every `solution_defect` note whose `run_test.decision` is `change_to_agree`, its `run_test` (`file`, `start_line`, `end_line`) (#1108); each with an int `start_line` ≥ 1 (`end_line` below it, or absent, reads as `start_line`). |
+| `_redrive_note_licensed_lines(note)` | The lines of a test file a handed re-drive note tells its round to change — the one reading of a note's licence, which `_redrive_located_ranges` (the breach check's licence) and `_redrive_note`'s carve-outs of the run-added test rule both are (DESIGN §8 *No re-drive round changes a test the run added*: what a round is told to change in a test the run added, it is licensed to change, and nothing else; #1550): `[{source, path, start_line, end_line}]`, in order, `source` the field that licenses the entry (`locations`, `run_test` or `run_case`) — an `unmet_item` note with `process` true, its every `locations` entry (the per-recipient list, uncapped — the note shows every one); a note whose `run_test.decision` is `change_to_agree`, its `run_test` (`file`, `start_line`, `end_line`) (#1108, #1471); a `control_regression` note whose `run_case` carries a `decision` in `_RUN_CASE_DECISIONS`' values and its `start_line`/`end_line` (`_redrive_run_case_lines`), those lines (#1550). Any other note: `[]`. Entries without a `path` are dropped. Pure. `_redrive_licence_sources(notes)` is the set of their `source`s in `_REDRIVE_LICENCE_CARVES`' order (`locations`, `run_test`, `run_case`), and `_redrive_note` appends each one's carve-out text from that dict to the run-added test clause, so the handout has no licence list of its own. |
+| `_redrive_run_case_lines(repo, sha, note)` | The lines of the run-written case a control note names (its `run_case`, `_redrive_break_note`) that the note tells the round to change, at `sha` (the group's start) in the run's repository: None unless `run_case.intent_decision` is a key of `_RUN_CASE_DECISIONS` (`yes`: change to agree; `no`: change its form only — an undecided case is told nothing to change) and the file at `sha` declares the case (`_case_name_lines(note["key"], …)` finds it on a line whose length — the characters of the name it spells out itself — is above 0: a title that is all placeholder reads as any case and locates nothing); else `{decision: _RUN_CASE_DECISIONS[intent_decision], start_line, end_line}`, 1-based: `_case_block_span(lines, at, own=True)` of the one line it is found on. None as well when it is found on more than one line, or when the key found lies inside a quoted string of that line (`_CASE_TITLE_LITERAL`, each `_scope_norm`ed) and equals none of them: a renamed case's short tail can sit inside another case's title. A key declared outside any quoted string (an identifier) is not held to it. Called at each group's start, after `pre_sha` is read, for every `gnotes` entry with a `run_case`; a non-None result rides in the group's notes as a copy, `run_case: {**run_case, **lines}` (the persisted note is never changed; the copy is in the drive record, so a resume reads the same lines), and `_redrive_note` shows it on the entry as `run_case: {test_file, start_line, end_line, case_decision}`. Paths, blobs and line numbers only. |
+| `_redrive_located_ranges(notes)` | The cited line ranges `{os.path.normpath(path): [(s, e)]}` the located licence covers (DESIGN §8 *No re-drive round changes a test the run added*): every `_redrive_note_licensed_lines(n)` entry of every note in `notes`, each with an int `start_line` ≥ 1 (`end_line` below it, or absent, reads as `start_line`). |
 | `_located_outside(path, before, after, hunks, rs)` | The spans `(lo, hi)` of `before`'s lines (1-based) where the change to `after` lies outside every range of `rs`, sorted, a span starting at or before the line after the previous one's end merged into it (#1409). When both `_layout_leaves` are not None: `difflib.SequenceMatcher(None, …, autojunk=False)` over the two leaf lists' `(type, bytes)`; a non-equal opcode with old tokens `i1..i2` is outside unless one range holds `a[i1]`'s start line and `a[i2-1]`'s end line (span those lines); an insertion (`i1 == i2`) is outside unless one range holds the end line of `a[i1-1]` or the start line of `a[i1]` (span that line, the first of them; line 1 when neither exists). Else on `hunks` (`(a, k)` from `git diff -U0`): `k > 0` outside unless one range holds `a..a+k-1`; `k = 0` outside unless `s - 1 <= a <= e` for one range (span `max(a, 1)`). On tokens, a run is also inside when at least one hunk meets its lines (`k > 0`: `a <= hi` and `a + k - 1 >= lo`; `k = 0`: `lo - 1 <= a <= hi`; an insertion's lines being its neighbours' lines) and every such hunk is inside by the line rule, so the token reading never licenses less than the line reading. Layout is no token, so a formatter's re-wrap moves nothing. |
 | `_redrive_located_test_spans(repo, pre_sha, post_sha, notes)` | Per path of `_redrive_located_ranges(notes)` (sorted) present at `post_sha` with at least one `git --literal-pathspecs diff -U0 --no-renames --no-ext-diff --no-color pre_sha post_sha -- <path>` hunk (`_DIFF_HUNK_BOTH_RE`), `_located_outside(path, <blob at pre_sha>, <blob at post_sha>, hunks, ranges)`; a path deleted at `post_sha` or unchanged is absent. Paths, blobs and line numbers only, every language (DESIGN §8 *No re-drive round changes a test the run added*, #685, #1409). |
-| `_redrive_located_test_licence(repo, pre_sha, post_sha, notes)` | The files a group may change because a process item's located note, or a note (a solution defect or an unmet item) decided to change a run test's lines (`run_test` `change_to_agree`), it was handed cites lines in them (read only by the run-added test rule, so only a test file's entry matters) (DESIGN §8 *No re-drive round changes a test the run added*, *Delivery re-drive* rule 2, *A note located in a test the run wrote is a question about that test*), sorted: each path `_redrive_located_test_spans` gives `[]` — changed, left in place, every token changed on a cited line. |
+| `_redrive_located_test_licence(repo, pre_sha, post_sha, notes)` | The files a group may change because a note it was handed tells it to change lines in them (`_redrive_note_licensed_lines`: a process item's located note, a note decided to change a run test's lines — `run_test` `change_to_agree` — or a control note on a decided run-written case, its `run_case` lines) (read only by the run-added test rule, so only a test file's entry matters) (DESIGN §8 *No re-drive round changes a test the run added*, *Delivery re-drive* rule 2, *A note located in a test the run wrote is a question about that test*), sorted: each path `_redrive_located_test_spans` gives `[]` — changed, left in place, every token changed on a cited line. |
 | `_redrive_added_tests(repo, base, pre_sha, post_sha, globs=None, comment_verdicts=None, licensed=None)` | The paths behind `_redrive_added_test_breach`'s entries (and `_base_form_closure_breach`'s run-added clause), sorted: each path `git diff --name-status --no-renames pre_sha post_sha` changed (modified or deleted) that is a test file (`_is_test_file(path, globs)`), present at `pre_sha` and absent at `base`, less those in `_comment_only_files(pre_sha, post_sha)` with `comment_verdicts[path] is True` and those in `licensed` (`_redrive_licensed_test_files`, and in a re-drive group also `_redrive_located_test_licence`). |
 | `_redrive_added_test_breach(repo, base, pre_sha, post_sha, globs=None, comment_verdicts=None, licensed=None)` | Each `_redrive_added_tests` path as "<path> (a test this run added)" (`_ADDED_TEST_WORDS`); `[]` when none (DESIGN §8 *No re-drive round changes a test the run added*). |
 | `_executable_form(path, source)` | `(events, gaps)` of `source` (bytes) parsed by `tree_sitter_language_pack` (`detect_language(path)`): `events`, every node whose type does not contain `_COMMENT_NODE_WORD` (`"comment"`, the grammars' own naming) in document order, `("(", type)` … `(")",)` around a node with children and `("tok", type, bytes)` for a childless one (its exact bytes); a comment node's subtree is skipped. `gaps`, one per stretch between two consecutive tokens, plus the stretch before the first and the one after the last: `(bytes, has_comment, blank, breaks, comments)`, where `blank` means the stretch less its comments is only `_GAP_BLANK_BYTES` (ASCII whitespace), `breaks` is the frozenset of `_LINE_BREAK_BYTES` (`\n`, `\r`, U+2028, U+2029, U+0085) it holds, and `comments` is each comment node in it as `(start, end)` offsets into `bytes`, in order. None when no grammar knows the path, the parse raises, or the root `has_error`. |
@@ -13215,7 +13217,13 @@ with no round or no branch):
   follows, no closer, and the next line is at its indentation, the block
   is `_case_block` of the nearest non-blank line above at a smaller
   indentation (the statement the declaration continues), when there is
-  one. The base's text is
+  one; `_case_block` is `lines[slice(*_case_block_span(lines, at))]`, the
+  span `(start, end)` 0-based with `end` exclusive.
+  `_case_block_span(lines, at, own=True)` is the case's own lines alone —
+  the declaration line, the blank or deeper lines after it and the closer,
+  with neither the upward statement fallback nor the unbroken lines above
+  (either may be another case) — which `_redrive_run_case_lines` licenses
+  (#1550). The base's text is
   `git cat-file blob <base_sha>:<file>` in the run's repository, the
   head's the blob `_cases_base_commit` laid over it (`_object_lines(repo,
   obj) -> list[str] | None`, read in a thread by
@@ -19030,7 +19038,7 @@ and saved as it finishes:
   []>)`. `case_decision` is `change_to_agree` for a `run_case` whose
   `intent_decision` is `yes`, `keep_what_it_asserts` for `no`, and
   `undecided` for none. `_redrive_note` renders each, on a
-  `control_regression` entry rendered as `{kind, test, detail}`, as
+  `control_regression` entry rendered as `{kind, test, detail}` (and `run_case` when the case is decided and located, `_redrive_run_case_lines`), as
   `{read_it: "git diff <pre_sha> <commit>", case_decision,
   contradicts_decision}` under `redecision_changes` (`contradicts_decision`
   true only for `keep_what_it_asserts`), with a `RE-DECISION CHANGE TO A
@@ -19879,8 +19887,19 @@ and saved as it finishes:
   decision}` and, when any is handed, a RUN-WRITTEN TEST LINES paragraph
   (a solution_defect or unmet_item with `run_test`), and the run-added test
   clause's licence for an entry whose `run_test` is `change_to_agree`.
-  `_redrive_located_ranges` adds the `run_test` lines of any note decided
-  `change_to_agree` to the cited ranges.
+  `_redrive_note_licensed_lines` reads the `run_test` lines of any note
+  decided `change_to_agree` as lines the note licenses, so
+  `_redrive_located_ranges` covers them. The run-added test clause's
+  carve-outs are chosen from `_redrive_note_licensed_lines` itself
+  (`_redrive_licence_sources`, `_REDRIVE_LICENCE_CARVES`), one per
+  source a handed note licenses through: `locations` (a process
+  `unmet_item`), `run_test` (decided `change_to_agree`) and `run_case` (a
+  `control_regression` on a decided run-written case, with its lines:
+  "; but where a kind=control_regression entry's `run_case` cites
+  `start_line`-`end_line` of such a file, those lines are the case its
+  `detail` tells you to change: change them as it says, and nothing else in
+  that file"), so the handout names exactly the lines the breach check
+  licenses (#1550).
   `_redrive_record_run_test_settled(rec, ge, live, rnd, gi) -> list[str]`:
   for each note of `live` whose `run_test` decision is
   `keep_what_it_asserts` and whose answer in `ge["defect_answers"]` (its
@@ -20001,15 +20020,21 @@ and saved as it finishes:
   also that a probe that can pass only by changing what such a test pins
   is committed anyway and the trade adjudicated). Its closing paragraph
   forbids changing or
-  deleting a test file this run added, and, when a note is a `process`
-  `unmet_item` carrying `locations`, adds that lines of such a file its
-  `locations` cite are the code at fault, to change and nothing else in
-  that file (`_redrive_located_test_licence`), and that those `locations`
-  are the group's share of the item — lines its `evidence` describes that
-  they do not cite, in that file or another, are another worker's, and a
-  round changing them is rolled back (#1409) — and, when a `solution_defect`
-  note's `run_test.decision` is `change_to_agree`, the same of its lines
-  (#1108). `_redrive_probe_objections(raw, probes) ->
+  deleting a test file this run added, and adds one carve-out per source
+  the handed notes license lines through (`_redrive_licence_sources`,
+  `_REDRIVE_LICENCE_CARVES`): `locations`, when a note is a `process`
+  `unmet_item` carrying them (its entry rendered with `process: true`) —
+  the lines of such a file the `locations` of an entry with `process` true
+  cite are the code at fault, to change and nothing else in that file
+  (`_redrive_located_test_licence`), and those `locations` are the group's
+  share of the item — lines its `evidence` describes that they do not
+  cite, in that file or another, are another worker's, and a round
+  changing them is rolled back (#1409); `run_test`, when a note's
+  `run_test.decision` is `change_to_agree`, the same of its lines (#1108);
+  `run_case`, when a `control_regression` note carries a decided case's
+  lines, those lines are the case its `detail` tells the round to change
+  (#1550). An `unmet_item` entry without `process` may show `locations`
+  (where the item is read unmet) and licenses none of them. `_redrive_probe_objections(raw, probes) ->
   list[dict]` keeps each `{item_index, probe_test_file, kind, reason}`
   (first 10, `reason` cut to 1200) whose `probe_test_file` is a probe of
   `probes` (its relative path, or a path ending in `/<path>`) and whose

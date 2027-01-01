@@ -28034,7 +28034,37 @@ answered `in_run_test`, is located at in a run-added test file once the
 intent resolver answered that handling it requires them to change (*A note
 located in a test the run wrote is a question about that test*, #1108,
 #1471): there too a judgment found the
-test's own lines at fault. A third
+test's own lines at fault. And it holds for the lines of a case of a test
+the run wrote that a handed control note tells the round to change: a
+decided run-written case (*A run-written case a kept round leaves failing is
+decided before it is handed on*, *A run-written case the sides keep is
+handed back, not a veto*) — `yes`, change it to agree with the sides or the
+item; `no`, change only its form, keeping what it asserts. Its note cites the
+case's own lines as they stand at the group's start — the one line its
+file declares it on, found by its name and, where the name lies in a
+quoted title, that whole title (a fragment of another case's title is not
+the case), and the lines after it that are blank or deeper and its closer,
+never the statement around it nor a line above it, which may be another case
+(`_redrive_run_case_lines`) — the round is shown them, and they are licensed
+like a located note's: a change wholly inside them is not counted, a change
+outside them or a deletion still is, and the case is measured after the
+round like any control. A case the note leaves undecided is told only not
+to special-case its values, nothing to change, and licenses nothing; a case
+its file no longer declares, or declares on several lines, cites no lines
+and licenses nothing: a licence narrower than the case is safe, one wider
+is a change to what no note handed. Found on
+the real path (#1550, leerie 0.113.460, a TypeScript run): a run-written
+case the intent resolver had settled task-required was handed four rounds
+running with "change this test case to what the item requires"; each
+round's rewrite of it was a breach because the licence listed the note
+shapes it read by hand and this one was not among them, so the re-ask
+restored the file whole, and the run shipped the case failing. So the rule
+is the note's, as for every note a round is handed: **what a round is told
+to change in a test the run added, it is licensed to change, and nothing
+else.** One reading of each handed note says which lines those are
+(`_redrive_note_licensed_lines`), and both the round's handout and this
+licence are that reading, so neither can name a line the other does not
+(`_redrive_located_ranges`). A third
 change is not counted: the layout of a run-added test file that a red
 merge check's diagnostics, handed to the group in its note, name. The
 check's own located output says the fault is in the run's test (import
@@ -28072,7 +28102,9 @@ files of its own and change the tests the repository already had (those
 are measured in their base form and listed in the PR); the run's own tests
 are what the run's change was checked against, and a re-drive round fixes
 the code, never them — but the lines a located note cites as the code at
-fault, or a solution defect decided `change_to_agree` is located at, above.
+fault, or a solution defect decided `change_to_agree` is located at, or a
+decided run-written case a control note tells the round to change spans,
+above.
 A fix
 that needs a run test changed is rolled back with its reason named, which
 the next round reads; at worst the run ends `unconverged`, never `done` on a
