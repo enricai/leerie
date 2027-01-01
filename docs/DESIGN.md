@@ -21964,15 +21964,39 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    they cost less*). A kept group's restores join their file's `fixed`,
    so no later group is handed a case already passing, without spending
    the case's attempt budget, which counts only the rounds it was driven
-   on. And a run-written test never outranks a case its own round
-   restored: the same-round follow-up's commit is measured from the start
-   (above), and when a case the group's commit restored is no longer
-   reported restored there — given back, or unmeasured (recorded as
-   unmeasured, never as a failure: §9) — the follow-up is
-   void and the round rolls back, as one that lost a case it was to keep
-   does (*A run-written case the sides keep is handed back, not a veto*).
-   The follow-up's note names those cases to keep passing; the
-   measurement, not the note, decides.
+   on. And no later step of the round undoes a restore without it
+   counting: what the round's commits restored is the round's, and every
+   later commit of the round is measured against all of it before the
+   round is decided — the same-round follow-up's (a run-written test never
+   outranks a case its own round restored), a hand-back's (*A round's
+   worker sees the existing test cases its commit broke*, *A defect the
+   group's own lines introduce is judged, and given back, in the round*),
+   and one any later step moved the round to (the comment restore, *And
+   the round's comments go back, unless a merge check needs them*). The
+   paths are found by what they do — a step that moves the group's head,
+   or a hand-back that drives its worker again — never by a list: the
+   commit the round is decided on is the commit last measured against its
+   restores, measured again when a step moved it since and the round has
+   restored a case (with none, nothing can be given back) — measured by the
+   pass that decides, so a resume walking the round again reads that
+   measurement from its record and decides what the first pass did.
+   Restores add up
+   over the round's commits: a case the hand-back's commit restored is the
+   round's too, so a follow-up after it may not give that back either.
+   When a case the round restored is no longer reported restored on a
+   later commit — given back, or unmeasured (recorded as unmeasured, never
+   as a failure: §9) — the round rolls back, as one that lost a case it was
+   to keep does (*A run-written case the sides keep is handed back, not a
+   veto*; *A hand-back keeps what the round fixed* is the same rule for
+   probes and set cases). Found by review (issue #1547): the rule was the
+   follow-up's alone, and the restores it was held
+   to were recorded afresh on each pass of the group's verdict that had not
+   followed, so a hand-back's commit, read as a first commit, replaced
+   them with its own — and a repair that gave a restored case back was kept
+   unchecked. A keep-both swing is not such a step: it is a later round's
+   own group, its commit measured against every open case as any group's.
+   The follow-up's note names the cases to keep passing; the measurement,
+   not the note, decides.
 
    *A solution defect the latest judgment found outranks a test the run
    wrote.* The same rule has a second kind of side: a solution defect the

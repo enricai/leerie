@@ -10514,8 +10514,9 @@ check undone, the renderer unit test fails; with
 `_contradiction_judge_words` ignoring it, the no-call test and the question
 test fail.
 
-`tests/test_redrive_unhanded_base_form_restore.py` (6 tests; DESIGN §8 *A
-restore is the group's whoever was handed the case*, #1528, the #750 class),
+`tests/test_redrive_unhanded_base_form_restore.py` (14 tests; DESIGN §8 *A
+restore is the group's whoever was handed the case*, #1528, the #750 class,
+and #1547: no later step of the round undoes a restore without it counting),
 through the real `_run_delivery_redrive` on the base-form World with a test
 the run wrote (`_keeping_world`), the case past its two base-form attempts
 (`_spent`: it rides along) and a residual solution defect open, so the one
@@ -10527,17 +10528,59 @@ the base restored and the run's test agreeing, the file's `fixed` gains it
 through an attempt `{round 1, group 0, handed: false, cases: [], kept}` while
 `_redrive_base_form_tries` stays 2 and nothing rides any more, and
 `_near_before_gate` is never called. A follow-up that `git revert`s its
-group's commit (the live shape): `base_form_given_back` `[CASE_A]`,
-`run_test_change.void` "gave back existing test case(s)…", rolled back to the
-start, nothing fixed. A commit that leaves the case failing, and one whose
-start already passed it, restore nothing (mode 1 not narrowed). A
-follow-up whose base-form check gives no verdict on its commit is void too,
-recorded `base_form_unmeasured_on_follow_up` with a "could not be measured"
-reason, never as a case given back. Plus
-`_redrive_base_form_measured_notes` on its own. All 6 fail on origin/main;
-with the base-form step gated on `bf_live` again, 5 fail; with the void
-removed, 2; with the near-first gate on `bf_live`, the credit attempt
-dropped, or the start measured only for handed notes, 1 each.
+group's commit: `base_form_given_back` `[CASE_A]`, a rollback reason "gave
+back existing test case(s)…", rolled back to the start, nothing fixed — but
+that revert leaves the run's own case failing, so the round rolled back on
+that alone before #1544 too; the live shape is the next test, whose
+follow-up keeps the run's case passing and gives the restore back (rolled
+back; before #1544 kept with `// STORED`). A commit that leaves the case
+failing, and one whose start already passed it, restore nothing (mode 1
+not narrowed). A follow-up whose base-form check gives no verdict on its
+commit rolls back too, recorded `base_form_restore_unmeasured` with a
+"could not be measured" reason, never as a case given back. #1547's paths,
+each keeping the run's case so only the restore measurement decides: an
+own-defect hand-back with no follow-up whose repair gives the restore back
+(`_own_defect_judge` stubbed to report one own defect once, `_resumable`
+for the re-ask) rolls back; one whose repair keeps it is kept with the case
+fixed; a step that moves the head after the measurement
+(`_comment_only_restore` stubbed to commit a given-back tree) is measured
+again and rolls back; and with two riding cases, a hand-back's repair that
+restores CASE_B too and a follow-up that gives only CASE_B back rolls back
+(restores add up). `_redrive_restores_kept` on its own: the record is per
+commit in order, a resume walking the same commits again decides nothing
+new, a later commit giving a case back is given back (measured failing) or
+unmeasured (no verdict on its file); and a verdict record #1528's fix wrote
+(`base_form_restored_own`) is still what a resumed hand-back's commit is
+held to. A moved-head round (the moved commit restoring CASE_B too)
+killed by a real SIGKILL in a forked child at its kept commit's judgment,
+after its re-check was saved, is finished from the record
+(`_resolve_in_flight_redrive`) on the moved commit's measurement: kept,
+`base_form_fixed` both cases, the file's `fixed` both. Plus
+`_redrive_base_form_measured_notes` on its own. On origin/main (de37db134)
+the moved-head and hand-back tests fail on the kept tree; the unmeasured
+test, the resume test and the two helper tests fail there structurally (the
+renamed key, the record, the helper do not exist); the hand-back-keeps and
+two-case tests pass there. The live-shape follow-up test fails on
+c7bc49595^ (pre-#1544) on the kept tree. Mutations, each run alone: the
+re-check before the decision dropped fails 2 (moved head, resume); the
+re-check keyed on the record's last commit, not this pass's measurement,
+fails 1 (resume); the record cleared on a pass that has not followed (the
+old overwrite) fails 3 (hand-back, moved head, resume) and the guard's
+one-writer test; the loss left out of `void` fails 5; restores not added up
+(only the first commit's held) fails 2 (the two-case test, which passes on
+origin/main — its overwrite happened to record the hand-back's restores
+there — and the replay helper test); a commit on record held to every
+entry, not those before it, fails 2 (both resume tests).
+`tests/test_redrive_restore_paths_guard.py` (3 tests, `repo_guard` by
+reading the source; #1547) finds the paths by what they are: the record
+`base_form_restores` has one writer (`_redrive_restores_kept`; a
+subscript store, a dict key, `setdefault`/`update`/`pop` anywhere else
+fails it), every `_redrive_step(..., moves_to=)` of `_redrive_group_verdict`
+comes before its one decision-point re-check and that before
+`_redrive_round_kept`, every base-form measurement of the group's commit is
+inside `base_form_held`, and each `_redrive_hand_back` call carries the
+verdict record (`{**vrec, …}`). On origin/main 2 fail; a new head-moving
+step after the re-check fails 1; the old overwrite (a `pop`) fails 1.
 `tests/test_base_form_flip_trade.py`'s pair builder now pairs a case a group
 restored whatever it was handed (its third case, rolled back by a group no
 attempt handed it to, pairs).
