@@ -22436,9 +22436,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    `MODEL_KEEP_BOTH_ESCALATION` at `EFFORT_KEEP_BOTH_ESCALATION` (opus at
    effort high, the same tier a base-form escalation uses — a reconcilable
    conflict a sonnet round missed is the same lever), carrying the item's
-   probe and the `keep_pinned` case(s) to hold, telling the fixer to make the
-   probe pass in the production code while keeping every pinned case exactly
-   as its test wrote it. The group that broke the pinned case is still rolled
+   probe, what the commit changed of the item (its `targets`, *A break is
+   blamed on what the commit changed*, below), the item's unmet parts and
+   evidence, and the `keep_pinned` case(s) to hold, telling the fixer to
+   carry out those targets in the production code while keeping every
+   pinned case exactly as its test wrote it. The group that broke the pinned case is still rolled
    back; the swing is the *next* group's drive from the rolled-back tree, not
    a reprieve for the one that failed. A probe whose broken cases are not all
    reconcilable by its verdicts — one a judge answered `unsettled`, or one a
@@ -22460,6 +22462,41 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    round 5): a probe broke two pinned cases, the first was judged
    `both_can_hold`, the second was never judged, and the item contested —
    the swing could fire only on a single broken case.
+
+   *A break is blamed on what the commit changed.* An item is a side of a
+   rolled-back commit's broken pinned cases only for what that commit
+   changed of it, read from typed data: its probe, when the probe reads
+   `pass` on the commit and did not pass on the group's start (a start with
+   no verdict is no evidence that it passed, so the probe stays a side); or
+   its handed unmet parts whose cited lines the commit changed — each
+   citation's quote located on the start and a changed run of the commit's
+   diff over those lines. A probe that already passed on the start is no
+   side: the start itself held it beside the pinned case, so no judge is
+   asked whether both can hold, no contest and no withdrawal rests on it,
+   and no swing is keyed to it. An item the commit changed only through its
+   parts has no verdict to read; a break of one is never contested, and
+   gets the keep-both swing like a probe no verdict calls irreconcilable —
+   an item with no shown probe too, swung on its parts alone.
+   The swing is told what to change: its note carries its `targets` — make
+   the probe pass, when the probe was changed; change the lines of each
+   changed part — and the whole item as its own note hands it: the item's
+   unmet parts (requirement and cited lines) and its evidence, where a
+   ruling on its lines carries its decision (*A ruling on an item is one
+   record, shown whole wherever the item goes*). A swing is kept only when
+   what it was told to change changed on the tree it leaves — the probe
+   passes there, and each changed part's cited lines changed over the
+   group's commit — with no pinned case broken. A swing that leaves the tree
+   as it was is no attempt: it is finished (its turn is taken, rule 3, so
+   the item is back on the normal path and never waits on it) but spends
+   nothing — a later break gets a swing for the same cases when it is told
+   something else to change. Measured (#1577, one run of a TypeScript
+   repository on 0.113.481): a group removed the guard an intent ruling said
+   must change, as the item's unmet part asked, and broke a pinned case
+   whose fake lacked the method; the item's probe passed on the group's
+   start and its commit. The swing was keyed to the probe, its note named
+   neither the guard nor the ruling, the opus round found both passing and
+   committed nothing, and the swing was recorded kept and spent — the
+   item's only swing, with no attempt at the change.
 
    *A case the task requires to change conflicts with no item.* A pinned
    case some side settles task-required — an item's probe the case cannot
@@ -22498,8 +22535,12 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    set). A set some finished swing of the item was told to keep in full is
    spent — that swing already tried to keep every case of it — and is given
    none again; a set with a case no finished swing of the item was told to
-   keep is a different question and gets its own swing. The set is in the
-   key because the key is what a turn closes (rule 3 *A turn is taken
+   keep is a different question and gets its own swing. A swing that left
+   the tree as it was tried nothing and spends no set (*A break is blamed on
+   what the commit changed*); the key also names the changed parts the
+   swing was told to change, so a later swing told something else is a new
+   ask, while the same ask, its turn taken, is not scheduled again. The set
+   is in the key because the key is what a turn closes (rule 3 *A turn is taken
    once*): a new set's swing under the old key would read as answered by
    the old swing's turn and never be driven, while its item waited on it.
    At most one swing of an item is open at a time. The swing's budget is

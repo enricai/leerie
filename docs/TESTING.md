@@ -15178,6 +15178,38 @@ open swing per item, and the item-level open rule. Both World swing tests
 and five of the pure ones fail on the pre-fix code (item 0 contested in
 round 1); undoing the contest predicate fails two, a per-item spent check
 three.
+`tests/test_redrive_keep_both_attribution.py` pins DESIGN §8 *A break is
+blamed on what the commit changed* (#1577). Its World test drives the real
+`_run_delivery_redrive` over a real git repository and real pytest (only
+`claude_p` and `_contradiction_verdict`, injected `both_can_hold`, stubbed):
+the run's tree sums behind a ruled guard that keeps a pinned case passing,
+the item is unmet on its probe and on a judge part citing the guard, with
+the ruling's decision in its evidence. Round 1 removes the guard — the pin
+breaks, the probe passes on the start and the commit — and round 2's swing
+changes nothing. It asserts by value that the swing prompt shows the guard
+line, the part's requirement and the ruling's decision; that the attempt
+reads `no_change` and spends no set; that no judge was asked about the
+probe; that the swing's `targets` are the guard part and not the probe
+(`probes_passing_before`, `parts_changed`, the key `_keep_both_key(0,
+cases, [part])`). On origin/main it fails on the prompt (the guard was never
+shown). A second World test cites a line the commit leaves as it was,
+with the probe passing before the round: the break is blamed on no item —
+no judge asked, no swing (`probes_passing_before`, no `parts_changed`); on
+origin/main a swing is scheduled on the probe. Pure tests pin that a probe
+verdict withholds only a probe-attributed swing, never a part-only one
+(undoing that fails it), that an item with no shown probe is swung on its
+parts alone and its note renders no probe (requiring a probe fails it), `_cites_changed` (a quote whose cited number drifted
+is located where it stands; a change elsewhere in the file, or a quote the
+start does not hold, is no change), `_redrive_parts_changed`, and
+`_redrive_keep_both_kept(n, ge)` / `_redrive_keep_both_settled` (a probe
+target holds only passing, a parts target only in `keep_both_changed`, a
+`no_change` group never holds, its attempt is finished and spends
+nothing). Mutations: blaming every passing probe fails the World test (a
+judge verdict recorded in round 1), dropping the note's parts and evidence
+fails it (the guard not shown), and settling a no-change swing as any other
+fails it and the pure test (`not_kept`).
+`tests/test_round_ledger_names_every_target.py` reads a kept group's swing
+`pass` only when its probe passes on the commit, `fail` otherwise.
 `tests/test_keep_both_redrive.py::test_a_sibling_group_never_contests_an_item_before_its_swing`
 drives the real `_run_delivery_redrive` with two subtasks claiming item 0 in
 different files, so each round has two groups (DESIGN §8 *A keep-both swing
