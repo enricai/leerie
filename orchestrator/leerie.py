@@ -76288,7 +76288,15 @@ def _case_declarations(cases: dict[str, str],
 
 
 def _case_block(lines: list[str], at: int) -> list[str]:
-    """The lines of the case declared on line `at` (0-based): that line,
+    """The lines of the case declared on line `at` (0-based):
+    `_case_block_span`'s slice of `lines`."""
+    return lines[slice(*_case_block_span(lines, at))]
+
+
+def _case_block_span(lines: list[str], at: int, *,
+                     own: bool = False) -> tuple[int, int]:
+    """`(start, end)`, 0-based, `end` exclusive: the span of the case
+    declared on line `at` (0-based) — that line,
     the lines after it that are blank or indented deeper, the first line
     back at its indentation when it holds no letter or digit (a closer),
     trailing blank lines dropped, and the unbroken lines just above it at
@@ -76300,7 +76308,10 @@ def _case_block(lines: list[str], at: int) -> list[str]:
     nearest line above at a smaller indentation. Layout only, no parse:
     not "up to the next declaration", which a case appended after the last
     one, or a new case's short name found inside an old body, would
-    move."""
+    move. `own`: the case's own lines alone — the declaration line, the
+    lines after it that are blank or deeper and its closer — never the
+    statement above it nor the lines just above at its indentation, which
+    may be another case (a licence to change the case reads this; #1550)."""
     def indent(ln: str) -> int:
         return len(ln) - len(ln.lstrip())
     depth = indent(lines[at])
@@ -76312,21 +76323,21 @@ def _case_block(lines: list[str], at: int) -> list[str]:
         end += 1
     closer = (end < len(lines) and indent(lines[end]) == depth
               and not any(ch.isalnum() for ch in lines[end]))
-    if not deeper and not closer and end < len(lines) \
+    if not own and not deeper and not closer and end < len(lines) \
             and indent(lines[end]) == depth:
         up = next((i for i in range(at - 1, -1, -1)
                    if lines[i].strip() and indent(lines[i]) < depth), None)
         if up is not None:
-            return _case_block(lines, up)
+            return _case_block_span(lines, up)
     if closer:
         end += 1
     while end > at + 1 and not lines[end - 1].strip():
         end -= 1
     start = at
-    while (start > 0 and indent(lines[start - 1]) == depth
+    while (not own and start > 0 and indent(lines[start - 1]) == depth
            and any(ch.isalnum() for ch in lines[start - 1])):
         start -= 1
-    return lines[start:end]
+    return start, end
 
 
 def _unchanged_case_ids(case_ids: Iterable[str], base_lines: list[str] | None,
@@ -111186,33 +111197,94 @@ def _redrive_licensed_test_files(repo: str | Path, pre_sha: str,
                   and _redrive_exists_at(repo, post_sha, f))
 
 
+def _redrive_note_licensed_lines(note: dict) -> list[dict]:
+    """The lines of a test file a handed re-drive note tells its round to
+    change, `[{source, path, start_line, end_line}]` in order, `source` the
+    field that licenses it (`locations`, `run_test`, `run_case`; the key of
+    its carve-out in `_REDRIVE_LICENCE_CARVES`) — the one reading of a
+    note's licence: the breach check's (`_redrive_located_ranges`) and the
+    handout's carve-outs of the run-added test rule (`_redrive_note`) are
+    both this (DESIGN §8 *No re-drive round changes a test the run added*:
+    what a round is told to change in a test the run added, it is licensed
+    to change, and nothing else; #1550). A process item's located note: its
+    every `locations` entry (the group's own share, uncapped). A note whose
+    run-test lines the intent resolver decided must change (`run_test`,
+    `change_to_agree`; #1108, #1471): those lines. A control note on a
+    decided run-written case (`run_case` with a `decision` and its lines,
+    `_redrive_run_case_lines`): the case's lines. Any other note tells its
+    round to change no test line: `[]`."""
+    if not isinstance(note, dict):
+        return []
+    cited = [("locations", x) for x in (
+        list(note.get("locations") or [])
+        if note.get("kind") == "unmet_item" and note.get("process") else [])]
+    rt = note.get("run_test")
+    if isinstance(rt, dict) and rt.get("decision") == "change_to_agree":
+        cited.append(("run_test", {"path": rt.get("file"),
+                                   "start_line": rt.get("start_line"),
+                                   "end_line": rt.get("end_line")}))
+    rc = note.get("run_case")
+    if (note.get("kind") == "control_regression" and isinstance(rc, dict)
+            and rc.get("decision") in _RUN_CASE_DECISIONS.values()):
+        cited.append(("run_case", {"path": rc.get("file"),
+                                   "start_line": rc.get("start_line"),
+                                   "end_line": rc.get("end_line")}))
+    return [{"source": src, "path": x.get("path"),
+             "start_line": x.get("start_line"), "end_line": x.get("end_line")}
+            for src, x in cited if isinstance(x, dict) and x.get("path")]
+
+
+def _redrive_run_case_lines(repo: str | Path, sha: str,
+                            note: dict) -> dict | None:
+    """The lines at `sha` of the run-written case control `note` names (its
+    `run_case`, `_redrive_break_note`) that the note tells the round to
+    change: `{decision, start_line, end_line}` (1-based, inclusive; the
+    case's own lines, `_case_block_span(own=True)`, of the one line
+    `_case_name_lines` finds it on — spelling out at least one character of
+    its name and, where it lies in a quoted title on that line, being that
+    whole title), when the case is decided — `yes`, change it to agree;
+    `no`, change only its form (`_RUN_CASE_DECISIONS`) — and its file at
+    `sha` declares it. None otherwise: an undecided case is told nothing to
+    change (DESIGN §8 *No re-drive round changes a test the run added*;
+    #1550). Paths, blobs and line numbers only."""
+    rc = note.get("run_case")
+    decision = _RUN_CASE_DECISIONS.get((rc or {}).get("intent_decision"))
+    rel = str((rc or {}).get("file") or "")
+    if decision is None or not rel:
+        return None
+    text = _git_blob_text(repo, sha, rel)
+    if text is None:
+        return None
+    lines = _git_lines(text)
+    forms = [_case_title_forms(ln) for ln in lines]
+    key, hits = _case_name_lines(str(note["key"]),
+                                 [_scope_norm(ln) for ln in lines], forms)
+    # One line, spelling out at least one character of the name, and, where
+    # the name found lies in a quoted title on that line, that whole title:
+    # a title that is all placeholder reads as any case, one found on
+    # several lines is not one case, and a short tail of a renamed case can
+    # sit inside another case's title — none locates what a licence can rest
+    # on.
+    if key is None or len(hits) != 1 or hits[0][1] < 1:
+        return None
+    titles = [_scope_norm(next(g for g in m.groups() if g is not None))
+              for m in _CASE_TITLE_LITERAL.finditer(lines[hits[0][0]])]
+    if any(key in t for t in titles) and key not in titles:
+        return None
+    start, end = _case_block_span(lines, hits[0][0], own=True)
+    return {"decision": decision, "start_line": start + 1, "end_line": end}
+
+
 def _redrive_located_ranges(notes: Iterable[dict]
                             ) -> dict[str, list[tuple[int, int]]]:
-    """The cited line ranges, by `os.path.normpath` path, of every process
-    item's located note in `notes` (its every `locations` entry: the
-    group's own share, uncapped) and every note — a solution defect, an
-    unmet item — whose run-test lines the intent resolver decided must
-    change (`run_test`, `change_to_agree`; #1108, #1471) — what the located
-    licence covers (DESIGN §8
-    *No re-drive round changes a test the run added*). An entry needs an
-    int `start_line` >= 1; an `end_line` below it, or absent, reads as
-    `start_line`."""
+    """The cited line ranges, by `os.path.normpath` path, of every line a
+    note in `notes` tells its round to change (`_redrive_note_licensed_lines`)
+    — what the located licence covers (DESIGN §8 *No re-drive round changes
+    a test the run added*). An entry needs an int `start_line` >= 1; an
+    `end_line` below it, or absent, reads as `start_line`."""
     ranges: dict[str, list[tuple[int, int]]] = {}
     for n in notes:
-        if not isinstance(n, dict):
-            continue
-        cited = (list(n.get("locations") or [])
-                 if n.get("kind") == "unmet_item" and n.get("process")
-                 else [])
-        rt = n.get("run_test")
-        if (isinstance(rt, dict)
-                and rt.get("decision") == "change_to_agree"):
-            cited.append({"path": rt.get("file"),
-                          "start_line": rt.get("start_line"),
-                          "end_line": rt.get("end_line")})
-        for x in cited:
-            if not isinstance(x, dict) or not x.get("path"):
-                continue
+        for x in _redrive_note_licensed_lines(n):
             s_, e_ = x.get("start_line"), x.get("end_line")
             if not isinstance(s_, int) or isinstance(s_, bool) or s_ < 1:
                 continue
@@ -111323,10 +111395,12 @@ def _redrive_located_test_spans(repo: str | Path, pre_sha: str,
 def _redrive_located_test_licence(repo: str | Path, pre_sha: str,
                                   post_sha: str, notes: Iterable[dict]
                                   ) -> list[str]:
-    """The files a group may change because a process item's located note,
-    or a note whose run-test lines the intent resolver decided must change
-    (`run_test`, `change_to_agree`; #1108, #1471), it was handed cites
-    lines in them, sorted — read only by the run-added test rule, so only a
+    """The files a group may change because a note it was handed tells it
+    to change lines in them (`_redrive_note_licensed_lines`: a process
+    item's located note, a note whose run-test lines the intent resolver
+    decided must change — `run_test`, `change_to_agree`; #1108, #1471 — or
+    a control note on a decided run-written case, its `run_case` lines;
+    #1550), sorted — read only by the run-added test rule, so only a
     test file's entry matters (DESIGN §8 *No re-drive round changes a test
     the run added*, *Delivery re-drive* rule 2, *A note located in a test
     the run wrote is a question about that test*): a judgment named those
@@ -111576,7 +111650,8 @@ TEST_FILE_BREACH_PART = (
     "put any new test case in a new test file.\n")
 LOCATED_TEST_BREACH_PART = (
     "In test file(s) this run added, it changed lines outside those your "
-    "note's `locations` cite, which no re-drive round may change:\n"
+    "notes cite (an entry's `locations`, `run_test` or `run_case` lines), "
+    "which no re-drive round may change:\n"
     "{files}\n"
     "Keep your change to the cited lines. Put back exactly as they were at "
     "the commit this round started from ({base}) only the lines named "
@@ -115914,6 +115989,42 @@ def _redrive_escalate(st: "State", caps: dict, members: list[str],
 
 # --- notes, the drive, the item re-check ------------------------------------
 
+# The run-added test rule's carve-out in a re-drive round's handout, per
+# source a handed note licenses lines through (`_redrive_note_licensed_lines`),
+# in the order the handout states them: each says which lines the round may
+# change and that it may change nothing else in that file (DESIGN §8 *No
+# re-drive round changes a test the run added*; #1550).
+_REDRIVE_LICENCE_CARVES = {
+    "locations": (
+        "; but where a kind=unmet_item entry with `process` true has "
+        "`locations` citing lines of such a file, those lines are the code "
+        "at fault: change them, "
+        "and nothing else in that file. Its `locations` are your share "
+        "of the item: lines its `evidence` describes that they do not "
+        "cite, in that file or another, are another worker's, and a "
+        "round that changes them is rolled back"),
+    "run_test": (
+        "; but where an entry's `run_test` is `change_to_agree`, its "
+        "lines of such a file are the code at fault: change them, and "
+        "nothing else in that file"),
+    "run_case": (
+        "; but where a kind=control_regression entry's `run_case` cites "
+        "`start_line`-`end_line` of such a file, those lines are the case "
+        "its `detail` tells you to change: change them as it says, and "
+        "nothing else in that file"),
+}
+
+
+def _redrive_licence_sources(notes: Iterable[dict]) -> list[str]:
+    """The sources the handed `notes` license lines of a test file through
+    (`_redrive_note_licensed_lines`' `source`), in `_REDRIVE_LICENCE_CARVES`'
+    order: the handout's carve-outs are read from the one reading the
+    breach check licenses by, never a list of their own. Pure."""
+    got = {x["source"] for n in notes
+           for x in _redrive_note_licensed_lines(n)}
+    return [k for k in _REDRIVE_LICENCE_CARVES if k in got]
+
+
 def _redrive_note(notes: list[dict], *, rnd: int,
                   merged: list[dict], held_names: list[dict],
                   defect_shape: str, selfcheck: dict | None,
@@ -115944,6 +116055,15 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             shown.append(e_)
         elif k == "control_regression":
             e_ = {"kind": k, "test": n.get("test"), "detail": n.get("detail")}
+            rc_ = n.get("run_case") or {}
+            if any(x["source"] == "run_case"
+                   for x in _redrive_note_licensed_lines(n)):
+                # The case's lines its detail tells the round to change
+                # (`_redrive_run_case_lines`; #1550).
+                e_["run_case"] = {"test_file": rc_.get("file"),
+                                  "start_line": rc_.get("start_line"),
+                                  "end_line": rc_.get("end_line"),
+                                  "case_decision": rc_.get("decision")}
             if n.get("redecision_changes"):
                 e_["redecision_changes"] = [
                     {"read_it": f"git diff {c['pre_sha']} {c['commit']}",
@@ -115961,8 +116081,11 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                    for x in (n.get("locations") or [])
                    if isinstance(x, dict) and x.get("path")]
             if ls_:
-                # Every one: the located licence covers exactly these.
+                # Every one: the located licence covers exactly these, when
+                # the item is a process item's (`process`).
                 e_["locations"] = ls_
+            if n.get("process"):
+                e_["process"] = True
             pf = n.get("previous_fix")
             if isinstance(pf, dict):
                 # The round's whole change: the change that made the probe
@@ -116577,19 +116700,8 @@ def _redrive_note(notes: list[dict], *, rnd: int,
         "inputs or copy literals from tests into production code, and do not "
         "weaken, delete or skip any existing test. Do not change or delete a "
         "test file this run added: a round that does is rolled back"
-        + ("; but where a kind=unmet_item entry's `locations` cite lines of "
-           "such a file, those lines are the code at fault: change them, "
-           "and nothing else in that file. Its `locations` are your share "
-           "of the item: lines its `evidence` describes that they do not "
-           "cite, in that file or another, are another worker's, and a "
-           "round that changes them is rolled back"
-           if any(n["kind"] == "unmet_item" and n.get("process")
-                  and n.get("locations") for n in notes) else "")
-        + ("; but where an entry's `run_test` is `change_to_agree`, its "
-           "lines of such a file are the code at fault: change them, and "
-           "nothing else in that file"
-           if any((n.get("run_test") or {}).get("decision")
-                  == "change_to_agree" for n in notes) else "")
+        + "".join(_REDRIVE_LICENCE_CARVES[src]
+                  for src in _redrive_licence_sources(notes))
         + ". Done "
         "means every listed case passes" + (" with the command above" if selfcheck else "")
         + ", every listed item is met, and no test that passes on this tree "
@@ -119682,10 +119794,11 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 st, caps, staging, pre_sha, post_sha,
                 label=f"redrive-r{rnd}g{gi}-comments",
                 log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG))
-        # The lines a located process note handed to this group
-        # cites (#685): there the test is the code at fault, so
-        # its change stays, comments included — the restore
-        # below puts back no file of it.
+        # The lines a note handed to this group tells it to
+        # change (`_redrive_note_licensed_lines`; #685, #1550):
+        # there the test is what is to change, so its change
+        # stays, comments included — the restore below puts
+        # back no file of it.
         located = set(await _off_loop(
             _redrive_located_test_licence, _run_repo(st),
             pre_sha, post_sha, gnotes))
@@ -122793,6 +122906,19 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     _redrive_log_skip(rnd, gi, "head_unreadable", live)
                     break
                 ge["pre_sha"] = pre_sha
+                # A control note on a decided run-written case cites the
+                # case's lines as they stand at the group's start, a copy, so
+                # the kept note is never changed: what the note tells the
+                # round to change is shown with them and licensed by them
+                # (DESIGN §8 *No re-drive round changes a test the run
+                # added*; #1550).
+                for j, n in enumerate(gnotes):
+                    case_lines = (await _off_loop(
+                        _redrive_run_case_lines, staging, pre_sha, n)
+                        if n.get("run_case") else None)
+                    if case_lines:
+                        gnotes[j] = {**n, "run_case": {**n["run_case"],
+                                                       **case_lines}}
                 # Which re-decision changes it was handed, so a lost fix is
                 # measurable across runs (rule 8; #964).
                 handed_changes = sorted({

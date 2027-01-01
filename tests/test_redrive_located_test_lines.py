@@ -36,8 +36,9 @@ FIXED_AND_MORE = FIXED_LINE.replace(
     "() => { expect(b).toBe(2); }", "() => { expect(b).toBeDefined(); }")
 WORDS = f"{ADDED} (a test this run added)"
 LOC2 = {"path": ADDED, "start_line": 2, "end_line": 2}
-CARVE = ("but where a kind=unmet_item entry's `locations` cite lines of such "
-         "a file, those lines are the code at fault")
+CARVE = ("but where a kind=unmet_item entry with `process` true has "
+         "`locations` citing lines of such a file, those lines are the code "
+         "at fault")
 
 
 def _world(leerie, tmp_path, monkeypatch, loc=LOC2) -> World:
