@@ -10450,12 +10450,11 @@ question answered `no`) — one call, one question, nothing task-required, the
 reason ending in the words that the judge could not settle the case against
 item 0's probe and a person decides, never the both-can-hold words (#1539),
 both trades recording `answered`; facts no parse reads (`_contradiction_facts`
-erring) — no judge call, the trade `unsettled` with `answered` False and the
-two unreadable-facts reasons as `unread`, the one intent question saying no
-judge's verdict could be read (with them), and the reason ending in the words
-that no contradiction verdict was read for the case against item 0's probe
-(with them) and a person decides, never "could not settle" nor "can hold
-beside" (#1539, the verdict no judge gave of #1545);
+erring) — no judge call, the verdict `unjudged: facts_unreadable` with no
+status, the one intent question saying no judge's verdict could be read (and
+why), its `no` leaving the trade undecided (no `status`, `rule` or
+`answered`), and the reason ending in "no verdict read" for the case, never
+"could not settle" nor "can hold beside" (#1539, #1543);
 a failing judge — called once at the end, the trade undecided, nothing
 task-required, the reason ending in "no verdict read". Resume of a re-drive
 stopped before its end (`done` unset, the trade undecided): the resumed pass
@@ -10473,16 +10472,17 @@ contest re-decision removed 1, with the pass-start judging removed 1. The
 origin/main before #1539 (96a7e6f98), and both fail again with `unsettled`
 given the both-can-hold words; a guard holds `_BASE_FORM_TRADE_WORDS` to
 every `CONTRADICTION_STATUSES` value but `exclusive`. A trade no judge
-answered is worded as none whatever its status (`answered` False, per case
-and reason; no `answered` at all is no answer, "no judge's answer recorded"),
-an answered `unsettled` keeping the judge's words; and
+answered is undecided whatever its status (`answered` False, or no `answered`
+at all — an earlier release's record — both "no verdict read";
+`_base_form_trade_decided`, #1543), an answered `unsettled` keeping the
+judge's words; and
 `_contradiction_question` on an `unsettled`, base and run form, names a judge
 that could not settle only when one answered, else says no judge's verdict
-could be read with the verdict's `failures`. The no-call test and these two
-fail on the #1549 head before its rework (4610303f8) and on origin/main; with
-the renderer's `answered` check undone, the no-call test and the renderer unit
-test fail; with `_contradiction_judge_words` ignoring it, the no-call test and
-the question test fail.
+could be read with the verdict's `unjudged` reason or, on an earlier
+release's record, its `failures`. With `_base_form_trade_decided`'s `answered`
+check undone, the renderer unit test fails; with
+`_contradiction_judge_words` ignoring it, the no-call test and the question
+test fail.
 
 `tests/test_redrive_unhanded_base_form_restore.py` (6 tests; DESIGN §8 *A
 restore is the group's whoever was handed the case*, #1528, the #750 class),
@@ -14845,9 +14845,32 @@ case in `keep_pinned`; the swing runs on `MODEL_KEEP_BOTH_ESCALATION` at
 keeps both is kept, and the outcome is `done`. When the swing breaks the
 same unjudged cases again it is `not_kept`, the item is still not contested,
 and the next round's fix is kept. A break within one group's batch gets
-the swing too: its `unsettled` records carry no judge's answer, so they
-contest nothing (#1533). Both swing tests fail with the wide-break branch
+the swing too: its no-call records (`unjudged: "facts_unreadable"`, no
+`status`) carry no judge's answer, so they contest nothing (#1533), and the
+group's `contradiction_pending` lists every break, none answered (#1543;
+counting a no-call record as seen drops the case judged first, so 9 of 10
+are listed). Both swing tests fail with the wide-break branch
 restored (no swing; #1383's spent turn).
+`tests/test_unanswered_verdict_is_no_verdict.py` pins that a pinned-case
+judge's record says whether a judge answered (DESIGN §8 *A record says
+whether a judge answered*, #1543): a case whose facts the script cannot read
+gets a record with `unjudged: "facts_unreadable"` and no `status` in each
+of two groups (`_redrive_task_required` → `_contradiction_verdict`, the
+facts read again, never reused), and its intent question says no judge
+could be asked, never "could not settle"; a first break no judge answered
+ends no group's judging (the next case, judged `exclusive`, is
+task-required in the same group); a base-form trade a no-call
+verdict reaches stays undecided on the resolver's `no` and is decided with
+`status` None, rule `task_required`, on its `yes`; `_task_contradiction_verdict`
+with no failing line returns `unjudged: "no_failing_line"` with no
+`status` and stores nothing; and a rolled-back case with only a failed task
+verdict is recorded `status` None, its declared conflict's reason, the
+set-aside question and the fixer's note each saying no judge answered,
+while a judge's `both_can_hold` beside the failed call is named as before.
+All 6 fail on origin/main. Mutations: reusing a no-call record (`not
+error` as the reuse filter) fails 1; restoring the `unsettled` fallback for
+a rollback with no answered verdict fails 1; letting an unanswered case end
+the judging fails 1.
 `tests/test_redrive_judge_every_broken_case.py` pins that every broken
 pinned case gets a contradiction verdict, in bounded batches (DESIGN §8 *A
 pinned case no verdict reads is no evidence either way*, #1533). Its Worlds
@@ -14866,7 +14889,7 @@ Direct `_redrive_task_required` tests pin that a resumed group spends only
 the rest of its batch (`_redrive_newly_judged` is read from state), that
 calls per group never exceed the batch while every case is reached in
 `ceil(n / batch)` groups, and that `_redrive_adjudicated` drops a no-call
-`unsettled` and a failed call but keeps a judge's `unsettled`. 6 of its 8
+`unsettled` (the pre-#1543 record shape) and a failed call but keeps a judge's `unsettled`. 6 of its 8
 fail on origin/main. Mutations: restoring the all-or-nothing refusal fails
 5, dropping the budget 5, dropping the judge-answered filter 1, and judging
 base cases only against `unmet_item` probes 2. `tests/test_unadjudicated_break_no_evidence.py`
