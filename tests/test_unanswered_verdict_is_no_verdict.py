@@ -14,7 +14,9 @@ fixer's note as `unsettled`.
 
 The rule: `status` only when a judge answered; a record no judge answered has
 none and says why (`error`, or `unjudged` with a typed reason); it is never
-reused; and every reader words it as no judge answered.
+an answer, a failed call is asked again, and a no-call record is made again
+only when its inputs change (#1558); and every reader words it as no judge
+answered.
 
 Real paths: `_redrive_task_required` → `_contradiction_verdict` over a real
 git repository and a real installed view (the `Judged` world of
@@ -58,8 +60,10 @@ def _resolver(answer: str) -> dict:
 def test_a_case_no_judge_could_be_asked_about_is_never_reused_as_an_answer(
         leerie, tmp_path, monkeypatch):
     """The facts script cannot read the case: no call, a record with no
-    `status` that says why, and the next group tries again rather than
-    reusing it. Its intent question says no judge could be asked."""
+    `status` that says why, never an answer. The next group, its inputs and
+    tree unchanged, reads that record again with no facts run and no call
+    charged to its batch (#1558). Its intent question says no judge could
+    be asked."""
     w, calls, rows, probe = _direct(leerie, tmp_path, monkeypatch, 1)
     reads: list[str] = []
 
@@ -83,14 +87,14 @@ def test_a_case_no_judge_could_be_asked_about_is_never_reused_as_an_answer(
     vs = rec["contradiction_verdicts"]
     assert [(v["round"], v.get("unjudged"), "status" in v,
              "reused_from" in v) for v in vs] == [
-        (1, "facts_unreadable", False, False),
-        (2, "facts_unreadable", False, False)]
+        (1, "facts_unreadable", False, False)]
     assert not any(leerie._contradiction_answered(v) for v in vs)
-    # Read again by the second group (the pinned side and the probe each
-    # time), never answered from the first group's record.
-    assert len(reads) == 4
+    # The facts were read once (the pinned side and the probe); the second
+    # group reads the first group's record, and neither spent its batch.
+    assert len(reads) == 2
     assert calls == []
-    assert leerie._redrive_newly_judged(rec, 2, 0) == {rows[0]["id"]}
+    assert leerie._redrive_newly_judged(rec, 1, 0) == set()
+    assert leerie._redrive_newly_judged(rec, 2, 0) == set()
     # The resolver is asked once (its question is the case's), and the
     # question says no judge was asked, and why, never that one could not
     # settle the pair.
@@ -100,7 +104,7 @@ def test_a_case_no_judge_could_be_asked_about_is_never_reused_as_an_answer(
             "can pass both could be read (the facts script could not read a "
             "case's assertions).") in q
     assert COULD_NOT_SETTLE not in q
-    assert [v["intent_decision"] for v in vs] == ["no", "no"]
+    assert [v["intent_decision"] for v in vs] == ["no"]
 
 
 def test_a_case_no_judge_answered_ends_no_group_s_judging(

@@ -103251,17 +103251,22 @@ def _redrive_break_judged(pinned: list[dict]) -> bool:
     return len(pinned) <= _REDRIVE_CONTEST_TESTS_MAX
 
 
+def _redrive_group_calls(rec: dict, rnd: int, gi: int) -> list[dict]:
+    """Re-drive group `gi` of round `rnd`'s own records, not reused, that
+    asked the contradiction judge (`_contradiction_called`; an `unjudged`
+    one made no call, #1558)."""
+    return [v for v in rec.get("contradiction_verdicts") or []
+            if isinstance(v, dict) and v.get("round") == rnd
+            and v.get("group") == gi and "reused_from" not in v
+            and _contradiction_called(v)]
+
+
 def _redrive_newly_judged(rec: dict, rnd: int, gi: int) -> set[str]:
-    """The cases re-drive group `gi` of round `rnd` newly adjudicated: those
-    of its own `contradiction_verdicts` records (`round`, `group`) that are
-    not reused (`reused_from`) — answered, failed (`error`), or recorded
-    with no call (`unjudged`). Its batch (`_REDRIVE_CONTEST_TESTS_MAX`) is
-    spent on these,
-    read from state so a resumed group spends no more (DESIGN §8 *A pinned
-    case no verdict reads is no evidence either way*)."""
-    return {str(v.get("case")) for v in rec.get("contradiction_verdicts")
-            or [] if isinstance(v, dict) and v.get("round") == rnd
-            and v.get("group") == gi and "reused_from" not in v}
+    """The cases the group called the judge on: its batch
+    (`_REDRIVE_CONTEST_TESTS_MAX`), read from state so a resumed group
+    spends no more (DESIGN §8 *A pinned case no verdict reads is no
+    evidence either way*)."""
+    return {str(v.get("case")) for v in _redrive_group_calls(rec, rnd, gi)}
 
 
 def _contradiction_answered(v: dict) -> bool:
@@ -104479,8 +104484,9 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
     come from a TS parse: a case whose facts cannot be read (any other
     language) gets no call, recorded `unjudged: "facts_unreadable"`, and an
     unreadable side `unjudged: "source_unreadable"`; such a record, like a
-    failed call's (`error`), has no `status` and is never reused (DESIGN §8
-    *A record says whether a judge answered*).
+    failed call's (`error`), has no `status`, and unlike it is reused while
+    its inputs hold — its key, and for unread facts the `tree` the facts
+    script ran in (DESIGN §8 *A record says whether a judge answered*).
 
     A case of a test the run itself wrote (`case["form"] == "run"`,
     `_redrive_pinned_breaks`) is read at `case["rev"]`, the form the run
@@ -104514,28 +104520,33 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
                                       "utf-8", "replace")
     except OSError:
         probe_src = None
-    if pinned_src is None or probe_src is None:
-        if not fresh:
-            return None
-        out["unjudged"] = "source_unreadable"
-        verdicts.append(out)
-        return out
-    form = ("run:" + hashlib.sha256(pinned_src.encode()).hexdigest()
-            if run else base)
+    # The key is the record's inputs (DESIGN §6 *What leerie keeps is keyed
+    # on what it was made from*), an unreadable side among them.
+    form = (base if not run else "run@" + at if pinned_src is None
+            else "run:" + hashlib.sha256(pinned_src.encode()).hexdigest())
     key = hashlib.sha256("\0".join(
-        (out["case"], form, rel, prel, probe_src,
+        (out["case"], form, rel, prel,
+         "\0unreadable" if probe_src is None else probe_src,
          *((set_case,) if set_case else ()))).encode()).hexdigest()[:16]
     out["key"] = key
-    answered = [v for v in verdicts if isinstance(v, dict)
-                and v.get("key") == key and _contradiction_answered(v)]
-    own = next((v for v in answered if v.get("item_index") == item_index),
+    # Every record but a failed call is reused while its inputs hold: unread
+    # facts are the tree's too, the facts script running in its view. An
+    # answer first (#1558).
+    known = sorted((v for v in verdicts if isinstance(v, dict)
+                    and v.get("key") == key and not v.get("error")),
+                   key=lambda v: not _contradiction_answered(v))
+    tree = (await _view_tree_sha(st, staging) if any(
+        v.get("unjudged") == "facts_unreadable" for v in known) else None)
+    known = [v for v in known if v.get("unjudged") != "facts_unreadable"
+             or (tree is not None and v.get("tree") == tree)]
+    own = next((v for v in known if v.get("item_index") == item_index),
                None)
     if own is not None:
         return own
-    if answered:
-        # The answer is the pair's; the record is the asking item's, since
+    if known:
+        # The record is the pair's; the asking item gets its own, since
         # every reader asks about one item's case (#1097).
-        src = answered[0]
+        src = known[0]
         out.update({k: x for k, x in src.items()
                     if k not in _CONTRADICTION_ASKER_FIELDS})
         out["reused_from"] = {k: src.get(k)
@@ -104544,6 +104555,10 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
         return out
     if not fresh:
         return None
+    if pinned_src is None or probe_src is None:
+        out["unjudged"] = "source_unreadable"
+        verdicts.append(out)
+        return out
     g = await _off_loop(_js_source_graph, repo, at)
     code = {r: g["src"][r] for r in _contradiction_code_files(
         g, [(rel, pinned_src), (prel, probe_src)]) if r in g.get("src", {})}
@@ -104576,6 +104591,7 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
                if not isinstance(f, dict) or f.get("error")]
         if bad:
             out["unjudged"] = "facts_unreadable"
+            out["tree"] = await _view_tree_sha(st, staging)
             verdicts.append(out)
             return out
         titles = {t: str(f.get("title") or "") or name for (t, f), name in
@@ -119661,11 +119677,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 # breaks no verdict of the run reads yet: pending, a later
                 # group's batch reaches them (DESIGN §8 *A pinned case no
                 # verdict reads is no evidence either way*).
-                ge["contradiction_calls"] = sum(
-                    1 for v in rec.get("contradiction_verdicts") or []
-                    if isinstance(v, dict) and v.get("round") == rnd
-                    and v.get("group") == gi and "reused_from" not in v
-                    and _contradiction_called(v))
+                ge["contradiction_calls"] = len(
+                    _redrive_group_calls(rec, rnd, gi))
                 seen = {str(v.get("case")) for v in
                         rec.get("contradiction_verdicts") or []
                         if isinstance(v, dict) and _contradiction_answered(v)}

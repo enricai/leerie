@@ -21206,12 +21206,14 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    judged: none is left out because there are many of them. What is
    bounded is the judge's calls, never which cases it covers. A group
    newly adjudicates at most `_REDRIVE_CONTEST_TESTS_MAX` of its broken
-   cases (a case newly adjudicated: one this group recorded a verdict for
-   that is not reused, whether the judge answered, failed, or could not be
-   asked); a case whose verdict on every side an earlier group already
-   recorded is read again at no cost (verdicts are keyed by case, form and
-   probe, never by commit). A case past the batch is *pending*: unsettled
-   pending a verdict, nothing recorded for it, and judging goes on to the
+   cases (a case newly adjudicated: one this group asked the judge about,
+   answered or failed; a record no call was made for costs the batch
+   nothing, since the batch bounds calls); a case whose records on every
+   side an earlier group already made are read again at no cost (a record
+   is keyed on its inputs — case, form and probe — never by commit or
+   group; *A record says whether a judge answered*, below). A case past
+   the batch is *pending*: unsettled pending a verdict, nothing recorded
+   for it, and judging goes on to the
    later cases whose verdicts are already there. The next group that
    breaks it — typically the keep-both swing, told to keep it — reads the
    recorded verdicts and newly adjudicates the next batch, so coverage of
@@ -21238,9 +21240,15 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    `unjudged` with a typed reason for a call never made
    (`source_unreadable`, `facts_unreadable`, `no_failing_line`). Every
    reader derives what happened from that one fact, and none supplies a
-   status the record lacks. Such a record is
-   never reused as an answer: the next judging of the case (the next group
-   that breaks it, the next round's trades) tries again. A defect-case
+   status the record lacks. Such a record is never an answer, and it is
+   made again only when what decides it changed (§6 *What leerie keeps is
+   keyed on what it was made from*): a failed call is asked again at the
+   next judging, and a kept record no call was made for (the
+   contradiction judge's; the others keep none) is keyed on its inputs
+   like an answer — the case, its form, the probe and their texts (an
+   unreadable side as unreadable), and for unreadable facts the tree the
+   facts script ran in — and read again, at no cost, while they are
+   unchanged, an answer of the same inputs first. A defect-case
    rollback records the case's latest answered task verdict; when there is
    none it records why, typed (the latest unanswered record's `unjudged`,
    `call_failed` for a failed call, `not_asked` when no judge was asked),
@@ -21274,6 +21282,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    objection's was logged as a judge's ruling); and a rolled-back case
    whose answered verdict was followed by a record no judge answered was
    worded as one no judge answered, with no reason.
+   Measured (#1558): the fix for #1543 made a no-call record new in every
+   group and counted it as newly adjudicated, so ten cases whose facts
+   could not be read, first in order, spent the whole batch in every group
+   with no call and one readable case after them was never judged.
 
    Such a case is
    unadjudicated, and an unadjudicated break is evidence neither that the
