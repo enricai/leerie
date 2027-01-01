@@ -222,9 +222,10 @@ def test_an_item_waits_for_its_open_swing_whatever_its_key(leerie):
          "reading": "r"}
 
     def open_(kb: set) -> bool:
-        return leerie._redrive_open_at_start(
-            n, failing={}, held={}, cleared=set(), settled=set(),
-            readings={"item-0": "r"}, answered=set(), keep_both_open=kb)
+        m = leerie._redrive_swing_withheld(n, kb)
+        return m is not None and leerie._redrive_open_at_start(
+            m, failing={}, held={}, cleared=set(), settled=set(),
+            readings={"item-0": "r"}, answered=set())
     assert open_(set()) is True
     assert open_({1}) is True
     assert open_({0}) is False

@@ -79635,6 +79635,29 @@ def _ruled_scope(st: "State", qid: str) -> dict:
     return {**ctx, "lines": lines, "unmet_parts": parts}
 
 
+def _ruled_parts_at(tree: str | Path, ctx: dict, sha: str,
+                    memo: dict) -> list[dict]:
+    """The unmet parts of a ruling's context `ctx` (`_ruled_scope`), each
+    citation of a ruled line citing that line where it stands at commit
+    `sha` — carried there through the diff (`_line_carried`), never at the
+    numbers the ruling was asked at (DESIGN §8 *Reads that split on
+    unchanged lines*, rule 4; #1576). A citation of no ruled line, or of one
+    that cannot be carried, is kept as it is."""
+    lines = [x for x in ctx.get("lines") or [] if isinstance(x, dict)]
+    out: list[dict] = []
+    for p in ctx.get("unmet_parts") or []:
+        if not isinstance(p, dict):
+            continue
+        cites = []
+        for c in p.get("cites") or []:
+            x = next((x for x in lines if _cite_on_lines(c, [x])), None)
+            got = _line_carried(tree, sha, x, memo) if x else None
+            cites.append({**c, "line_start": got[0], "line_end": got[1]}
+                         if got is not None and got[2].strip() else c)
+        out.append({**p, "cites": cites})
+    return out
+
+
 def _cite_on_lines(c: object, lines: Iterable[dict]) -> bool:
     """Whether citation `c` quotes one of `lines` (`{path, text}`): the same
     path, and its non-blank stripped quote inside that line's text."""
@@ -79916,8 +79939,8 @@ async def _settle_reading_splits(
                         for x in ctx.get("lines") or []))[:1200]
                 + (f" — the ruling's decision: {why}" if why else "")}
             if details is not None and isinstance(details.get(i), dict):
-                details[i]["unmet_parts"] = list(
-                    ctx.get("unmet_parts") or []) + [
+                details[i]["unmet_parts"] = await _off_loop(
+                    _ruled_parts_at, staging, ctx, head, memo) + [
                     p for p in (details[i].get("unmet_parts") or []
                                 if drawn == "unmet" else [])
                     if isinstance(p, dict) and not any(
@@ -102618,16 +102641,14 @@ _REDRIVE_ROUTES: dict[str, dict] = {
 def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
                            held: Iterable[str], cleared: Iterable[str],
                            settled: Iterable[str], readings: dict[str, str],
-                           answered: set[tuple[str, str | None]],
-                           keep_both_open: Iterable[int]) -> bool:
+                           answered: set[tuple[str, str | None]]) -> bool:
     """Whether a routed note is still open at its group's start (DESIGN §8
     *Delivery re-drive* rule 3): no worker's turn closed it (`answered`), and
     its kind's `open` rule (`_REDRIVE_ROUTES`) holds, read from the keys still
     failing of the shown sets (`failing`) and the held-back ones (`held`), the
     checks `cleared` or `settled` there (`_redrive_ci_unclosable`), or the
     targets' latest `readings`. An item whose keep-both swing is scheduled
-    (`keep_both_open`, the item indices of the open keep-both notes) waits
-    for it."""
+    is passed through `_redrive_swing_withheld` first."""
     rule = (_REDRIVE_ROUTES.get(n["kind"]) or {}).get("open")
     key = n["key"]
     if _redrive_is_answered(n, answered):
@@ -102642,19 +102663,74 @@ def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
         return key in held
     if rule == "uncleared":
         return key not in cleared and key not in settled
-    return rule == "read" and readings.get(key) == n["reading"] and not (
-        n["kind"] == "unmet_item"
-        and n["item_index"] in keep_both_open)
+    return rule == "read" and readings.get(key) == n["reading"]
+
+
+def _redrive_swing_withheld(n: dict, keep_both_open: Iterable[int]
+                            ) -> dict | None:
+    """Item note `n` as a group may be handed it while its item's keep-both
+    swing is scheduled and unfinished (`keep_both_open`, the item indices of
+    the open keep-both notes): without its probe, which the swing drives,
+    and with every other source of its unmet reading — the judge's parts, a
+    ruling's lines — still driveable (DESIGN §8 *A keep-both swing before a
+    reconcilable probe is contested*; #1576) — nor its probe's evidence,
+    its `evidence` rebuilt from the other sources' own (`evidence_by`).
+    None when the probe is its
+    only source: the item waits for the swing whole. Any other note, or an
+    item with no swing open, is `n`."""
+    if n.get("kind") != "unmet_item" or n.get("item_index") not in set(
+            keep_both_open):
+        return n
+    keys = [k for k in n.get("evidence_keys") or ()
+            if not _redrive_is_probe_source(k)]
+    if not keys:
+        return None
+    out = {k: v for k, v in n.items() if k != "probe"}
+    out["evidence_keys"] = keys
+    out["by"] = [b for b in n.get("by") or () if b != "falsifier"]
+    eb = {b: v for b, v in (n.get("evidence_by") or {}).items()
+          if b != "falsifier"}
+    out["evidence_by"] = eb
+    out["evidence"] = " | ".join(eb[b] for b in out["by"] if eb.get(b))
+    return out
+
+
+def _redrive_source_asks(n: dict) -> list[tuple[str | None, str]]:
+    """What note `n` asks, the unit a turn closes, each with the evidence
+    key it asks on (DESIGN §8 rule 3 *An item is driveable until every
+    source of its unmet reading reads met*; #1576): one ask per source of
+    its `evidence_keys` — `<key>:<source>`, an escalation's with its own
+    `:escalation` — and for the judge's located reading one per cited line
+    it shows (`@<digest>`), a group being shown only its members' (#772).
+    A note with no evidence keys asks on its target alone (`None`), or on
+    each cited line it shows."""
+    esc = ["escalation"] if n.get("escalation") else []
+    locs = list(n.get("locations") or ())
+    keys = sorted(n.get("evidence_keys") or ())
+    if not keys:
+        key = ":".join([n["key"], *esc])
+        return [(None, f"{key}@{_redrive_digest(x)}")
+                for x in locs] or [(None, key)]
+    out: list[tuple[str | None, str]] = []
+    for k in keys:
+        key = ":".join([n["key"], k, *esc])
+        at = locs if locs and not _redrive_is_probe_source(k) else []
+        out += [(k, f"{key}@{_redrive_digest(x)}") for x in at] or [(k, key)]
+    return out
 
 
 def _redrive_asks(n: dict) -> list[str]:
-    """What note `n` asks, the unit a turn closes: its target on its evidence
-    — an escalation's is its own — or each cited line it shows, a group being
-    shown only its members' (#772)."""
-    key = ":".join([n["key"], *sorted(n.get("evidence_keys") or ()),
-                    *(["escalation"] if n.get("escalation") else [])])
-    return [f"{key}@{_redrive_digest(x)}"
-            for x in n.get("locations") or ()] or [key]
+    """Every ask of note `n` (`_redrive_source_asks`)."""
+    return [a for _k, a in _redrive_source_asks(n)]
+
+
+def _redrive_probe_asks(n: dict) -> list[str]:
+    """The asks of note `n` on its confirmed probe alone: what a keep-both
+    swing, which drives that probe and nothing else, answers of its item
+    (DESIGN §8 *A keep-both swing before a reconcilable probe is
+    contested*; #1576)."""
+    return [a for k, a in _redrive_source_asks(n)
+            if k is not None and _redrive_is_probe_source(k)]
 
 
 def _redrive_own_note(n: dict, members: list[str]) -> dict:
@@ -102730,9 +102806,13 @@ def _redrive_record_turn(ge: dict, live: list[dict],
     (DESIGN §8 *Delivery re-drive* rule 3 *A turn is taken once*): every ask
     when it left the tree as it was (`unmoved`), and the readings it answered
     (`answered`) — with a commit only those it tried, a defect then being
-    `defects_driven`'s (#1121), and none when it was rolled back. A confirmed
-    probe is answered only by passing on the commit; a keep-both swing's turn
-    is its item's too (`item_asks`). A note one of whose answer keys — a
+    `defects_driven`'s (#1121), and none when it was rolled back. Each
+    source of a note is answered on its own evidence
+    (`_redrive_source_asks`; #1576): a confirmed probe's ask only by that
+    probe passing on the commit, a reading's by the turn unless its key was
+    left untried — a passing probe answers no other source. A keep-both
+    swing's turn answers its item's probe asks alone (`item_asks`,
+    `_redrive_probe_asks`). A note one of whose answer keys — a
     defect's key, an item's answer keys — is in `run_test` (the group's
     `in_run_test` answers that are a question,
     `_redrive_run_test_answer_keys`) answers nothing: that answer is the
@@ -102754,17 +102834,31 @@ def _redrive_record_turn(ge: dict, live: list[dict],
         if in_run_test & ({n["key"]} | set(_redrive_answer_keys(n))):
             asked |= set(_redrive_asks(n)) | set(n.get("item_asks") or {})
             continue
-        asks = {a: n.get("reading") for a in _redrive_asks(n)
-                } | (n.get("item_asks") or {})
+        sources = _redrive_source_asks(n)
+        item_asks = n.get("item_asks") or {}
         if not moved:
-            unmoved |= set(asks)
-        if ("reading" not in n
-                or (isinstance(n.get("probe"), dict)
-                    and probes.get(str(n["item_index"])) != "pass")
-                or (moved and (n["kind"] == "solution_defect"
-                               or untried & set(_redrive_reading_keys(n))))):
+            unmoved |= {a for _k, a in sources} | set(item_asks)
+        if "reading" not in n or (moved and n["kind"] == "solution_defect"):
             continue
-        answered |= asks
+        passed = (isinstance(n.get("probe"), dict)
+                  and probes.get(str(n["item_index"])) == "pass")
+        # Each source is answered on its own evidence alone (#1576): a
+        # probe's ask by that probe passing, a reading's by the turn — never
+        # one by another's.
+        for k, a in sources:
+            if k is None:
+                ok = ((passed or not isinstance(n.get("probe"), dict))
+                      and not (moved
+                               and untried & set(_redrive_reading_keys(n))))
+            elif _redrive_is_probe_source(k):
+                ok = passed
+            else:
+                ok = not (moved and f"{n.get('item_index')}:{k}" in untried)
+            if ok:
+                answered[a] = n["reading"]
+        # A keep-both swing's item asks are its item's probe's alone.
+        if passed:
+            answered |= item_asks
     if unmoved:
         ge["unmoved"] = sorted(unmoved)
     if answered:
@@ -102866,7 +102960,11 @@ def _redrive_unrouted_items(open_items: list[dict], handed: Iterable[str],
     key it misses is one no note may carry, `reason` is the entry's own:
     `unreproducible` (a probe no fixer may be shown, with `probed`) or
     `no_code_target` (a process item's evidence that names no code a
-    subtask changed)."""
+    subtask changed). A record entry (`record`: the item builds no note on
+    the current tree) is listed with its own reason whatever was handed:
+    an item handed in an earlier round that is now no note reaches no
+    worker now (DESIGN §8 *An unmet item reaches its owner, or is recorded
+    as reaching none*; #1576)."""
     handed, skipped = set(handed), set(budget_skipped)
     seen_ = None if seen is None else set(seen)
     out: list[dict] = []
@@ -102876,7 +102974,10 @@ def _redrive_unrouted_items(open_items: list[dict], handed: Iterable[str],
         i = e["item_index"]
         missing = [k for k in e.get("keys") or ()
                    if f"{i}:{k}" not in handed]
-        if not missing:
+        # A record is no note on the tree the re-drive works on: its
+        # evidence reaches no worker now, whatever an earlier round was
+        # handed (#1576).
+        if not missing and not e.get("record"):
             continue
         drivable = [k for k in missing if k in set(e.get("drivable") or ())]
         row = {"item_index": i, "item": str(e.get("item") or "")[:400]}
@@ -103071,25 +103172,49 @@ def _redrive_refund_handed(rec: dict, charge: Iterable[dict] | None,
     return out
 
 
+def _redrive_group_unmet_items(notes: Iterable[dict],
+                               unmet: Iterable[object]) -> list[int]:
+    """The items a group was routed (`notes`, its `unmet_item` and
+    `keep_both_case` notes) that the one account of the run's unmet items
+    (`_unmet_item_ledger` over the delivery verdict's unmet list `unmet`)
+    holds, sorted: what the group leaves unmet, whether or not it may drive
+    each now (DESIGN §8 rule 8; #1576)."""
+    open_ = {it["item_index"]
+             for it in _unmet_item_ledger(unmet, ())["items"]}
+    return sorted({n["item_index"] for n in notes
+                   if n.get("kind") in ("unmet_item", "keep_both_case")
+                   and isinstance(n.get("item_index"), int)
+                   and n["item_index"] in open_})
+
+
 def _redrive_log_skip(rnd: int, gi: int, reason: str,
                       live: Iterable[dict], unmet: Iterable[object],
-                      rd: dict) -> None:
+                      rd: dict, *, held: Iterable[int] = ()) -> None:
     """Log a delivery re-drive group the pass does not drive, with its
     reason and the open work it leaves (DESIGN §8 rule 8): a pass that ends
     with work open says why, never only `delivery re-drive: done` (#1002).
-    Then the run's unmet items, read from the one account of them
-    (`_unmet_item_ledger` over the delivery verdict's unmet list `unmet` and
-    the pass's record `rd`): an item a conflict froze, wholly or in part, is
-    still unmet whatever notes a group holds, named with its conflict
-    (#1553)."""
+    Its unmet items are those of its `live` notes and `held`, the items it
+    was routed that the one account still holds unmet
+    (`_redrive_group_unmet_items`); each `held` item not among its live
+    notes is named as closed for it (by a turn until it is read again, or
+    waiting for its keep-both swing; #1576). Then the run's unmet items,
+    read from the one account of them (`_unmet_item_ledger` over the
+    delivery verdict's unmet list `unmet` and the pass's record `rd`): an
+    item a conflict froze, wholly or in part, is still unmet whatever notes
+    a group holds, named with its conflict (#1553)."""
     live = list(live)
-    items = sorted({n["item_index"] for n in live
-                    if n.get("kind") == "unmet_item"})
+    driven = {n["item_index"] for n in live
+              if n.get("kind") == "unmet_item"}
+    closed = sorted(set(held) - driven)
+    items = sorted(driven | set(closed))
     defects = sum(1 for n in live if n.get("kind") == "solution_defect")
     other = sum(1 for n in live
                 if n.get("kind") not in ("unmet_item", "solution_defect"))
     open_ = [f"{len(items)} unmet item(s)"
-             + (f" {', '.join(map(str, items))}" if items else ""),
+             + (f" {', '.join(map(str, items))}" if items else "")
+             + (f" ({', '.join(map(str, closed))} closed for it by an "
+                "earlier turn until read again, or waiting for its "
+                "keep-both swing)" if closed else ""),
              f"{defects} solution defect(s)", f"{other} other note(s)"]
     log(f"  delivery re-drive r{rnd}g{gi}: skipped ({reason}) — it leaves "
         + ", ".join(open_) + " open" + _unmet_items_said(unmet, [rd]))
@@ -103190,8 +103315,9 @@ def _redrive_unrouted_entries(notes: Iterable[dict],
     drivable, reason, probed}` — `keys` every evidence key of the item,
     `drivable` those its note carries (`evidence_keys`; none for a record),
     `reason` and `probed` why the rest reach no fixer: a record's own, else
-    the note's `undriven`. An item that is neither a note nor a record (its
-    probe contested, nothing else open) is not listed."""
+    the note's `undriven`; a record's entry carries `record: True`. An
+    item that is neither a note nor a record (its probe contested, nothing
+    else open) is not listed."""
     out: dict[int, dict] = {}
     for n in notes:
         un = n.get("undriven") or {}
@@ -103206,7 +103332,7 @@ def _redrive_unrouted_entries(notes: Iterable[dict],
             "item_index": r.get("item_index"), "item": r.get("item", ""),
             "keys": list(r.get("keys") or []), "drivable": [],
             "reason": str(r.get("reason") or "unreproducible"),
-            "probed": str(r.get("probed") or "")}
+            "probed": str(r.get("probed") or ""), "record": True}
     return list(out.values())
 
 
@@ -103437,6 +103563,10 @@ def _redrive_item_notes(unmet_final: list, claims: dict[int, dict],
         note = {"kind": "unmet_item", "key": f"item-{i}",
                 "item_index": i, "item": u.get("item", ""),
                 "evidence": evidence, "by": repro,
+                # Each source's own evidence, so a group handed some of
+                # them is shown only theirs (`_redrive_swing_withheld`).
+                "evidence_by": ({b: str(eb[b]) for b in repro if eb.get(b)}
+                                if isinstance(eb, dict) else {}),
                 "claimed_by": (owners if process
                                else list(cl.get("claimed_by") or [])),
                 "evidence_keys": ek}
@@ -106649,7 +106779,13 @@ def _redrive_answer_keys(n: dict) -> list[str]:
 def _redrive_is_probe_key(key: str) -> bool:
     """Whether answer key `key` (`"<item_index>:<key>"`) is an item's probe's
     rather than a reading's."""
-    return key.partition(":")[2].startswith("falsifier")
+    return _redrive_is_probe_source(key.partition(":")[2])
+
+
+def _redrive_is_probe_source(key: str) -> bool:
+    """Whether evidence key `key` (`_redrive_evidence_keys`) is an item's
+    confirmed probe's (`falsifier…`) rather than a reading's."""
+    return key.startswith("falsifier")
 
 
 def _redrive_reading_keys(n: dict) -> list[str]:
@@ -108160,9 +108296,11 @@ def _ratchet_owned_verdict(v: dict, entries: list[dict]) -> dict:
     the judge gives it, is the failing-test-ID diff's. With parts dropped,
     `met` is read from the owned parts left alone: False when one is unmet,
     True when every one is met, else None — no vote, since its `met: false`
-    may rest only on a dropped part. With none dropped, every part met makes
-    it met (a verdict is the reading of its typed parts, #669). A verdict
-    that came with no parts is unchanged."""
+    may rest only on a dropped part. With none dropped, the parts' reading
+    is the vote whenever they give one — a part typed unmet makes it unmet,
+    every part met makes it met — whatever `met` flag came with them (a
+    verdict is the reading of its typed parts, #669; #1576), else it is
+    read as given. A verdict that came with no parts is unchanged."""
     parts = v.get("parts")
     if not isinstance(parts, list):
         return v
@@ -108173,15 +108311,16 @@ def _ratchet_owned_verdict(v: dict, entries: list[dict]) -> dict:
             and not isinstance(p.get("checklist_index"), bool)
             and p["checklist_index"] in owned]
     out = dict(v)
+    # The owned parts' reading: one typed `unmet` is an unmet vote, every
+    # one `met` a met vote, whatever `met` flag came with them (#669, #1576).
+    read = (False if any(p.get("status") == "unmet" for p in rest)
+            else True if rest and all(p.get("status") == "met" for p in rest)
+            else None)
     if len(rest) != len(parts):
         out.update(parts=rest, parts_not_owned=len(parts) - len(rest),
-                   met=(False if any(p.get("status") == "unmet"
-                                     for p in rest)
-                        else True if rest and all(p.get("status") == "met"
-                                                  for p in rest)
-                        else None))
-    elif rest and all(p.get("status") == "met" for p in rest):
-        out["met"] = True
+                   met=read)
+    elif read is not None:
+        out["met"] = read
     return out
 
 
@@ -123203,11 +123342,14 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 readings_now = {k: n["reading"] for k, n in current.items()}
                 answered = _redrive_answered(rec, at, cap, rnd)
                 live = [n for n in (
-                    _redrive_latest_note(n, current, g["members"])
-                    for n in g["notes"]) if _redrive_open_at_start(
+                    _redrive_swing_withheld(
+                        _redrive_latest_note(n, current, g["members"]),
+                        kb_open)
+                    for n in g["notes"]) if n is not None
+                    and _redrive_open_at_start(
                         n, failing=F, held=H, cleared=cleared,
                         settled=settled, readings=readings_now,
-                        answered=answered, keep_both_open=kb_open)]
+                        answered=answered)]
                 closed = sorted({n["key"] for n in g["notes"]
                                  if "reading" in n
                                  or _redrive_is_answered(n, answered)}
@@ -123281,7 +123423,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     if n["kind"] == "keep_both_case" and (
                             it := current.get(f"item-{n['item_index']}")):
                         n["item_asks"] = {
-                            a: it["reading"] for a in _redrive_asks(it)}
+                            a: it["reading"] for a in _redrive_probe_asks(it)}
                 # A pair a rollback earlier in this round recorded is read at
                 # the group's start (rule 8; #1001).
                 live = [x for x in (_redrive_defect_note_paired(rec, n)
@@ -123295,7 +123437,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 if not live:
                     ge["skipped"] = "nothing_left"
                     _redrive_log_skip(rnd, gi, "nothing_left", live,
-                                      unmet_items(), rec)
+                                      unmet_items(), rec,
+                                      held=_redrive_group_unmet_items(
+                                          g["notes"], unmet_items()))
                     _save()
                     continue
                 # A scheduled escalation (`live` is narrowed to it above) is
@@ -123360,7 +123504,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 if not members:
                     ge["skipped"] = "budget"
                     _redrive_log_skip(rnd, gi, "budget", live,
-                                      unmet_items(), rec)
+                                      unmet_items(), rec,
+                                      held=_redrive_group_unmet_items(
+                                          g["notes"], unmet_items()))
                     rec["items_budget_skipped"] = sorted(
                         set(rec["items_budget_skipped"])
                         | {n["item_index"] for n in live
@@ -123419,7 +123565,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 if not pre_sha:
                     ge["skipped"] = "head_unreadable"
                     _redrive_log_skip(rnd, gi, "head_unreadable", live,
-                                      unmet_items(), rec)
+                                      unmet_items(), rec,
+                                      held=_redrive_group_unmet_items(
+                                          g["notes"], unmet_items()))
                     break
                 ge["pre_sha"] = pre_sha
                 # A control note on a decided run-written case cites the

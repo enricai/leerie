@@ -349,9 +349,12 @@ def test_keep_both_open_offers_until_one_finished_attempt(leerie):
 
 
 def _open(leerie, n, *, readings, answered=(), keep_both_open=()):
-    return leerie._redrive_open_at_start(
+    # A group's start: the swing withholds what it drives, then the open
+    # rule reads what is left (#1576).
+    n = leerie._redrive_swing_withheld(n, set(keep_both_open))
+    return n is not None and leerie._redrive_open_at_start(
         n, failing=(), held=(), cleared=(), settled=(), readings=readings,
-        answered=set(answered), keep_both_open=set(keep_both_open))
+        answered=set(answered))
 
 
 def test_route_table_and_open_rule(leerie):

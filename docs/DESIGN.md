@@ -21105,10 +21105,25 @@ pass (benched as P8b–P8d and Q3, frozen rules):
 
    A turn that changed nothing answers every reading it was handed. One that
    committed answers those it tried (rule 1); a kept group's defects are
-   then `defects_driven`'s, until a judgment reports them again. A note that
-   carries a confirmed probe is answered only by that probe passing on the
-   group's commit. A keep-both swing drives its item's probe, so its turn is
-   the item's too. A reading answered is not a verdict: the target stays
+   then `defects_driven`'s, until a judgment reports them again.
+
+   *An item is driveable until every source of its unmet reading reads
+   met* (#1576). An item's unmet reading rests on sources: its confirmed
+   probe, the judge's unmet parts, the lines an intent ruling decided must
+   change. A turn answers each source on that source's own evidence, one
+   ask per source (and per cited line of a located one): a probe's ask is
+   answered only by that probe passing on the group's commit, and a
+   reading's only by the rules above. A passing probe answers no other
+   source, so the item stays open, and is handed on, while its judge's
+   parts or a ruling's lines still stand. A keep-both swing drives its
+   item's probe and nothing else, so its turn answers the item's probe ask
+   alone. Measured (leerie 0.113.481): an item whose probe passed while a
+   `yes` ruling's guard line stood was waited out for its swing, the swing
+   (shown only the probe and the pinned case) changed nothing, and its turn
+   closed the item's judge lines; no later group was handed the item, and
+   the final judge read it unmet on that line.
+
+   A reading answered is not a verdict: the target stays
    unmet, and its next read (after a commit, by the recheck, by the
    re-decision, by a resumed run's detection) is a new reading, driven like
    any other.
@@ -22496,14 +22511,20 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    reach the item first. An item is routed to every subtask that claims it,
    so several groups of one round hold it; a group can contest only an item
    it was handed (its probes are the ones it measures). So while an item's
-   swing is scheduled and has no finished attempt, the item is handed to no
-   group — not a later group of the round that scheduled it, not a group of
-   any later round: its swing is its drive. The swing drives the item's probe,
-   so its turn is the item's too (rule 3 *A turn is taken once*): one that
-   makes the probe pass answers the item until it is read again, and one
-   that changes nothing is a turn at that probe. Otherwise the item is back
-   on the normal path, where its next break of a pinned case is judged and
-   swung as above.
+   swing is scheduled and has no finished attempt, the item's probe is
+   handed to no group — not a later group of the round that scheduled it,
+   not a group of any later round: its swing is its probe's drive. The
+   swing owns that one source and no other (rule 3 *An item is driveable
+   until every source of its unmet reading reads met*): the item's other
+   sources — the judge's unmet parts, a ruling's lines — are still handed,
+   without the probe or its evidence (each source's evidence is its own), to
+   the groups that own them, and an item whose probe
+   is its only source waits for the swing whole. The swing's turn answers
+   the item's probe ask alone: one that makes the probe pass answers that
+   source until the item is read again, and one that changes nothing is a
+   turn at that probe, never at the lines it was not shown. Otherwise the
+   item is back on the normal path, where its next break of a pinned case
+   is judged and swung as above.
    Measured (#683): group
    0 of a round scheduled an item's swing; group 1 of the same round, handed
    the same item, broke the same `both_can_hold` cases, and — the swing being
@@ -23094,6 +23115,12 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    instead, a group skipped for budget said it left 0 unmet items while two
    items a conflict had frozen ended the run unmet, and the outcome listed
    both (#1553).
+   The group's own part names every item it was routed that this account
+   still holds unmet, the ones it may not drive now named as closed for it
+   (a turn answered them until they are read again, or they wait for their
+   keep-both swing). Counted from its driveable notes alone, a group
+   skipped after an item was closed for it logged "0 unmet item(s)" while
+   the outcome ended `unconverged` on that item (#1576).
    A rollback is no verdict on a defect (#882). Only a judgment of the
    solution defects decides whether a group fixed one (rule 1); no rule of
    a group's own verdict reads it. So a group that verdict rolls back — a
@@ -23222,8 +23249,9 @@ that reads it. Each kind has three settings:
 - **open** (rule 3): whether the finding is still open at a group's start. No finding is open once
   workers' turns closed it (*A turn is taken once*). A set file is re-measured, a red check is
   read from the start's kept measurement, and every other finding is open while its reading is its
-  target's latest. An item is handed to no group while its keep-both swing is scheduled and
-  unfinished (*A keep-both swing before a reconcilable probe is contested*).
+  target's latest. An item's probe is handed to no group while its keep-both swing is scheduled
+  and unfinished; its other sources still are (*A keep-both swing before a reconcilable probe is
+  contested*).
 - **runnable** (rule 4): what of the finding the group's self-check must reproduce before the
   group is driven. That is a set's file and an item's shown probe. A check, a defect or a
   base-form note is evidence the fixer reads, and a held-back name is neither.
@@ -23543,7 +23571,14 @@ reached the other verdict, and keeps both:
 4. *A settled answer decides every later read whose settled lines are all
    still present* — the lines the ruling binds (rule 3). `yes`: the item is
    unmet, its target the settled unmet parts, whatever the draw, and an
-   unmet draw's parts on lines the question did not ask. `no`: the item is
+   unmet draw's parts on lines the question did not ask. The settled parts
+   cite the ruled lines where they stand at the read's commit, each carried
+   there through the diff (rule 1's carry), never at the numbers the ruling
+   was asked at: the read's locations are what the re-drive blames for an
+   owner and hands a fixer, and a kept commit above a ruled line moves it
+   (#1576: a guard carried from line 20126 to 20145, its cite left at 20126,
+   blamed to a comment no subtask wrote, so the item routed to no one). A
+   line that cannot be carried keeps its cite. `no`: the item is
    met when the read is met or
    its unmet lines are among the settled ones, place for place. An unmet
    read that quotes a line the ruling did not cover — the same text at
@@ -24012,7 +24047,14 @@ key of an item already driven is a continuation (rule 8, #848): once its
 owners' rounds are spent it is recorded `budget`. An item whose drivable evidence
 was already handed and whose fix did not pass is not recorded here: it
 reached a worker, so it stays an ordinary unmet item and the run is
-`unconverged` on it. An item no subtask claims is not
+`unconverged` on it — while it is still a note, drivable on the tree the
+re-drive works on. An item still unmet there whose evidence builds no note
+(rule 4's `unreproducible`, a process item's `no_code_target`) reaches no
+worker now, whatever an earlier round was handed, so it is recorded with
+its record's reason: what drives, what a skipped group leaves and what the
+outcome reports are one reading of the item (#1576, where an item handed
+in round 1 became a record in round 3 and was counted nowhere but the
+outcome). An item no subtask claims is not
 `no_owner`: rule 2 drives it by every subtask. `no_owner` is recorded
 only when the loop stopped before a group was handed the item (a
 failed rollback, the round ceiling, a head it could not read),
@@ -25107,7 +25149,12 @@ item, the numbered checklist of its declared parts less its test-outcome
 parts, with those parts named (*An item is judged on its declared parts*). A
 vote is read only from the parts that answer one of those entries, matched by
 `checklist_index`. A part the judge adds, or one that answers no entry of the
-item, says nothing about whether the item regressed. An item whose every
+item, says nothing about whether the item regressed. The vote is those
+parts' reading, whatever its `met` flag says: a part typed `unmet` makes
+it an unmet vote, every part `met` a met one (#1576: a `met: true` whose
+own owned part was typed `unmet` was read met, so a regression its judge
+had typed went uncounted — the delivery gate already refuses such a met,
+`part_not_met`). An item whose every
 declared part is a test outcome is not read at all: like an item typed
 `test_id_diff` as a whole, it is the round's failing-test-ID diff's, and only
 that diff decides whether an existing test newly fails on the round's commit,

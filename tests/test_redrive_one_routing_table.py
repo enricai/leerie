@@ -142,7 +142,7 @@ def test_every_kind_a_note_is_built_as_has_a_route(leerie):
             return leerie._redrive_open_at_start(n, **{
                 "failing": {"k"}, "held": {"k"}, "cleared": set(),
                 "settled": set(), "readings": {"k": "r"}, "answered": set(),
-                "keep_both_open": {"k"}, **kw})
+                **kw})
         # Open on its own evidence, closed when that evidence says so.
         assert is_open() is True, kind
         assert is_open(failing=set(), held=set(), cleared={"k"},

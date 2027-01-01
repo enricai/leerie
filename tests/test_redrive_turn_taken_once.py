@@ -371,7 +371,9 @@ DEFECT_NOTE = {"kind": "solution_defect", "key": "d1", "reading": "j1"}
 BASE_NOTE = {"kind": "base_form_case", "key": "base-form-t", "reading": "c1"}
 SET_NOTE = {"kind": "defect", "key": "0:t", "file": "t"}
 CHECK_NOTE = {"kind": "ci_check", "key": "ci-lint"}
-PROBE_ASK = "item-0:falsifier:x:judge"
+# One ask per source (#1576): the probe's and the judge's reading's.
+PROBE_ASK = "item-0:falsifier:x"
+JUDGE_ASK = "item-0:judge"
 
 
 @pytest.mark.parametrize("ge,live,unmoved,answered", [
@@ -383,11 +385,14 @@ PROBE_ASK = "item-0:falsifier:x:judge"
      ["base-form-t", "d1", "item-0:judge"],
      {"item-0:judge": "r1", "d1": "j1", "base-form-t": "c1"}),
     ({"no_change": True}, [SET_NOTE, CHECK_NOTE], ["0:t", "ci-lint"], None),
-    # A probe's item is answered by its probe passing alone.
+    # A probe's ask is answered by its probe passing alone; the item's
+    # reading, beside it, by the turn — never by the probe (#1576).
     ({"no_change": True, "probes_after": {"0": "fail"}}, [PROBE_NOTE],
-     [PROBE_ASK], None),
-    ({"no_change": True}, [PROBE_NOTE], [PROBE_ASK], None),
-    ({"probes_after": {"0": "pass"}}, [PROBE_NOTE], None, {PROBE_ASK: "r1"}),
+     [PROBE_ASK, JUDGE_ASK], {JUDGE_ASK: "r1"}),
+    ({"no_change": True}, [PROBE_NOTE], [PROBE_ASK, JUDGE_ASK],
+     {JUDGE_ASK: "r1"}),
+    ({"probes_after": {"0": "pass"}}, [PROBE_NOTE], None,
+     {PROBE_ASK: "r1", JUDGE_ASK: "r1"}),
     # A swing's turn is its item's too.
     ({"probes_after": {"0": "pass"}}, [SWING_NOTE], None,
      {"keep_both:0:escalation": "swing", "item-0:falsifier:x": "r1"}),
@@ -396,8 +401,9 @@ PROBE_ASK = "item-0:falsifier:x:judge"
     # A commit answers what it tried; a defect is `defects_driven`'s.
     ({}, [ITEM_NOTE, DEFECT_NOTE, SET_NOTE], None, {"item-0:judge": "r1"}),
     ({"untried": {"items": ["0:judge"]}}, [ITEM_NOTE], None, None),
+    # Its reading left untried stays open though its probe passed (#1576).
     ({"probes_after": {"0": "pass"}, "untried": {"items": ["0:judge"]}},
-     [PROBE_NOTE], None, None),
+     [PROBE_NOTE], None, {PROBE_ASK: "r1"}),
     # A commit rolled back closes nothing; a turn that moved nothing stands.
     ({"rolled_back": True}, [ITEM_NOTE, BASE_NOTE], None, None),
     ({"rolled_back": True, "no_change": True}, [ITEM_NOTE],
@@ -427,10 +433,14 @@ def test_where_a_closed_ask_stays_closed(leerie):
     assert not closed(one, "B", 1)
     assert closed(two, "A", 3) and not closed(two, "B", 3)
     assert not closed(two, "A", 3, {**SET_NOTE, "escalation": True})
-    # Other evidence for the same item is another ask, whatever was closed.
+    # Each source of an item is its own ask: its probe's closed leaves its
+    # reading open, so the item stays open (#1576).
     gone = {"rounds": [_round(1, {"pre_sha": "A", "unmoved": [PROBE_ASK]})]}
-    assert closed(gone, "A", 1, PROBE_NOTE)
+    assert not closed(gone, "A", 1, PROBE_NOTE)
     assert not closed(gone, "A", 1, ITEM_NOTE)
+    both = {"rounds": [_round(1, {"pre_sha": "A",
+                                  "unmoved": [PROBE_ASK, JUDGE_ASK]})]}
+    assert closed(both, "A", 1, PROBE_NOTE)
     # A reading answered is closed on every commit, until it is read again.
     read = {"rounds": [_round(1, {"pre_sha": "A",
                                   "answered": {"item-0:judge": "r1"}})]}

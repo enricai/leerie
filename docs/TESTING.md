@@ -21303,3 +21303,43 @@ with the sample's recording undone. The falsifier fixtures of
 `tests/scenarios/test_false_no_work.py` gained `"chosen_limits": []`, and
 `tests/test_falsifier_benched_prompt.py` strips the new Output line before its
 frozen hash.
+
+### An unmet item is driveable until every source of its reading reads met (#1576)
+
+`tests/test_item_driveable_until_every_source_met.py` (6 tests) pins DESIGN §8
+*Delivery re-drive* rule 3 *An item is driveable until every source of its
+unmet reading reads met*, the keep-both swing owning the probe alone, rule 4
+of *Reads that split on unchanged lines* (a ruled read cites the ruled lines
+where they stand), *An unmet item reaches its owner, or is recorded as
+reaching none* (a record on the current tree is unrouted whatever was handed),
+*The ratchet reads an item on its declared parts* (a vote is its typed
+parts' reading) and rule 8's skip line (a skipped group counts the items it
+leaves unmet in `unmet_final`). The first two drive the real `_run_delivery_redrive` over the
+real git repository and pytest of `tests/test_shown_probe_contest.py`'s World,
+with a second claimer, only `claude_p` and the delivery judge's model call
+stubbed: while the item's swing is open the sibling is handed the item's
+judge reading and evidence without its probe or the probe's evidence (so it
+cannot contest it, #683), and the swing
+that changed nothing closes no ask of that reading; round 2's sibling group,
+closed by its own no-change turn, is skipped and its log line reads `1 unmet
+item(s) 0 (0 closed for it …`, where main logged `0 unmet item(s)`. The carry test drives the
+real `_delivery_judge_unmet` → `_settle_reading_splits` path over real commits
+(`tests/test_split_ruling_binds_ruled_lines.py`'s World): a `yes` ruling asked
+at line 1, two lines added above it, the decided read cites line 3 and its
+location is line 3. The rest are values of `_redrive_record_turn` /
+`_redrive_answered`, `_redrive_unrouted_items` and `_ratchet_owned_verdict`.
+On origin/main all 6 fail; undoing each rule separately (the swing
+withholding only the probe, the swing's `item_asks` being its probe's, a
+reading answered by a passing probe, a record listed whatever was handed, a
+ratchet part's `unmet` read, the ruled cites carried, the skip line's
+`_redrive_group_unmet_items`, the withheld note's `evidence` rebuilt from its
+other sources) fails exactly its one
+test. `tests/test_redrive_turn_taken_once.py`'s turn table changed with the
+rule: a probe item's asks are one per source (`item-0:falsifier:x`,
+`item-0:judge`), so a turn that changed nothing answers its reading, a passing
+probe answers its own ask, and a reading left untried stays open beside a
+passing probe. `tests/test_keep_both_redrive.py` and
+`tests/test_contest_needs_irreconcilable_verdict.py` read a group's start
+through `_redrive_swing_withheld` then `_redrive_open_at_start`, which no
+longer takes `keep_both_open`, and `tests/test_redrive_one_routing_table.py`
+no longer passes it.
