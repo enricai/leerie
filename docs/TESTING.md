@@ -14933,9 +14933,10 @@ restored (no swing; #1383's spent turn).
 `tests/test_unanswered_verdict_is_no_verdict.py` pins that a pinned-case
 judge's record says whether a judge answered (DESIGN §8 *A record says
 whether a judge answered*, #1543): a case whose facts the script cannot read
-gets a record with `unjudged: "facts_unreadable"` and no `status` in each
-of two groups (`_redrive_task_required` → `_contradiction_verdict`, the
-facts read again, never reused), and its intent question says no judge
+gets a record with `unjudged: "facts_unreadable"` and no `status`, which
+the second group reads again with no facts run and nothing spent of its
+batch (`_redrive_task_required` → `_contradiction_verdict`, #1558), and its
+intent question says no judge
 could be asked, never "could not settle"; a first break no judge answered
 ends no group's judging (the next case, judged `exclusive`, is
 task-required in the same group); a base-form trade a no-call
@@ -14946,8 +14947,8 @@ with no failing line returns `unjudged: "no_failing_line"` with no
 verdict is recorded `status` None, its declared conflict's reason, the
 set-aside question and the fixer's note each saying no judge answered,
 while a judge's `both_can_hold` beside the failed call is named as before.
-All 6 fail on origin/main. Mutations: reusing a no-call record (`not
-error` as the reuse filter) fails 1; restoring the `unsettled` fallback for
+All 6 fail on the commit before #1543. Mutations: reusing a no-call record
+as an answer fails 1; restoring the `unsettled` fallback for
 a rollback with no answered verdict fails 1; letting an unanswered case end
 the judging fails 1.
 `tests/test_judge_status_only_on_answer.py` pins the same rule for every
@@ -14967,6 +14968,22 @@ to `unsettled`. 8 of its 9 fail on origin/main. Mutations: the latest
 non-error verdict in place of the latest answered fails 2; the objection
 pre-fill restored fails 2; the trade-off pre-fill 2; the set-aside words
 without the reason 4.
+`tests/test_unjudged_case_spends_no_batch.py` pins that a pinned-case judge
+record is made again only when what decides it changed and only a judge
+call spends a group's batch (DESIGN §8 *A record says whether a judge
+answered*, #1558): ten cases the facts script cannot read, first in order,
+and one readable case → the readable case is judged in the first group and
+the ten are read once, never in the three groups after, each still a break
+no judge answered; a commit in the tree the facts script runs in reads the
+ten again (no call); a probe that cannot be read gives every case a keyed
+`source_unreadable` record, read again with nothing spent until the probe
+can be read, when the readable case is judged; and a case whose facts were
+unreadable on a tree, answered on a later one, reads the answer when the
+view is back on the first tree (no call, no facts run). All 4 fail on
+origin/main, and 1 of `test_unanswered_verdict_is_no_verdict.py`.
+Mutations: counting a no-call record in the batch fails 3 (+1); reusing
+only answered records fails 2 (+1); ignoring the tree fails 2; not reading
+an answer first fails 1.
 `tests/test_redrive_judge_every_broken_case.py` pins that every broken
 pinned case gets a contradiction verdict, in bounded batches (DESIGN §8 *A
 pinned case no verdict reads is no evidence either way*, #1533). Its Worlds
