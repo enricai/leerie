@@ -16,6 +16,7 @@ test command: a stand-in vitest (`_RUNNER`) that reports each case it finds.
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
@@ -365,6 +366,163 @@ def test_no_runner_answer_removes_nothing(env, monkeypatch):
     assert res["status"] == "complete", res
     assert (env["tree"] / DUP).read_text() == DUP_TEXT
     assert not _leerie_commits(env)
+
+
+# A runner that names each case by its package and name alone, as `go test
+# -json` does (`pkg :: TestName`, no file), reporting every `func TestX(` of
+# the tree's `*_test.go` files that its `-run` pattern, when given, selects.
+_GO_RUNNER = r'''#!/usr/bin/env python3
+import json, pathlib, re, sys
+args = sys.argv[1:]
+run = re.compile(args[args.index("-run") + 1]) if "-run" in args else None
+for p in sorted(pathlib.Path(".").rglob("*_test.go")):
+    if {".git", "node_modules"} & set(p.parts):
+        continue
+    for n in re.findall(r"func (Test\w+)\(", p.read_text()):
+        if run is None or run.search(n):
+            print(json.dumps({"Package": "pkg", "Test": n, "Action": "pass"}))
+sys.exit(0)
+'''
+
+
+def _go_runner(env, tmp_path) -> None:
+    """The repository's test command is the file-less stand-in, in the
+    subtask tree and in every view the recipe installs."""
+    fake = tmp_path / "fake-go"
+    fake.write_text(_GO_RUNNER)
+    env["st"].data["provision"]["recipe"][0]["command"] = [
+        sys.executable, "-c",
+        "import os, shutil, sys; "
+        "os.makedirs('node_modules/.bin', exist_ok=True); "
+        "shutil.copy(sys.argv[1], 'node_modules/.bin/go'); "
+        "os.chmod('node_modules/.bin/go', 0o755)", str(fake)]
+    env["st"].save()
+    shim = env["tree"] / "node_modules" / ".bin" / "go"
+    shim.write_text(_GO_RUNNER)
+    shim.chmod(0o755)
+    (env["repo"] / ".leerie" / "config.toml").write_text(
+        'test = "node_modules/.bin/go test ./..."\n'
+        'test_scoped = "node_modules/.bin/go test {test_packages}"\n')
+
+
+def test_a_case_moved_with_its_name_kept_under_a_runner_naming_no_file_stays(
+        env, monkeypatch, tmp_path):
+    """The review's hole in #1555's first form: a runner whose case ids
+    name no file (`pkg :: TestParse`). fix-001 moves TestParse from the core
+    test into a new file, keeping its name, and edits the source, which no
+    scoped form selects — so base and head both ran whole, the head still
+    reported `pkg :: TestParse`, nothing read as dropped, and the owner's
+    naming removed the only copy. An id that names no file cannot say where
+    its case lives: the file stays."""
+    _go_runner(env, tmp_path)
+    _plan(env, owner_files=("pkg/new_test.go",))
+    _base(env, {"pkg/core.go": "package pkg\n"
+                               "func Parse(s string) string { return s[:1] }\n",
+                "pkg/core_test.go": 'package pkg\nimport "testing"\n'
+                'func TestParse(t *testing.T) { if Parse("a: b") != "a" '
+                '{ t.Fatal() } }\n'
+                "func TestCore(t *testing.T) {}\n"})
+    moved = "pkg/parse_test.go"
+    moved_text = ('package pkg\nimport "testing"\n'
+                  "func TestParse(t *testing.T) {\n"
+                  '\tif got := Parse("a: b"); got != "a" {\n'
+                  '\t\tt.Fatalf("got %q", got)\n\t}\n}\n')
+    _integrate(env, {"pkg/core.go": "package pkg\n// Parse reads a header.\n"
+                                    "func Parse(s string) string "
+                                    "{ return s[:1] }\n",
+                     "pkg/core_test.go": 'package pkg\nimport "testing"\n'
+                                         "func TestCore(t *testing.T) {}\n",
+                     moved: moved_text}, recorded=[moved])
+    res = _settle(env, monkeypatch, commit={
+        "pkg/new_test.go": 'package pkg\nimport "testing"\n'
+                           "func TestOwner(t *testing.T) {}\n"},
+        declared=[moved])
+    assert res["status"] == "complete", res
+    assert (env["tree"] / moved).read_text() == moved_text
+    assert not _leerie_commits(env)
+    assert res["conformance_warnings"][0] == (
+        f"kept ['{moved}']: named in superseded_tests but no test file a plan "
+        "predecessor added for this owner, unchanged and with every case new "
+        "to the run")
+
+
+def _dropped(env) -> set[str] | None:
+    lr = env["leerie"]
+
+    async def go():
+        with lr._bound_subtask(env["run_dir"], OWNER):
+            return await lr._run_dropped_cases(
+                env["st"], env["caps"], str(env["tree"]),
+                lr._diff_base(env["st"]), label="probe",
+                log_path=env["run_dir"] / "probe.log")
+    return _run(go())
+
+
+def test_the_base_is_measured_once_per_run_a_resume_included(env,
+                                                             monkeypatch):
+    """The base's cases are kept with the run, per file: a second reading —
+    the owner's settle after its prompt, or a resumed orchestrator whose
+    case record is empty — runs nothing on the base and gives the same
+    answer."""
+    lr = env["leerie"]
+    base = _base(env, {CORE: 'import { parse } from "./core";\n' + PARSE_CASE
+                       + 'test("core runs", () => {});\n'})
+    _integrate(env, {CORE: 'test("core runs", () => {});\n',
+                     "src/a.ts": "export const f = () => 1;\n",
+                     "src/moved.test.ts": PARSE_CASE}, recorded=[])
+    want = {f"{CORE} :: parse splits a header"}
+    assert _dropped(env) == want
+    cmd = "node_modules/.bin/vitest run"
+    key = lr._dropped_case_base_key(base, cmd, lr._ci_axis_env(env["st"],
+                                                               "tests"), CORE)
+    assert env["st"].data["dropped_case_base"][key] == [
+        f"{CORE} :: core runs", f"{CORE} :: parse splits a header"]
+    lr._CASE_RECORD.clear()
+
+    async def no_base_run(*a, **k):
+        raise AssertionError("the base was measured again")
+    monkeypatch.setattr(lr, "_measure_cases_at", no_base_run)
+    saved = json.loads((env["st"].run_dir / "state.json").read_text())
+    assert saved["dropped_case_base"][key] == [
+        f"{CORE} :: core runs", f"{CORE} :: parse splits a header"]
+    assert _dropped(env) == want
+
+
+def test_the_head_is_never_measured_by_the_whole_suite(env, monkeypatch):
+    """A base case lives in a source file no scoped form selects (a test
+    module inside it). The head is measured on exactly the files the base
+    found cases in, or not at all: no head run happens, and no file is new."""
+    lr = env["leerie"]
+    src = "src/core.rs"
+    inline = ("#[cfg(test)]\nmod tests {\n    #[test]\n"
+              "    fn parse_splits_a_header() {}\n}\n")
+    _base(env, {src: "pub fn parse() {}\n" + inline})
+    _integrate(env, {src: "pub fn parse() { }\n" + inline}, recorded=[])
+    real = lr._capture_failing_test_ids
+    trees: list[str] = []
+
+    async def spy(tree, *a, **k):
+        trees.append(str(tree))
+        return await real(tree, *a, **k)
+    monkeypatch.setattr(lr, "_capture_failing_test_ids", spy)
+    assert _dropped(env) is None
+    assert trees and str(env["tree"]) not in trees
+
+
+@pytest.mark.parametrize("rep, want", [
+    ({"cases": {"a.ts :: x": "passed"}, "case_files": {"a.ts :: x": "a.ts"}},
+     {"a.ts": ["a.ts :: x"], "b.ts": []}),
+    ({"cases": {"pkg :: TestX": "passed"}, "case_files": {"pkg :: TestX": None}},
+     None),
+    ({"cases": {"a.ts :: (file failed to load)": "load_error"},
+      "case_files": {"a.ts :: (file failed to load)": "a.ts"}},
+     {"a.ts": ["a.ts :: (file failed to load)"]}),
+])
+def test_a_report_places_only_the_cases_it_can(env, rep, want):
+    """A case naming no file places nothing; a load error answers only for
+    the files it names a case of; otherwise a file named by no case holds
+    none."""
+    assert env["leerie"]._cases_by_file(rep, ["a.ts", "b.ts"]) == want
 
 
 # --- the owner decides, not the directory -----------------------------------

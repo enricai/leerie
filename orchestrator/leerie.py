@@ -1035,6 +1035,11 @@ STATE_FIELDS = (
     # (`_record_added_tests`), read by its owners' `_superseded_candidates`
     # (DESIGN §9 *A change's new tests have one planned owner*).
     "added_tests",
+    # {_dropped_case_base_key(base, cmd, env, file): [case id]}: the cases
+    # the test runner reports on the run's base for one file of it, read by
+    # `_run_dropped_cases` once per run, a resume included (DESIGN §9 *A
+    # change's new tests have one planned owner*).
+    "dropped_case_base",
     # sid -> {"falsifier": {...}}: the base-tree falsifier's outcome on a fix
     # subtask whose implementer reported the symptom absent, read by
     # `_finish_if_every_fix_absent_on_base` (DESIGN §8 *A plan whose fixes
@@ -56997,10 +57002,35 @@ async def _subtask_added_tests(tree: str, start: str,
     return out
 
 
-# The base's cases `_run_dropped_cases` read, per (run dir, base, test
-# command, files): held for the orchestrator process, as `_CASE_RECORD` is,
-# so a planned test owner's prompt and its settle run the base once.
-_BASE_CASES: dict[tuple[str, str, str, tuple[str, ...]], set[str]] = {}
+def _dropped_case_base_key(base: str, cmd: str, env: Mapping[str, str],
+                           file: str) -> str:
+    """What one base file's cases (`dropped_case_base`) are a measurement
+    of: the run's base commit, the test command, the environment it runs in
+    and the file. Pure."""
+    return hashlib.sha256(json.dumps(
+        {"base": base, "cmd": cmd, "env": sorted(dict(env).items()),
+         "file": os.path.normpath(file)}, sort_keys=True).encode()).hexdigest()
+
+
+def _cases_by_file(rep: dict, files: list[str]
+                   ) -> dict[str, list[str]] | None:
+    """Of a runner report (`_capture_failing_test_ids`' result), each of
+    `files` the report answers for -> the ids of its cases there (DESIGN §9
+    *A change's new tests have one planned owner*). None when a case names
+    no file: it could live in any file, so the report places nothing. A
+    file it names no case of holds none — unless the report has a load
+    error, which can stop a runner before other files run: then only the
+    files it names a case of are answered. Pure."""
+    of = rep.get("case_files") or {}
+    cases = rep.get("cases") or {}
+    if any(not of.get(c) for c in cases):
+        return None
+    by: dict[str, list[str]] = {}
+    for c in sorted(cases):
+        by.setdefault(os.path.normpath(of[c]), []).append(c)
+    stopped = any(v == "load_error" for v in cases.values())
+    return {f: by.get(os.path.normpath(f), []) for f in files
+            if not stopped or os.path.normpath(f) in by}
 
 
 async def _run_dropped_cases(st: "State", caps: dict, tree: str, base: str,
@@ -57008,13 +57038,18 @@ async def _run_dropped_cases(st: "State", caps: dict, tree: str, base: str,
                              ) -> set[str] | None:
     """The cases the run dropped (DESIGN §9 *A change's new tests have one
     planned owner*): each case the test runner reports on the base `base`
-    for a file of the base that the tree's HEAD changed or deleted, and
-    does not report for that file's HEAD form. Every such file is run,
-    whatever its name — a case can live in a source file (a test module
-    inside it, a doctest) — and the runner says which hold cases. A case is
-    what the runner names it, so a case moved elsewhere, however its text
-    was rewritten, is one the run dropped. None when git, the test command
-    or either side's report cannot answer."""
+    for a file of the base that the tree's HEAD changed or deleted, that it
+    does not report in that file at HEAD. A case is what the runner names
+    it, so a case moved elsewhere, however its text was rewritten, is one
+    the run dropped. The base is run over those files — scoped when the
+    runner can select them all, else whole, since a case can live in a
+    source file (a test module inside it, a doctest) and only the runner
+    says which hold one — and each file's answer is kept in state
+    (`dropped_case_base`), read once per run. HEAD is run over exactly the
+    files the base found cases in that it still holds, in the scoped form,
+    never whole. None when git, the test command, the base tree, either
+    side's report, or the scoped form over HEAD's files cannot answer, or a
+    report holds a case that names no file (`_cases_by_file`)."""
     names = await _run_proc(["git", *_tree_git_args(tree), "diff",
                              "--no-renames", "--name-only", "-z",
                              "--diff-filter=DM", base, "HEAD", "--"],
@@ -57028,30 +57063,48 @@ async def _run_dropped_cases(st: "State", caps: dict, tree: str, base: str,
            or "").strip()
     if not cmd or not resolve_test_files_scoped(st.repo_root):
         return None
-    key = (str(st.run_dir), base, cmd, tuple(files))
-    if key not in _BASE_CASES:
+    env = _ci_axis_env(st, "tests")
+    memo = st.data.setdefault("dropped_case_base", {})
+    keys = {f: _dropped_case_base_key(base, cmd, env, f) for f in files}
+    missing = [f for f in files if not isinstance(memo.get(keys[f]), list)]
+    if missing:
+        # Scoped when the runner can select every one of them, else the
+        # whole suite: the only run that says which source file holds a case.
+        scoped = await _off_loop(_acceptance_cmd, st, missing) is not None
         try:
-            rep, _why = await _measure_cases_at(st, caps, base, cmd, files,
-                                                label=label,
-                                                log_path=log_path)
+            rep, _why = await _measure_cases_at(
+                st, caps, base, cmd, missing if scoped else [],
+                label=label, log_path=log_path, recorded=True)
         except _NoBaseTree:
             return None
-        if rep is None:
+        got = _cases_by_file(rep, missing) if rep is not None else None
+        if got is None:
             return None
-        keep = {os.path.normpath(f) for f in files}
-        of = rep.get("case_files") or {}
-        _BASE_CASES[key] = {c for c in rep.get("cases") or {}
-                            if not of.get(c)
-                            or os.path.normpath(of[c]) in keep}
-    present = [f for f in files if await _blob_sha(tree, "HEAD", f)]
-    head = (await _capture_failing_test_ids(
+        for f, ids in got.items():
+            memo[keys[f]] = ids
+        st.save()
+        if len(got) < len(missing):
+            return None
+    base_cases = {c for f in files for c in memo[keys[f]]}
+    if not base_cases:
+        return set()
+    present = [f for f in files if memo[keys[f]]
+               and await _blob_sha(tree, "HEAD", f)]
+    if not present:
+        return base_cases
+    if await _off_loop(_acceptance_cmd, st, present, tree) is None:
+        # No run of exactly those files: the whole suite is never run in
+        # their place.
+        return None
+    head = await _capture_failing_test_ids(
         tree, cmd, st, caps, label=f"{label}-head", log_path=log_path,
         timeout=float(caps.get("worker_timeout_sec",
                                DEFAULT_CAPS["worker_timeout_sec"])),
-        files=present, recorded=True) if present else {"cases": {}})
-    if head is None:
+        files=present, recorded=True)
+    kept = _cases_by_file(head, present) if head is not None else None
+    if kept is None:
         return None
-    return _BASE_CASES[key] - set(head.get("cases") or {})
+    return base_cases - {c for ids in kept.values() for c in ids}
 
 
 async def _superseded_candidates(sid: str, leerie_dir: Path, tree: str,
@@ -127054,7 +127107,8 @@ class _NoBaseTree(Exception):
 
 
 async def _measure_cases_at(st: "State", caps: dict, commit: str, cmd: str,
-                            files: list[str], *, label: str, log_path: Path
+                            files: list[str], *, label: str, log_path: Path,
+                            recorded: bool = False
                             ) -> tuple[dict | None, str]:
     """The first run of `files` at `commit`, in a tree of the run's
     measurement pool with its dependencies installed: one serial run of the
@@ -127064,7 +127118,10 @@ async def _measure_cases_at(st: "State", caps: dict, commit: str, cmd: str,
     (`_measurement_budget`, from this command's own recorded runs), never
     the confirm budget, and a timeout is not run again on the commit under a
     budget no larger (DESIGN §9 *A timeout is no verdict*). Raises
-    `_NoBaseTree` when there is no tree to measure in."""
+    `_NoBaseTree` when there is no tree to measure in. `files` empty: the
+    whole suite. With `recorded` (a reader of each case, never a rerun), a
+    file the case record holds for the commit's tree is read from it
+    (`_capture_failing_test_ids(recorded=True)`)."""
     env = _ci_axis_env(st, "tests")
     family = st.data.setdefault("blt_durations", {}).setdefault(
         _duration_family("cases-base", cmd, env), [])
@@ -127090,7 +127147,8 @@ async def _measure_cases_at(st: "State", caps: dict, commit: str, cmd: str,
             got = await _capture_failing_test_ids(
                 str(lease["path"]), cmd, st, caps,
                 label=f"{label}-cases-base1", log_path=log_path,
-                timeout=budget, serial=True, files=files, why=why)
+                timeout=budget, serial=True, files=files, why=why,
+                recorded=recorded)
         finally:
             _release_measurement_tree(lease)
         timed_out = got is None and why.get("reason") == "timed_out"

@@ -31301,7 +31301,9 @@ report it writes), the environment the test command runs in, and the file.**
 - Every reader that needs each case's status on a tree reads the record
   before it runs anything, and runs only the files with no record. Those
   readers are the head side of the run-written cases, the delivery gate's
-  cases and a re-drive's dropped cases. A rerun is not such a reader. B\*'s
+  cases, a re-drive's dropped cases, and the cases a planned test owner's
+  run dropped, on the base and at the head (*A change's new tests have one
+  planned owner*, §9). A rerun is not such a reader. B\*'s
   reruns, a calibration and an intermittent discovery's repeats each ask
   for another sample on purpose.
 - A run in a held-out sandbox runs content that is not the committed tree's,
@@ -32773,10 +32775,28 @@ may leave an owner's tree only when all three hold:
   run, a removed moved case costs the repository its test. Where the file
   sits is never evidence either: two files in one directory can test
   different things. The runner's reported cases are the identities, so the
-  rule holds for every language. *Measured (#1555):* a new file of existing
+  rule holds for every language. Each identity must place its case: a
+  report in which some case names no file (a runner that names a case by
+  its package and name alone) cannot say that case is still where the base
+  had it, so it proves nothing and every file stays; a report with a load
+  error can have stopped before other files ran, so it answers only for the
+  files it names a case of. The base is run over those files in the
+  runner's scoped form when it can select them all, and whole otherwise —
+  the one run that says which source file holds a case — and each file's
+  answer is kept with the run (only those files' case ids, never a whole
+  suite's list; the case record itself stays per process, §8), so the
+  owner's prompt, its settle and a
+  resumed run measure the base once. The head is run over exactly the files
+  the base found cases in, in the scoped form; where no scoped form selects
+  exactly them, no file is new: the whole suite never runs in their place,
+  where a moved case whose name says nothing of its file would still read
+  as kept. *Measured (#1555):* a new file of existing
   cases with every line rewritten shared no line with what the run removed
   and was removed once its owner named it; the rule before this one read
-  shared lines only.
+  shared lines only. A Go-shaped runner (case ids `pkg :: TestName`, no
+  file) whose base and head both ran whole, because a changed source file
+  had no scoped form, read a case moved to a new file with its name kept as
+  never dropped, and removed that file.
 - **The owner says its tests cover it.** Its implementer is handed the
   candidates as data — each path and the subtask that added it — and names,
   in a structured field of its result, the ones its own tests replace. Only
