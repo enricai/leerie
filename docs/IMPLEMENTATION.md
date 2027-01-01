@@ -15851,7 +15851,18 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `mkdtemp`/`mkdtempSync` result from `fs` or `fs/promises`, extended by
   `path` `join`/`resolve`, a template or `+` only with plain segments. A
   plain segment is a literal that is not absolute and has no `..`
-  segment, or a `readdir` entry or its `.name`. Arrays of such paths are
+  segment, or a `readdir` entry or its `.name`. A `readdir` of a binding
+  `X` gives `DA:<key of X>`, whose entries (`D`, a plain segment: `meet(D,
+  N) = N`) joined onto `X` itself (`join`/`resolve`, or a template whose
+  first substitution is `X` followed by `/`; `entryOf`) when `X` is not
+  fresh give `Q:<key>`, a listing path (`QA` an array of them); `meet`
+  unions the keys of two such kinds. A read or `loads` entry whose argument is a
+  listing path carries `listed`: the pattern (`patOf`: literals,
+  templates, `join`/`resolve`, `+`, a binding given one value; anything
+  else `${}`) of every value each key's binding is given (`bindVals`,
+  recorded beside each source; a listing path followed to its own keys; a
+  source with no expression `${}`), sorted; the key is absent otherwise.
+  Arrays of such paths are
   followed through `filter`/`slice`/`sort`/`map`/`flatMap`/`find`/`at`,
   `for … of` and index access. Each identifier is resolved to its
   declaration by lexical scope. Every value that binding is given must be
@@ -15868,11 +15879,19 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   before. A read is of a written file when, with nothing copied in as
   above, it has at least one pathy literal (`_COUPLING_PATHY_RE`) and
   every one names a written file (`_coupling_names_written`) the probe's
-  file did not write itself (`_coupling_probe_writes_none_of`).
-  `_coupling_is_run_output(entry, facts, written, copied_in, repo, sha) ->
-  bool` is that test for one read or `loads` entry, shared by R1 and R2
-  (the commit's paths from `_git_paths_at(repo, sha)`, memoised, read only
-  when a written path has to be told from the commit's).
+  file did not write itself (`_coupling_probe_writes_none_of`). A read or
+  `loads` entry the facts give `listed` (an entry of a directory listing,
+  below) is of written files when, with nothing copied in, every `listed`
+  pattern names a directory holding only written files
+  (`_coupling_names_written(…, tree=)`; its literals, the directory's own,
+  are judged by the patterns alone), and every `file_writes` target is a
+  JSON path (`_coupling_probe_writes_none_of(…, listed=True)`; DESIGN §8
+  *Delivery detection*, #1568).
+  `_coupling_is_run_output(entry, facts, written, copied_in, repo, sha,
+  tree) -> bool` is that test for one read or `loads` entry, shared by R1
+  and R2 (the commit's paths from `_git_paths_at(repo, sha)`, memoised,
+  read only when a written path has to be told from the commit's; `tree`
+  the confirm checkout, the view beneath the sandbox's overlay).
   `_falsifier_coupling(…, written=)` gets
   the paths, relative to the confirm checkout, that `_falsifier_gates`
   collected from its first run and its B\* reruns
@@ -15893,13 +15912,24 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
     last `min(len(a), len(b))` segments meet pairwise.
   - `_coupling_tail_ends(path, tail) -> bool`: a non-empty tail meets the
     path's last segments, the path having at least as many.
-  - `_coupling_names_written(lit, written, tracked) -> bool`: the tail is
-    non-empty, ends a written path, and ends no path tracked at `sha`
-    (`_git_paths_at`) that is not written. A literal that also names an
-    unwritten file of the commit is ambiguous and counts.
-  - `_coupling_probe_writes_none_of(facts, pathy) -> bool`: the probe's
-    whole file put nothing at the read's paths, since the confirm runs
-    run every case. That needs all of:
+  - `_coupling_names_written(lit, written, tracked, *, tree=None) ->
+    bool`: the tail is non-empty, ends a written path, and ends no path
+    tracked at `sha` (`_git_paths_at`) that is not written. A literal that
+    also names an unwritten file of the commit is ambiguous and counts.
+    With `tree`, `lit` is a listed directory's pattern and names the files
+    under it: the tail is non-empty, some written path lies under a
+    directory it ends (`_coupling_holds(path, tail)`: the path's proper
+    prefixes of at least the tail's length that the tail ends), no tracked
+    unwritten path does, and no such directory a written path lies under
+    held, in `tree`, an entry the runs did not write
+    (`_coupling_held_before(tree, dir, written)`, recursive, read with
+    `_lexists_beneath` / `_listdir_beneath` / `_dir_beneath_exists`, so a
+    link, at an entry or on the way, is something held).
+  - `_coupling_probe_writes_none_of(facts, pathy, *, listed=False) ->
+    bool`: the probe's whole file put nothing at the read's paths, since
+    the confirm runs run every case. That needs all of (and, with
+    `listed`, every `file_writes` entry's pathy literals ending in
+    `.json`, as a listing reaches any file):
     - the facts carry `file_writes` and `file_execs` (False without them,
       from an older script);
     - no `file_execs` command matches `_COUPLING_TEXT_TOOLS_RE` or

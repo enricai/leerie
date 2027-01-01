@@ -4,9 +4,10 @@
 // JSON is written (`[out]`), fresh and written paths (#637, #847), and which
 // evaluations run a value the exercised code handed over, `runtime_evals`
 // (#929), and module loads whose path is computed, with their literals,
-// `loads` (#997)). Where the case is, what it asserts and its statements are
-// read for every language by leerie (`_case_shape_facts`), which hands this
-// script the case's lines (#1205).
+// `loads` (#997), and the directories a read or load through a directory
+// listing reads, `listed` (#1568)). Where the case is, what it asserts and
+// its statements are read for every language by leerie
+// (`_case_shape_facts`), which hands this script the case's lines (#1205).
 // Usage: node test-case-facts.cjs <file> <first line> <last line> [out]
 //   -> JSON on stdout, or written to <out> (a held-out sandbox's report:
 //   the probe it reads is placed in the sandbox, never on disk).
@@ -220,10 +221,39 @@ function modFn(callee, mods) {
 }
 // --- the kinds ---
 const T = 'T', B = 'B';
-const meet = (a, b) => (a === T ? b : b === T ? a : a === b ? a : B);
-const elemOf = (k) => (k === 'A' ? 'P' : k === 'NA' ? 'N' : k === T ? T : B);
-const arrOf = (k) => (k === 'P' ? 'A' : k === 'N' ? 'NA' : k === T ? T : B);
-const isArr = (k) => k === 'A' || k === 'NA' || k === T;
+// A listing's kinds carry the binding keys of the directories listed:
+// `D:<keys>` an entry name of `readdir(<that binding>)`, `Q:<keys>` a path
+// that is such an entry (at any depth), `DA`/`QA` arrays of them. An entry
+// name is a plain segment: meet(D, N) = N.
+const base = (k) => k.split(':')[0];
+const keysOf = (k) => k.slice(k.indexOf(':') + 1).split('\n');
+const mk = (b, ks) => b + ':' + [...new Set(ks)].sort().join('\n');
+const LISTING = new Set(['D', 'DA', 'Q', 'QA']);
+const meet = (a, b) => {
+  if (a === T) return b; if (b === T) return a; if (a === b) return a;
+  const x = base(a), y = base(b);
+  if (x === y && LISTING.has(x)) return mk(x, [...keysOf(a), ...keysOf(b)]);
+  if ((x === 'D' && b === 'N') || (y === 'D' && a === 'N')) return 'N';
+  if ((x === 'DA' && b === 'NA') || (y === 'DA' && a === 'NA')) return 'NA';
+  return B;
+};
+const elemOf = (k) => (k === 'A' ? 'P' : k === 'NA' ? 'N' : base(k) === 'DA' ? 'D' + k.slice(2) : base(k) === 'QA' ? 'Q' + k.slice(2) : k === T ? T : B);
+const arrOf = (k) => (k === 'P' ? 'A' : k === 'N' ? 'NA' : base(k) === 'D' ? 'DA' + k.slice(1) : base(k) === 'Q' ? 'QA' + k.slice(1) : k === T ? T : B);
+const isArr = (k) => k === 'A' || k === 'NA' || base(k) === 'DA' || base(k) === 'QA' || k === T;
+// `join(X, …)` / `${X}/…` over a directory X that is not fresh: a path that
+// is an entry of X's listing when one of the segments is an entry name of
+// `readdir(X)` (the same binding), every other one a plain segment.
+function entryOf(x, segs) {
+  x = unwrap(x);
+  if (!x || !ts.isIdentifier(x)) return B;
+  const k = keyOf(x); let hit = false, open = false;
+  for (const s of segs) {
+    if (s === T) { open = true; continue; }
+    if (meet(s, 'N') === B) return B;
+    if (base(s) === 'D' && keysOf(s).includes(k)) hit = true;
+  }
+  return hit ? mk('Q', [k]) : open ? T : B;
+}
 const safeSeg = (s) => !s.startsWith('/') && !s.split(/[\\/]/).includes('..');
 const bindKind = new Map(); const bindSrc = new Map(); // binding key -> [thunk]
 const bindExpr = new Map(); // binding key -> [expression it is given] (`litsIn`)
@@ -231,7 +261,13 @@ const addExpr = (id, e) => { const k = keyOf(id); if (!bindExpr.has(k)) bindExpr
 const retKind = new Map(); const retSrc = new Map(); // function node -> [expr | null]
 const fnByKey = new Map(); // binding key -> function node (null when bound twice)
 const bottom = () => B;
-const addSrc = (id, s) => { const k = keyOf(id); if (!bindSrc.has(k)) bindSrc.set(k, []); bindSrc.get(k).push(s); };
+// binding key -> [the expression each source gives it, or null]: a listed
+// directory's values (`rootsOf`).
+const bindVals = new Map();
+const addSrc = (id, s, e = null) => {
+  const k = keyOf(id); if (!bindSrc.has(k)) { bindSrc.set(k, []); bindVals.set(k, []); }
+  bindSrc.get(k).push(s); bindVals.get(k).push(e);
+};
 function bindAll(b, s) { // every name a pattern binds gets `s`
   if (!b) return;
   if (ts.isIdentifier(b)) addSrc(b, s);
@@ -247,11 +283,11 @@ const ARRAY_CB = new Set(['map', 'flatMap', 'filter', 'forEach', 'find', 'findLa
     const fo = x.parent && x.parent.parent;
     if (fo && ts.isForOfStatement(fo) && fo.initializer === x.parent) bindAll(x.name, ts.isIdentifier(x.name) ? () => elemOf(kind(fo.expression)) : bottom);
     else if (fo && ts.isForInStatement(fo) && fo.initializer === x.parent) bindAll(x.name, bottom);
-    else if (ts.isIdentifier(x.name)) { if (x.initializer) { addSrc(x.name, () => kind(x.initializer)); addExpr(x.name, x.initializer); } }
+    else if (ts.isIdentifier(x.name)) { if (x.initializer) { addSrc(x.name, () => kind(x.initializer), x.initializer); addExpr(x.name, x.initializer); } }
     else bindAll(x.name, bottom);
   } else if (ts.isBinaryExpression(x) && x.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && x.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
     const l = unwrap(x.left); const plain = x.operatorToken.kind === ts.SyntaxKind.EqualsToken;
-    if (ts.isIdentifier(l)) { addSrc(l, plain ? () => kind(x.right) : bottom); if (plain) addExpr(l, x.right); }
+    if (ts.isIdentifier(l)) { addSrc(l, plain ? () => kind(x.right) : bottom, plain ? x.right : null); if (plain) addExpr(l, x.right); }
     else if (ts.isElementAccessExpression(l) && ts.isIdentifier(unwrap(l.expression))) addSrc(unwrap(l.expression), plain ? () => arrOf(kind(x.right)) : bottom);
     else if (ts.isObjectLiteralExpression(l) || ts.isArrayLiteralExpression(l)) bindAll(l, bottom);
   } else if ((ts.isForOfStatement(x) || ts.isForInStatement(x)) && !ts.isVariableDeclarationList(x.initializer)) {
@@ -295,8 +331,8 @@ for (const f of retSrc.keys()) {
     && ARRAY_CB.has(p.expression.name.text) ? p.expression.expression : null;
   f.parameters.forEach((prm, i) => {
     if (!ts.isIdentifier(prm.name) || prm.dotDotDotToken) return bindAll(prm.name, bottom);
-    if (prm.initializer) addSrc(prm.name, () => kind(prm.initializer));
-    if (named) for (const c of callSites.get(k) || []) { const a = c.arguments[i]; if (a) addSrc(prm.name, ts.isSpreadElement(a) ? bottom : () => kind(a)); }
+    if (prm.initializer) addSrc(prm.name, () => kind(prm.initializer), prm.initializer);
+    if (named) for (const c of callSites.get(k) || []) { const a = c.arguments[i]; if (a) addSrc(prm.name, ts.isSpreadElement(a) ? bottom : () => kind(a), ts.isSpreadElement(a) ? null : a); }
     else if (cbOf && (i === 0 || (i === 1 && /sort/i.test(p.expression.name.text)))) addSrc(prm.name, () => elemOf(kind(cbOf)));
     else addSrc(prm.name, bottom);
   });
@@ -311,7 +347,12 @@ function kind(e) {
   if (ts.isTemplateExpression(e)) { // `${dir}/a/${name}`: a fresh path first, then plain segments
     if (e.head.text !== '') return B;
     let k = kind(e.templateSpans[0].expression);
-    if (k !== 'P' && k !== T) return B;
+    if (k !== 'P' && k !== T) {
+      // `${X}${n}` names a sibling of X's entries, not one of them.
+      if (!e.templateSpans[0].literal.text.startsWith('/')
+          || e.templateSpans.some(s => s.literal.text.split('/').includes('..'))) return B;
+      return entryOf(e.templateSpans[0].expression, e.templateSpans.slice(1).map(s => kind(s.expression)));
+    }
     for (const [i, s] of e.templateSpans.entries()) {
       if (s.literal.text.split('/').includes('..')) return B;
       if (i) { const j = kind(s.expression); if (meet(j, 'N') === B) return B; if (j === T) k = T; }
@@ -330,14 +371,18 @@ function kind(e) {
     return k;
   }
   if (ts.isElementAccessExpression(e)) return elemOf(kind(e.expression));
-  if (ts.isPropertyAccessExpression(e)) { const r = kind(e.expression); return e.name.text === 'name' && (r === 'N' || r === T) ? r : B; } // a Dirent's name
+  if (ts.isPropertyAccessExpression(e)) { const r = kind(e.expression); return e.name.text === 'name' && (r === 'N' || base(r) === 'D' || r === T) ? r : B; } // a Dirent's name
   if (ts.isCallExpression(e)) {
     const fsf = modFn(e.expression, FS_MODS); const pf = modFn(e.expression, PATH_MODS);
     if (fsf === 'mkdtempSync' || fsf === 'mkdtemp') return 'P';
-    if (fsf === 'readdirSync' || fsf === 'readdir') return 'NA';
+    if (fsf === 'readdirSync' || fsf === 'readdir') {
+      const d = e.arguments[0] && unwrap(e.arguments[0]);
+      return d && ts.isIdentifier(d) ? mk('DA', [keyOf(d)]) : 'NA';
+    }
     if (pf === 'join' || pf === 'resolve') {
       if (!e.arguments.length) return B;
-      let k = kind(e.arguments[0]); if (k !== 'P' && k !== T) return B;
+      let k = kind(e.arguments[0]);
+      if (k !== 'P' && k !== T) return entryOf(e.arguments[0], e.arguments.slice(1).map(a => (ts.isSpreadElement(a) ? B : kind(a))));
       for (const a of e.arguments.slice(1)) { const s = ts.isSpreadElement(a) ? B : kind(a); if (meet(s, 'N') === B) return B; if (s === T) k = T; }
       return k;
     }
@@ -349,7 +394,7 @@ function kind(e) {
       if (m === 'concat') return e.arguments.reduce((k, a) => meet(k, kind(a)), rk);
       if (['find', 'findLast', 'at', 'pop', 'shift'].includes(m)) return elemOf(rk);
       if (m === 'map') return arrOf(retOf(e.arguments[0]));
-      if (m === 'flatMap') { const r = retOf(e.arguments[0]); return r === 'P' || r === 'N' ? arrOf(r) : r; }
+      if (m === 'flatMap') { const r = retOf(e.arguments[0]); return ['P', 'N', 'D', 'Q'].includes(base(r)) ? arrOf(r) : r; }
       return B;
     }
     if (ts.isIdentifier(e.expression)) return retOf(e.expression);
@@ -367,6 +412,33 @@ for (let changed = true, i = 0; changed; i++) {
   for (const [f, rs] of retSrc) { const v = rs.length ? rs.reduce((a, r) => meet(a, r ? kind(r) : B), T) : B; if (v !== retKind.get(f)) { retKind.set(f, v); changed = true; } }
 }
 const fresh = (e) => settled && kind(e) === 'P';
+// A path's pattern from syntax: literals, templates, `path` joins and `+`,
+// a binding given one value followed to it; anything else `${}`.
+function patOf(e, depth = 0) {
+  e = unwrap(e);
+  if (!e || depth > 8) return '${}';
+  if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return e.text;
+  if (ts.isTemplateExpression(e)) return e.head.text + e.templateSpans.map(x => patOf(x.expression, depth + 1) + x.literal.text).join('');
+  if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken) return patOf(e.left, depth + 1) + patOf(e.right, depth + 1);
+  if (ts.isCallExpression(e)) { const pf = modFn(e.expression, PATH_MODS); if ((pf === 'join' || pf === 'resolve') && e.arguments.length) return e.arguments.map(a => patOf(a, depth + 1)).join('/'); }
+  if (ts.isIdentifier(e)) { const vs = bindVals.get(keyOf(e)); if (vs && vs.length === 1 && vs[0]) return patOf(vs[0], depth + 1); }
+  return '${}';
+}
+// The directories a listing path's keys were listed from: every value each
+// binding is given, one that is itself a listing path followed to its own
+// keys; a source with no expression is unknown (`${}`).
+function rootsOf(k, seen = new Set(), out = new Set()) {
+  if (seen.has(k)) return out; seen.add(k);
+  for (const v of bindVals.get(k) || [null]) {
+    if (!v) { out.add('${}'); continue; }
+    const kv = kind(v);
+    if (base(kv) === 'Q') keysOf(kv).forEach(x => rootsOf(x, seen, out));
+    else out.add(patOf(v));
+  }
+  return out;
+}
+const listedOf = (e) => { const k = settled ? kind(e) : B; return base(k) === 'Q' ? [...keysOf(k).reduce((o, x) => rootsOf(x, new Set(), o), new Set())].sort() : []; };
+const withListed = (o, a) => { const l = a ? listedOf(a) : []; return l.length ? { ...o, listed: l } : o; };
 const READ_FNS = new Set(['readFileSync', 'readFile', 'createReadStream']);
 // Calls that put a file's text at another path: a fresh directory holding
 // one whose source is not itself fresh may hold the tree's text.
@@ -552,12 +624,12 @@ for (const r of reach) (function v(x) {
 // a read is, so it carries its argument's literals and whether that is a
 // path inside a fresh directory; the policy is `_falsifier_coupling`'s.
 const loads = [];
-const loadOf = (fn, a) => ({ fn, lits: a ? litsIn(a) : [], fresh: a ? fresh(a) : false });
+const loadOf = (fn, a) => withListed({ fn, lits: a ? litsIn(a) : [], fresh: a ? fresh(a) : false }, a);
 for (const r of reach) (function v(x) {
   if (ts.isCallExpression(x) || ts.isNewExpression(x)) {
     const e = x.expression; const name = ts.isIdentifier(e) ? e.text : (ts.isPropertyAccessExpression(e) ? e.name.text : null);
     const args = x.arguments || [];
-    if (name && READ_FNS.has(name)) reads.push({ fn: name, lits: args.length ? litsIn(args[0]) : [], line: lineOf(x.getStart()), fresh: args.length ? fresh(args[0]) : false });
+    if (name && READ_FNS.has(name)) reads.push(withListed({ fn: name, lits: args.length ? litsIn(args[0]) : [], line: lineOf(x.getStart()), fresh: args.length ? fresh(args[0]) : false }, args[0]));
     if (name && COPY_FNS.has(name)) copies.push({ fn: name, fresh_src: args.length ? fresh(args[0]) : false });
     if (name === 'file' && ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === 'Bun') reads.push({ fn: 'Bun.file', lits: args.length ? litsIn(args[0]) : [] });
     if (name && EXEC_FNS.has(name)) execs.push({ fn: name, lits: args.flatMap(a => litsIn(a)) });

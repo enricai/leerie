@@ -19162,6 +19162,31 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   of 3 that the generated file emits as required a field the task makes
   optional). Every gate but `not_coupled` passed, and the item read
   `met` with `unmet_final` empty.
+  A read through a directory listing is judged by what the directory
+  held, the same evidence. A path that is an entry of a listing (the
+  directory joined with a name `readdir` gave for that same directory,
+  at any depth of a walk, traced as the fresh directory's paths are)
+  names no file, so it has no literal to match; it reads whatever the
+  directory holds. What identifies the directory is its path as written
+  — every value its binding is given, a part the trace cannot follow
+  standing for any text — and its trailing segments. It is the run's
+  output when that directory held only what the probe's confirm runs
+  wrote: some written file lies under a directory those segments end,
+  no file of the commit the runs did not write lies under any such
+  directory, and nothing was in a directory the runs wrote into before
+  they ran that they did not write (a link there counts as something).
+  Nothing may be copied, linked or moved in, as for any read, and the
+  probe's own writes must all be at JSON paths: a listing reaches any
+  file, and a JSON file is data, as a JSON read already is. A listing
+  of a directory the commit has files in, of one the runs did not
+  write, or of one whose path the trace cannot follow still counts.
+  Measured: a run whose task fixes a code generator had 14 samples over
+  three items, each failing 3 of 3 under B\* with every gate but
+  `not_coupled` passed, discarded as `R1 readFileSync()`: each probe ran
+  the generator into a per-process directory and read every file it
+  emitted through a recursive walk. One showed the emitted code still
+  reading a field the task said must not be read, and the items stayed
+  `met` (#1568).
   What the run wrote is what happened while it ran, not what is left at
   its end: a file the code under test generated and the probe's own
   teardown removed is among it (§6 *A held-out evaluation runs alone*).

@@ -18729,6 +18729,40 @@ already couples and the written-load gate case, whose stubbed `loads` main's
 policy never reads. Undone: loads
 always coupled fails 4; loads never coupled fails 5.
 
+## A probe reading what the code under test wrote through a directory listing is not coupled (#1568)
+
+`tests/test_falsifier_listing_read.py` (DESIGN §8 *Delivery detection*, the
+paragraph on a read through a directory listing), 18 tests, on the real code
+path:
+- `test_a_read_through_a_listing_carries_the_listed_directory`, 5 cases of
+  one TS probe through the real facts script in the held-out sandbox: a
+  recursive `readdirSync` walk of the generator's per-process output, a flat
+  listing, a listing of a directory whose name is pathy (`v1.d`) and one of
+  the tracked `src` each carry `listed` (the directory's path pattern) and
+  their `lits`; a fixed source file's read carries none.
+- `test_a_load_through_a_listing_carries_the_listed_directory`: an
+  `import()` of each entry of a listing is a `loads` entry with `listed`.
+- `test_a_listing_is_judged_by_what_the_directory_held`, 8 cases, real facts
+  and the real policy over a real repository: the walk, the flat listing, the
+  pathy-named directory and the load, each of a directory the confirm runs
+  wrote, are not coupled; the walk and the load with nothing written, a
+  listing of `src` (its tracked file not written) and a fixed source file's
+  read are.
+- `test_a_listed_directory_holding_a_file_from_before_the_run_counts`: a file
+  in the checkout's listed directory the runs did not write couples; the same
+  file rewritten by them does not.
+- `test_a_listing_from_a_probe_that_writes_a_source_file_counts`: another case
+  of the probe's file writes a `.ts` file.
+- `test_a_probe_listing_what_its_runs_wrote_is_confirmed` /
+  `test_a_probe_listing_a_tracked_directory_is_not_confirmed`:
+  `_falsifier_gates` on a probe confirmed under B\* whose confirm runs really
+  write `out/schema.ts` (facts stubbed to a listing of `out`, or of the tracked
+  `data`).
+
+On origin/main's code 11 of the 18 fail. Undone: the Python rule fails 6; the
+facts script's listing kinds fail 10; judging a listing's own literals as file
+names fails 1 (the pathy-named directory).
+
 ## A read-only worker has every reader (#1488)
 
 The read-only lists were kept by hand and drifted apart: the base-tree list
