@@ -306,8 +306,11 @@ class TestVerdict:
         h = _f("h1", "h2")
         v = leerie._redrive_verdict({}, {}, [], held=h, held_after=_f("h2"))
         assert not v["worse"] and v["held_fixed"] == ["h1"]
+        # Nothing held-back fixed, nothing broken: not worse. Whether the
+        # group fixed nothing is its zero progress, over what it was handed
+        # (#1566) — never a held-back round's rule for every group.
         v = leerie._redrive_verdict({}, {}, [], held=h, held_after=h)
-        assert v["worse"]                       # nothing held-back fixed
+        assert not v["worse"] and v["held_fixed_cases"] == []
         v = leerie._redrive_verdict({}, {}, [], held=h,
                                     held_after={**_f("h2"),
                                                 **_f("hc", kind="control")})
@@ -1118,6 +1121,64 @@ def test_held_back_names_round(leerie, tmp_path, monkeypatch):
     assert HELD not in p2 and w.calls[1]["staged"] == []
     assert all(r["passed"] for r in
                w.st.data["acceptance"]["gate"]["final"])
+
+
+@pytest.mark.parametrize("held_edit, held_reason", [
+    ("export const a = 1; // FIXED nothing\n",
+     ["it fixed no failing case it could be measured on"]),
+    ("export const a = 1; // FIXED BROKE\n",
+     ["it fixed no failing case it could be measured on",
+      "held-back held-out case(s)", "held-out control(s)"]),
+])
+def test_a_held_back_round_judges_held_back_cases_only_for_their_group(
+        leerie, tmp_path, monkeypatch, held_edit, held_reason):
+    """#1566: a held-back round judges held-back cases only for the group
+    handed them. The shown sets pass from the start, so round 1 is the
+    held-back round: s1 is handed the held-back names, s2 only its unmet
+    item, which its commit fixes (the judge's re-read finds it met). s2
+    fixed no held-back case, was never handed one, and broke nothing: it
+    is kept. s1, handed the held-back names, fixed none of them (and, in
+    the second case, broke a control): it is rolled back, its reason the
+    real cause."""
+    items = [{"item": "b does Y", "span": "S1", "verifiability": "tree"}]
+    unmet = [{"item_index": 0, "item": "b does Y", "evidence": "missing",
+              "by": ["judge"]}]
+    w = World(leerie, tmp_path, n_sets=4, items=items, unmet=unmet,
+              claims={"s2": [{"item_index": 0, "kind": "deliverable"}]},
+              work={"s1": "// FIXED\n"})
+    w.runner_names = True
+    w.install(monkeypatch)
+    w.edits = [lambda w: w.write(held_edit),
+               lambda w: w.write("export const a = 1; // FIXED Y done\n")]
+
+    async def fake_judge(task, its, staging, st, caps, models, efforts,
+                         phase_label, **kw):
+        return [], 1, None
+    monkeypatch.setattr(leerie, "_delivery_judge_unmet", fake_judge)
+    monkeypatch.setattr(leerie, "_delivery_record", lambda *a, **k: "")
+    monkeypatch.setattr(leerie, "_delivery_typed_evidence",
+                        lambda *a, **k: ([], {}))
+    w.run()
+    rec = w.st.data["delivery_redrive"]
+    r1 = rec["rounds"][0]
+    assert r1["held_mode"] is True
+    g_held, g_item = r1["groups"]
+    assert (g_held["members"], g_held["notes"]) == (["s1"], ["held_defect"])
+    assert (g_item["members"], g_item["notes"]) == (["s2"], ["unmet_item"])
+    # Never handed a held-back case, it fixed none, broke nothing, and fixed
+    # its item: kept, never worse.
+    assert g_item["held_fixed_cases"] == [] and g_item["worse"] is False
+    assert not g_item.get("rolled_back") and "rollback_reason" not in g_item
+    # Handed the held-back names and fixed none: rolled back, for the real
+    # cause — its zero progress, and any break — never a generic text.
+    assert g_held["rolled_back"] is True and g_held["zero_progress"] is True
+    for words in held_reason:
+        assert words in g_held["rollback_reason"]
+    assert "a held-back round that fixed no" not in g_held["rollback_reason"]
+    # The item's fix stayed: no later round re-drives it.
+    assert [c["sid"] for c in w.calls] == ["delivery-redrive-r1-g0",
+                                           "delivery-redrive-r1-g1"]
+    assert w.st.data["delivery_gate"]["unmet_final"] == []
 
 
 def test_spent_budget_skips_and_records(leerie, tmp_path, monkeypatch):

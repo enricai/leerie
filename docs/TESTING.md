@@ -3870,6 +3870,24 @@ a no-op fails 4 of 5 (the stays-spent test holds by design); reprieving on
 every rollback fails 2; removing the `roll_back_kept_from` call fails the
 flip test.
 
+### A held-back round judges held-back cases only for their group (#1566)
+
+`tests/test_delivery_redrive.py::test_a_held_back_round_judges_held_back_cases_only_for_their_group`
+(2 parametrized cases) pins DESIGN §8 *Delivery re-drive* rule 4: a held-back
+case counts toward a group's zero progress only for the group handed it, and
+fixing none is never `worse` on its own. Real path: the real
+`_run_delivery_redrive` over the World with four sets, the shown sets passing
+from the start (so round 1 is held-back), s1 handed the held-back names and s2
+only an unmet item its commit fixes (the judge's re-read stubbed met). s2 is
+kept; s1 is rolled back with the zero-progress reason, plus the broken cases
+and controls when its commit breaks a control. `TestVerdict::test_held_rules`
+pins the pure side (nothing held-back fixed, nothing broken: not worse), and
+`tests/test_rollback_says_why.py` that `worse` alone names no cause. On
+origin/main all four fail (both groups rolled back, s2 with a reason naming
+no cause); restoring `or not hfixed_cases` alone fails the three in
+`tests/test_delivery_redrive.py` (s2's rollback reaches `_roll_back_round`
+with no cause).
+
 ### A kept round's commit is the re-drive's after a resume (#994)
 
 `tests/test_moved_by_across_a_resume.py` (1 test) pins DESIGN §9 *Where it

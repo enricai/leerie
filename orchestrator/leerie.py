@@ -106564,7 +106564,9 @@ def _redrive_verdict(F: dict, F1: dict, new_ids: list[str], *,
     `held_broke_cases` — `_redrive_broken_cases`), newly failing controls,
     `worse` (roll back: any newly failing case, control or test)
     and `trade` with its (fixed, broken) pairs. The held-back rules apply
-    only when both held-back verdicts are given.
+    only when both held-back verdicts are given, and fixing no held-back
+    case is not worse: whether a group fixed nothing is its zero progress,
+    over what it was handed (#1566).
 
     `restored` (the group's `base_form_fixed`: cases of existing tests the
     run had broken that pass in their base form again) is the one progress
@@ -106609,8 +106611,7 @@ def _redrive_verdict(F: dict, F1: dict, new_ids: list[str], *,
         hfixed_cases = _redrive_fixed_cases(held, held_raw)
         hbroke_cases = _redrive_broken_cases(held, held_after)
         worse = (worse or bool(hbroke_cases)
-                 or any(held_after[k]["kind"] == "control" for k in hbroke)
-                 or not hfixed_cases)
+                 or any(held_after[k]["kind"] == "control" for k in hbroke))
     held_ctl = (held is not None and held_after is not None
                 and any(held_after[k]["kind"] == "control" for k in hbroke))
     # Each case once, by id: a control file whose cases are already broken
@@ -118942,9 +118943,7 @@ def _redrive_rollback_why(ge: dict) -> list[tuple[str, str]]:
                         "its hand-back's commit no longer passes what the "
                         "commit it was given back had made pass: "
                         + ", ".join(got[:_BASE_FORM_SHOWN])))
-    return why or [("broke_heldout_case",
-                    "its verdict was worse: a held-back round that fixed no "
-                    "held-back case or broke a control")]
+    return why
 
 
 def _redrive_round_kept(v: dict, void: bool) -> bool:

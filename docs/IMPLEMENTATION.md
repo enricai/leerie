@@ -20121,12 +20121,15 @@ and saved as it finishes:
   after: a whole-file failure, an import or collection error — never for
   an after entry marked `no_case_evidence`), a control file newly
   fails, or a test is confirmed newly failing — in a held-back round also
-  when a held-back case newly fails (`held_broke_cases`), a held-back
-  control newly fails, or none is fixed; a set or held-back
-  measurement that produced nothing carries the earlier verdict
-  (`resource_affected`), and the held-back rules then do not apply. A group
+  when a held-back case newly fails (`held_broke_cases`) or a held-back
+  control newly fails (fixing none is not worse: whether a group fixed
+  nothing is `zero_progress`, below, over what it was handed; #1566); a
+  set or held-back measurement that produced nothing carries the earlier
+  verdict (`resource_affected`), and the held-back rules then do not
+  apply. A group
   is `zero_progress` when a set note it drove names a set that produced a
-  verdict after it (a held-back note: the held-back sets did), or a probe
+  verdict after it (a held-back note, handed only in a held-back round and
+  only to the group it routes to: the held-back sets did), or a probe
   it was handed has a `pass` or `fail` verdict, or it was handed
   `base_form_case` notes, and it fixed no set case, shown or held-back, no
   probe of it passes and no base-form case of it is restored — unless it
@@ -20144,8 +20147,7 @@ and saved as it finishes:
   every case of a key no longer failing (the key itself when it has no
   per-case record) plus, for a key failing on both sides with per-case
   records, the IDs that left its list; `_redrive_verdict` returns them as
-  `fixed_cases` / `held_fixed_cases`, and the held-back "none is fixed" rule
-  reads `held_fixed_cases` too. `_redrive_set_sides(before, after, sets)
+  `fixed_cases` / `held_fixed_cases`. `_redrive_set_sides(before, after, sets)
   -> [{set_case, set_index, dir, file, case_name}]` (sorted by `set_case`)
   turns each `_redrive_fixed_cases(F, F1)` entry of a shown set key with a
   per-case record into an independent side (`case_name` the case ID after
