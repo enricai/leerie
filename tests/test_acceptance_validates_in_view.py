@@ -812,8 +812,13 @@ def test_a_rewrite_is_validated_in_the_validity_tree(leerie, tmp_path,
 
     async def writer(**kw):
         wt = Path(kw["cwd"])
-        # The old set is back where it was written; the writer keeps it.
+        # The old set is back where it was written; the writer edits its
+        # control file (a rewrite that changed nothing is no rewrite, DESIGN
+        # §8 *A set that keeps failing is audited, and rewritten once*).
         assert (wt / "acc" / "test_defect_sum.py").read_text() == DEFECT_TEST
+        (wt / "acc" / "test_control_zero.py").write_text(
+            CONTROL_TEST + "\n\ndef test_add_is_callable():\n"
+            "    assert callable(add)\n")
         return {"files": [
             {"path": "acc/test_defect_sum.py", "kind": "defect",
              "cases": ["sums"], "failure_mode": "assertion"},

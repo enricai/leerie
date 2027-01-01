@@ -12122,6 +12122,27 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   `implementation_gap` in another set withdraws nothing and records no
   conflict. Falsified by restoring main's `leerie.py`: the 4 positive
   cases fail, the 3 negative cases pass.
+- `tests/test_acceptance_set_audit.py`, a rewrite is what its files are
+  (DESIGN §8 *A set that keeps failing is audited, and rewritten once*,
+  *A set's cases are the ones its runner enumerated*; #1584; 3 test
+  functions): on a real git repository with the real pytest runner, only
+  `claude_p` stubbed, a rewriter that leaves the set's files as they were
+  and declares a control case removed keeps the original (`kept_original`,
+  reason `unchanged`, its files and cases as they were, no `set-1-rw`
+  copy, the original's failing verdict, `broken` by its own audit); a
+  replacing rewrite whose declaration names one control case for a file
+  holding two records the runner's case IDs for both files; an unchanged
+  second rewrite (`acceptance_rewrite_rounds` 2) of a set already living in
+  `set-1-rw` leaves that set's files in place. All three fail on
+  origin/main; removing the copy even when it is the kept set's own
+  directory fails the third; disabling the unchanged check in `_write_acceptance_set`
+  fails the first; recording no cases in `_collect_acceptance_set` fails
+  the second and `tests/test_acceptance_gate.py`'s
+  `test_valid_set_keeps_only_discriminating_defect_files`, which now pins
+  the runner's IDs rather than the declared name.
+  `tests/test_acceptance_validates_in_view.py`'s
+  `test_a_rewrite_is_validated_in_the_validity_tree` has its writer edit a
+  control file, since a rewrite that changed nothing is no longer valid.
 - `tests/test_set_audit_before_repair.py`, a failing case is classified
   before a fixing round is spent on it (DESIGN §8, issue #1079; 5 test
   functions): on a real git repository with the real pytest runner and
