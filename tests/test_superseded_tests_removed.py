@@ -9,14 +9,59 @@ Every case runs the real `_settle_subtask` over a tree the real
 `scripts/new-worktree.sh` made (the `env` fixture of `test_coverage_redrive`),
 with only the implementer and the conformance phase stubbed. The stubbed
 conformance phase records the tree it was handed: the owner's measurements
-run there.
+run there. Which existing cases the run dropped is the test runner's answer,
+read on the base and the tree for real through the repository's configured
+test command: a stand-in vitest (`_RUNNER`) that reports each case it finds.
 """
 from __future__ import annotations
 
 import json
 
+import pytest
+
 from tests.conftest import _run, per_repo, run_git_out
 from tests.test_coverage_redrive import _commit, env  # noqa: F401  (fixture)
+from tests.vitest_stub import VITEST_CLI
+
+# A runner that reports every case by the name it is declared with
+# (`test("…"`, `it("…"`, a `#[test]` function), in the files it is handed,
+# or, handed none, in every file of the tree it runs in, whatever the file
+# is named — as a whole-suite run collects an inline test module too.
+_RUNNER = VITEST_CLI + r'''
+import json, os, pathlib, re
+DECL = re.compile(r"""\b(?:test|it)\(\s*["']([^"']+)["']"""
+                  r"|#\[test\]\s*fn\s+(\w+)")
+if not tests:
+    tests = [str(p) for p in pathlib.Path(".").rglob("*") if p.is_file()
+             and not {".git", "node_modules"} & set(p.parts)]
+results = []
+for t in sorted(tests):
+    p = pathlib.Path(t)
+    text = p.read_text(errors="replace") if p.is_file() else ""
+    names = [a or b for a, b in DECL.findall(text)]
+    if names:
+        results.append({"name": os.path.abspath(t), "status": "passed",
+                        "assertionResults": [{"fullName": n,
+                                              "status": "passed"}
+                                             for n in names]})
+if out:
+    pathlib.Path(out).write_text(json.dumps({"testResults": results}))
+sys.exit(0)
+'''
+
+
+@pytest.fixture(autouse=True)
+def _runner(env, tmp_path):
+    """The repository's test command is the stand-in, in every tree a
+    measurement runs in: the recipe's install copies it into a view
+    (`tmp_path/fake-vitest`), and the subtask tree holds it too."""
+    (tmp_path / "fake-vitest").write_text(_RUNNER)
+    (env["tree"] / "node_modules" / ".bin" / "vitest").write_text(_RUNNER)
+    cfg = env["repo"] / ".leerie" / "config.toml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text('test = "node_modules/.bin/vitest run"\n'
+                   'test_scoped = "node_modules/.bin/vitest run '
+                   '{test_files}"\n')
 
 OWNER = "feat-001"
 DUP = "src/a.onclick.test.ts"
@@ -255,6 +300,73 @@ def test_an_existing_case_moved_out_of_a_source_file_is_never_new(
         "to the run")
 
 
+def test_existing_cases_moved_with_every_line_rewritten_are_never_removed(
+        env, monkeypatch):
+    """#1555: fix-001 moves the base's parse cases into a new file and
+    rewrites every line on the way — the subject renamed, `test(` turned
+    into `it(`, each case renamed, the assertions and the import rewritten
+    — so the file shares no line with anything the run removed. The owner
+    names it. Its cases descend from the base's, which the run dropped from
+    the core test, so it stays. Before the fix no line of it was one the run
+    removed, it read as new, and it was removed."""
+    _plan(env, owner_files=("src/new.test.ts",))
+    _base(env, {CORE: 'import { parse } from "./core";\n' + PARSE_CASE
+                + 'test("core runs", () => {});\n'})
+    moved = "src/header-split.test.ts"
+    rewritten = ('import { splitHeader as split } from "./headers";\n'
+                 'it("divides one header line at its colon", () => {\n'
+                 '  const [k, v] = split("a: b");\n'
+                 '  expect(k).toBe("a"); expect(v).toBe("b");\n'
+                 "});\n")
+    _integrate(env, {CORE: 'import { run } from "./core";\n'
+                           'test("core runs", () => {});\n',
+                     moved: rewritten}, recorded=[moved])
+    res = _settle(env, monkeypatch,
+                  commit={"src/new.test.ts": OWN_TEXT}, declared=[moved])
+    assert res["status"] == "complete", res
+    assert (env["tree"] / moved).read_text() == rewritten
+    assert not _leerie_commits(env)
+    assert res["conformance_warnings"][0] == (
+        f"kept ['{moved}']: named in superseded_tests but no test file a plan "
+        "predecessor added for this owner, unchanged and with every case new "
+        "to the run")
+
+
+def test_an_edit_that_keeps_every_existing_case_leaves_the_duplicate_removable(
+        env, monkeypatch):
+    """The other side of #1555's rule: what decides is a dropped case, never
+    an edited line. fix-001 changes the source, rewrites the core test's
+    assertion and import while keeping its cases, and adds a duplicate of
+    new cases; the owner names the duplicate. No existing case is gone, so
+    it leaves."""
+    _plan(env)
+    _base(env, {CORE: 'import { parse } from "./core";\n' + PARSE_CASE})
+    _integrate(env, {"src/a.ts": "export const f = () => 1;\n",
+                     CORE: PARSE_CASE.replace(
+                         'toEqual(["a", "b"])', 'toStrictEqual(["a", "b"])'),
+                     DUP: DUP_TEXT}, recorded=[DUP])
+    res = _settle(env, monkeypatch, commit={OWN: OWN_TEXT}, declared=[DUP])
+    assert res["status"] == "complete", res
+    assert DUP not in _files(env) and OWN in _files(env)
+    assert _leerie_commits(env) == [
+        "leerie: feat-001's tests replace these; remove the test file(s) "
+        "fix-001 added"]
+
+
+def test_no_runner_answer_removes_nothing(env, monkeypatch):
+    """With no test command to ask which existing cases the run kept, no
+    file is shown new: the duplicate stays."""
+    (env["repo"] / ".leerie" / "config.toml").write_text("")
+    _plan(env)
+    _base(env, {CORE: 'import { parse } from "./core";\n' + PARSE_CASE})
+    _integrate(env, {"src/a.ts": "export const f = () => 1;\n",
+                     DUP: DUP_TEXT}, recorded=[DUP])
+    res = _settle(env, monkeypatch, commit={OWN: OWN_TEXT}, declared=[DUP])
+    assert res["status"] == "complete", res
+    assert (env["tree"] / DUP).read_text() == DUP_TEXT
+    assert not _leerie_commits(env)
+
+
 # --- the owner decides, not the directory -----------------------------------
 
 def test_a_duplicate_the_owner_does_not_name_stays(env, monkeypatch):
@@ -335,7 +447,8 @@ def test_removal_happens_only_once(env, monkeypatch):
     _settle(env, monkeypatch, commit={OWN: OWN_TEXT}, declared=[DUP])
     lr = env["leerie"]
     assert _run(lr._remove_superseded_tests(
-        OWNER, env["run_dir"], str(env["tree"]), env["st"], [DUP])) \
+        OWNER, env["run_dir"], str(env["tree"]), env["st"], env["caps"],
+        [DUP])) \
         == ([], [DUP])
     assert len(_leerie_commits(env)) == 1
 

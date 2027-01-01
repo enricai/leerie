@@ -56997,57 +56997,75 @@ async def _subtask_added_tests(tree: str, start: str,
     return out
 
 
-def _case_text_lines(text: str) -> set[str]:
-    """The lines of `text` the new-to-the-run comparison reads: each
-    stripped, kept when it holds a letter or digit (a lone brace or blank
-    line is no case's content). Mechanical: text, no parse."""
-    return {s for s in (ln.strip() for ln in text.splitlines())
-            if any(ch.isalnum() for ch in s)}
+# The base's cases `_run_dropped_cases` read, per (run dir, base, test
+# command, files): held for the orchestrator process, as `_CASE_RECORD` is,
+# so a planned test owner's prompt and its settle run the base once.
+_BASE_CASES: dict[tuple[str, str, str, tuple[str, ...]], set[str]] = {}
 
 
-async def _run_removed_lines(tree: str, base: str) -> set[str] | None:
-    """The lines (`_case_text_lines`) the tree's HEAD, against the run's
-    base `base`, removed from any file the base holds (with renames off, a
-    moved file's every line): where a case the run moved came from (DESIGN
-    §9 *A change's new tests have one planned owner*). Every file is read,
-    whatever its name: a case can live in a source file (a test module
-    inside it, a doctest), and one moved out of it is still an existing
-    case. None when git cannot answer."""
+async def _run_dropped_cases(st: "State", caps: dict, tree: str, base: str,
+                             *, label: str, log_path: Path
+                             ) -> set[str] | None:
+    """The cases the run dropped (DESIGN §9 *A change's new tests have one
+    planned owner*): each case the test runner reports on the base `base`
+    for a file of the base that the tree's HEAD changed or deleted, and
+    does not report for that file's HEAD form. Every such file is run,
+    whatever its name — a case can live in a source file (a test module
+    inside it, a doctest) — and the runner says which hold cases. A case is
+    what the runner names it, so a case moved elsewhere, however its text
+    was rewritten, is one the run dropped. None when git, the test command
+    or either side's report cannot answer."""
     names = await _run_proc(["git", *_tree_git_args(tree), "diff",
                              "--no-renames", "--name-only", "-z",
                              "--diff-filter=DM", base, "HEAD", "--"],
                             cwd=tree)
     if names.returncode != 0:
         return None
-    out: set[str] = set()
-    for f in sorted({f for f in names.stdout.split("\0") if f}):
-        d = await _run_proc(["git", *_tree_git_args(tree),
-                             "--literal-pathspecs", "diff", "--no-renames",
-                             "--no-ext-diff", "--no-color", "-U0", base,
-                             "HEAD", "--", f], cwd=tree)
-        if d.returncode != 0:
+    files = sorted({f for f in names.stdout.split("\0") if f})
+    if not files:
+        return set()
+    cmd = (resolve_blt(st.repo_root).get(_AXIS_CMD_KEY["tests"])
+           or "").strip()
+    if not cmd or not resolve_test_files_scoped(st.repo_root):
+        return None
+    key = (str(st.run_dir), base, cmd, tuple(files))
+    if key not in _BASE_CASES:
+        try:
+            rep, _why = await _measure_cases_at(st, caps, base, cmd, files,
+                                                label=label,
+                                                log_path=log_path)
+        except _NoBaseTree:
             return None
-        body = False
-        for ln in d.stdout.splitlines():
-            if ln.startswith("@@"):
-                body = True
-            elif body and ln.startswith("-"):
-                out |= _case_text_lines(ln[1:])
-    return out
+        if rep is None:
+            return None
+        keep = {os.path.normpath(f) for f in files}
+        of = rep.get("case_files") or {}
+        _BASE_CASES[key] = {c for c in rep.get("cases") or {}
+                            if not of.get(c)
+                            or os.path.normpath(of[c]) in keep}
+    present = [f for f in files if await _blob_sha(tree, "HEAD", f)]
+    head = (await _capture_failing_test_ids(
+        tree, cmd, st, caps, label=f"{label}-head", log_path=log_path,
+        timeout=float(caps.get("worker_timeout_sec",
+                               DEFAULT_CAPS["worker_timeout_sec"])),
+        files=present, recorded=True) if present else {"cases": {}})
+    if head is None:
+        return None
+    return _BASE_CASES[key] - set(head.get("cases") or {})
 
 
 async def _superseded_candidates(sid: str, leerie_dir: Path, tree: str,
-                                 st: "State") -> dict[str, str]:
+                                 st: "State", caps: dict) -> dict[str, str]:
     """The test files planned test owner `sid` may name as replaced by its
     own tests (DESIGN §9 *A change's new tests have one planned owner*):
     `{path: <the plan predecessor that added it>}` for each file a direct
     plan predecessor's commits added (its `added_tests` record, naming `sid`
-    among its owners) that `tree`'s HEAD still holds exactly as recorded,
-    that the run's base does not hold, and every case of which is new to
-    the run — no line of it (`_case_text_lines`) is one the tree removed
-    from any file of the base (`_run_removed_lines`): a file holding a
-    case moved from another file is never one. Where a file sits decides
-    nothing. Empty when the plan, the base or git cannot answer."""
+    among its owners) that `tree`'s HEAD still holds exactly as recorded and
+    that the run's base does not hold — and none at all unless the run
+    dropped no case the base holds (`_run_dropped_cases`): a case it moved
+    may sit, rewritten, in any file it added. No line is compared, and
+    where a file sits decides nothing. Empty when the plan, the base, git or
+    the runner cannot answer."""
     graph = _plan_graph_holding(leerie_dir, sid)
     if graph is None or not graph[1].get(sid):
         return {}
@@ -57065,16 +57083,17 @@ async def _superseded_candidates(sid: str, leerie_dir: Path, tree: str,
                 found.setdefault(path, p)
     if not found:
         return {}
-    removed = await _run_removed_lines(tree, base)
-    if removed is None:
+    dropped = await _run_dropped_cases(
+        st, caps, tree, base, label=f"{sid}-superseded",
+        log_path=_logs_dir(leerie_dir) / f"{sid}-superseded.log")
+    if dropped is None or dropped:
+        log(f"  {sid}: no predecessor-added test file is new to the run — "
+            + ("the runner could not say which existing cases it kept"
+               if dropped is None else
+               f"it dropped {len(dropped)} existing case(s), which may sit "
+               "in any file it added"))
         return {}
-    out: dict[str, str] = {}
-    for path, p in sorted(found.items()):
-        r = await _run_proc(["git", *_tree_git_args(tree), "cat-file",
-                             "blob", f"HEAD:{path}"], cwd=tree)
-        if r.returncode == 0 and not (_case_text_lines(r.stdout) & removed):
-            out[path] = p
-    return out
+    return found
 
 
 def _format_superseded_candidates_section(cands: dict[str, str]
@@ -57115,7 +57134,7 @@ async def _record_added_tests(sid: str, leerie_dir: Path, tree: str,
 
 
 async def _remove_superseded_tests(sid: str, leerie_dir: Path, tree: str,
-                                   st: "State", declared: object
+                                   st: "State", caps: dict, declared: object
                                    ) -> tuple[list[str], list[str]]:
     """In planned test owner `sid`'s tree, once its implementer result has
     passed the gates on its commits and before its conformance, remove each
@@ -57130,7 +57149,7 @@ async def _remove_superseded_tests(sid: str, leerie_dir: Path, tree: str,
                    if isinstance(declared, list) else set())
     if not named:
         return [], []
-    cands = await _superseded_candidates(sid, leerie_dir, tree, st)
+    cands = await _superseded_candidates(sid, leerie_dir, tree, st, caps)
     paths = [p for p in named if p in cands]
     refused = [p for p in named if p not in cands]
     if not paths:
@@ -57479,7 +57498,7 @@ async def _run_implementer(sid: str, leerie_dir: Path, caps: dict, st: State,
     # DESIGN §9 *A change's new tests have one planned owner*: the files a
     # planned test owner may name as replaced by its own tests.
     cands_section = _format_superseded_candidates_section(
-        await _superseded_candidates(sid, leerie_dir, worktree, st))
+        await _superseded_candidates(sid, leerie_dir, worktree, st, caps))
     if cands_section is not None:
         up.append(cands_section)
     if continuation:
@@ -131059,7 +131078,8 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
             # tests leave before its conformance, which measures the tree
             # without them.
             superseded, refused = await _remove_superseded_tests(
-                sid, leerie_dir, worktree, st, res.get("superseded_tests"))
+                sid, leerie_dir, worktree, st, caps,
+                res.get("superseded_tests"))
             supersede_notes = (
                 [f"removed {superseded}: test file(s) a plan predecessor "
                  "added that this planned test owner's own tests replace, "

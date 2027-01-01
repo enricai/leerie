@@ -20886,10 +20886,14 @@ branch that integrates whatever the owner then does. `_subtask_added_tests`
 over one commit of every shape counts each test case file proper wherever it
 sits, never a helper, a fixture or a rename.
 
-`tests/test_superseded_tests_removed.py` (14 tests) runs the real
+`tests/test_superseded_tests_removed.py` (17 tests) runs the real
 `_settle_subtask` over a tree the real `scripts/new-worktree.sh` made
 (`tests/test_coverage_redrive.py`'s `env`), stubbing only the implementer and
-the conformance phase, whose stub records the tree it is handed:
+the conformance phase, whose stub records the tree it is handed; which
+existing cases the run dropped is read for real, on the base (in the
+measurement pool) and on the tree, through the configured test command, a
+stand-in vitest reporting each declared case in the files it is handed or,
+handed none, in every file of the tree:
 - **the #1482 duplicate:** new cases, named in `superseded_tests`, removed in
   one commit of leerie's identity (subject, warning, clean tree asserted)
   before the owner's conformance, which is handed the tree without it; an
@@ -20900,8 +20904,12 @@ the conformance phase, whose stub records the tree it is handed:
   git's rename detection is kept too; and (review 3) a case inline in a
   source file (a test module inside `src/core.rs`), stripped from it and
   added to a new test file the owner names, is kept with the same warning —
-  what the run removed is read from every base file, not only test-shaped
-  ones;
+  every base file the run changed is run, not only test-shaped ones;
+  and (#1555) cases moved into a new file with every line rewritten (subject,
+  names, `test(`→`it(`, assertions, import) are kept: the base's cases are
+  gone from the core test, so no added file is new. An edit that keeps every
+  existing case (an assertion, the import) leaves a duplicate removable, and
+  with no test command to ask, nothing is removed;
 - **the owner decides, not the directory:** a duplicate the owner does not
   name stays; a named file in another directory is removed; a file the owner
   changed, or one recorded for another owner, stays; a failed owner keeps
@@ -20923,6 +20931,16 @@ moved after the owner's conformance (2), the record limited to commits
 after the implementer (1), removal without the owner naming the file (1),
 the removed-line evidence read only from test-shaped base files (1: the
 source-file test, whose moved file is then deleted — `FileNotFoundError`).
+
+#1555 replaced that removed-line evidence with the runner's cases
+(`_run_dropped_cases`). Against `origin/main` (edc05828b), 2 of the file's 3
+new tests fail, the rewritten move because its file is deleted
+(`FileNotFoundError`) and the runner-less world because the duplicate is;
+the third (an edit that keeps every case leaves a duplicate removable) passes
+on both, as it must. Mutations: `_run_dropped_cases` reporting nothing
+dropped fails 5 (every moved-cases test, the rewritten one included, and the
+runner-less one); only test-shaped base files run fails 1 (the source-file
+test, `FileNotFoundError`).
 
 `tests/test_clobbered_owned_files.py::test_a_file_already_gone_at_the_implementers_head_is_no_clobber`
 pins that a file absent at the implementer's head as well as at `HEAD` — the
