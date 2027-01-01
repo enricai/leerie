@@ -21209,18 +21209,25 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    be asked: a side's source cannot be read, or the facts script reads no
    case (off JS/TS, or a case that is a file's load failure).
 
-   *A record says whether a judge answered.* A pinned-case judge's record
-   (the contradiction judge's, and the task-contradiction judge's) has a
-   `status` only when a judge answered. A record no judge answered has none
-   and says why: `error` for a call that failed, `unjudged` with a typed
-   reason for a call never made (`source_unreadable`, `facts_unreadable`,
-   `no_failing_line`). Every reader derives what happened from that one
-   fact, and none supplies a status the record lacks. Such a record is
+   *A record says whether a judge answered.* Every judge's record that
+   carries a verdict status (the contradiction judge's, the
+   task-contradiction judge's, the probe trade-off judge's and the
+   objection judge's) has a `status` only when a judge answered: no status
+   is written before the call, and none is defaulted after it. A record no
+   judge answered has none and says why: `error` for a call that failed,
+   `unjudged` with a typed reason for a call never made
+   (`source_unreadable`, `facts_unreadable`, `no_failing_line`). Every
+   reader derives what happened from that one fact, and none supplies a
+   status the record lacks. Such a record is
    never reused as an answer: the next judging of the case (the next group
    that breaks it, the next round's trades) tries again. A defect-case
-   rollback records the case's latest answered task verdict, or none, and
-   every text naming it (the declared conflict's reason, the set-aside
-   question, the fixer's note) says that no judge answered when none did.
+   rollback records the case's latest answered task verdict; when there is
+   none it records why, typed (the latest unanswered record's `unjudged`,
+   `call_failed` for a failed call, `not_asked` when no judge was asked),
+   and every text naming it (the declared conflict's reason, the set-aside
+   question, the fixer's note) says that no judge answered when none did;
+   the conflict's reason and the set-aside question also say why. A later
+   record no judge answered never hides an earlier answer.
    A group's pending cases are the breaks no judge answered, and such a
    case, like a pending one, neither settles nor ends the group's judging
    of the cases after it: a case whose facts cannot be read, first in a
@@ -21240,7 +21247,13 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    had read the pair and could not settle it. In one target repository's
    saved run, two cases that were load failures (a TypeScript test whose
    facts the script could not read) were recorded that way, and five
-   rollbacks named an `unsettled` verdict no judge gave.
+   rollbacks named an `unsettled` verdict no judge gave. Measured (#1556):
+   after that, the probe trade-off and objection judges still wrote
+   `unsettled` before their calls, so a trade-off no call was made for, and
+   an objection every draw failed on, carried a verdict status (the
+   objection's was logged as a judge's ruling); and a rolled-back case
+   whose answered verdict was followed by a record no judge answered was
+   worded as one no judge answered, with no reason.
 
    Such a case is
    unadjudicated, and an unadjudicated break is evidence neither that the

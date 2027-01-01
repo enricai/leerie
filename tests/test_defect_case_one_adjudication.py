@@ -133,7 +133,9 @@ def test_the_judge_reads_the_defect_whose_fix_broke_the_case(
 def _verdict(st, status: str, explanation: str, case: str = CID) -> None:
     st.data.setdefault("task_contradiction_verdicts", []).append(
         {"case": case, "status": status, "explanation": explanation,
-         "key": f"k-{status}"})
+         "key": f"k-{status}",
+         # An answered verdict records the judge's answer (#1556).
+         "mutually_exclusive": status != "both_can_hold"})
 
 
 def test_the_pair_is_recorded_by_the_case_and_a_second_rollback_is_a_conflict(
