@@ -3848,6 +3848,27 @@ path drives the defect once); with the reprieve's key removal disabled, 3 of
 the first 5 fail. Since #980 that `_redecisions` row also carries
 `introduced_by` (`{}` there: a step after the re-drive wrote the defect).
 
+### Every reader of the run's unmet items reads one account of them (#1553)
+
+`tests/test_unmet_items_one_ledger.py` (5 tests) pins DESIGN §8 *Delivery
+re-drive* rule 8's one account of the run's unmet items
+(`_unmet_item_ledger`). Real path, on the
+`tests/test_redrive_defect_kill_refund.py` harness (the real
+`_run_delivery_redrive`, only `claude_p` stubbed), with one item unmet on a
+falsifier probe an own-defect conflict froze: the group skipped for budget
+keeps its own counts and then names the run's unmet item, `frozen in part
+by a conflict — <_redrive_contest_text>`, and the pass's start line ends the
+same; `_unmet_item_ledger` / `_unmet_items_said` name a whole-item conflict
+`frozen by a conflict`, an own-defect one and each later own-defect one of
+the same item `frozen in part` (#1551), an item with no recorded reason
+`open`, and drop a reason of an item no longer unmet; an
+unmet entry with no `item_index` is still one unmet item; a
+run with no unmet item leaves the skip line as it was; and every function of
+leerie.py whose words count "unmet item(s)" reaches `_unmet_item_ledger`
+(derived from the words, transitively over leerie.py's calls). On origin/main
+all 5 fail; with the skip line's `_unmet_items_said` removed, 2 fail (the
+real path and the guard).
+
 ### A held-back round rolled back after fixing its cases is not spent (#1017)
 
 `tests/test_held_round_rollback_not_spent.py` (5 tests) pins DESIGN §8

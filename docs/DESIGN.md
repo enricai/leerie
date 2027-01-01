@@ -23083,6 +23083,17 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    A group the re-drive does not drive — nothing left in it, its owners'
    budget spent, the tree's head unreadable — says so in the run log, with
    the open work it leaves, so a pass that ends with work open says why.
+   The unmet items it names are the run's, not only its own notes: every
+   reader of the run's unmet items — that log line, the line a pass starts
+   with, the run's outcome and so its PR, the still-unmet evidence record —
+   reads one account of them, each item the latest delivery verdict leaves
+   unmet with why it stays. An item a conflict froze — wholly, or the part
+   an own-defect conflict stopped — is unmet whatever notes a group holds:
+   it is counted, and named as frozen, or frozen in part, with each
+   conflict that froze it. Counted from each reader's own inputs
+   instead, a group skipped for budget said it left 0 unmet items while two
+   items a conflict had frozen ended the run unmet, and the outcome listed
+   both (#1553).
    A rollback is no verdict on a defect (#882). Only a judgment of the
    solution defects decides whether a group fixed one (rule 1); no rule of
    a group's own verdict reads it. So a group that verdict rolls back — a
