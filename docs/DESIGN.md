@@ -31430,7 +31430,9 @@ report it writes), the environment the test command runs in, and the file.**
 - Every reader that needs each case's status on a tree reads the record
   before it runs anything, and runs only the files with no record. Those
   readers are the head side of the run-written cases, the delivery gate's
-  cases and a re-drive's dropped cases. A rerun is not such a reader. B\*'s
+  cases, a re-drive's dropped cases, and the cases a planned test owner's
+  run dropped, on the base and at the head (*A change's new tests have one
+  planned owner*, §9). A rerun is not such a reader. B\*'s
   reruns, a calibration and an intermittent discovery's repeats each ask
   for another sample on purpose.
 - A run in a held-out sandbox runs content that is not the committed tree's,
@@ -32882,17 +32884,48 @@ test-shaped, or it matches the repository's test file globs; a support file
 beside the tests is not one — with its content and its owners. Such a file
 may leave an owner's tree only when all three hold:
 
-- **Every case in it is new to the run.** No line of it — a line read as
-  text, with a letter or digit in it — is a line the run's tree, against the
-  run's base, removed from any file the base holds. A case moved from
-  another file, by an addition and an edit rather than a rename, keeps its
-  lines, so a file that holds one is never a duplicate, wherever it sits
-  and whatever it is named — and wherever it came from: a case can live in
-  any file (a test module inside a source file, a doctest), so what the run
-  removed is read from every file, never only from those named like tests.
-  Where the file sits is never evidence: two files in one directory can test
-  different things, and a file of moved cases is the only copy of existing
-  coverage. The comparison is of text alone, so it holds for every language.
+- **Every case in it is new to the run.** The run removed no case the base
+  holds: every case the repository's test runner reports on the base for a
+  file of the base that the run's tree changed or deleted, it still reports
+  for that file at the tree's head. A case can live in any file (a test
+  module inside a source file, a doctest), so every such file is run, never
+  only those named like tests: which of them hold cases is the runner's
+  answer. A case is what the runner names, never the lines it is written
+  in. A worker that moves existing cases into a new file can rewrite every
+  line on the way — the subject renamed, the test function spelled another
+  way, each assertion and import rewritten — and the file then shares no
+  text with anything the run removed; a comparison of text reads it as new,
+  and it is the only copy of existing coverage. What no rewrite hides is
+  that the case is gone from where the base had it. Which added file it went
+  to, no rule can tell without reading meaning, so a run that dropped or
+  renamed any existing case has no file new to it: each stays. So does every
+  file when the runner gives no answer on either side (no scoped test
+  command, no report, no tree of the base): a kept duplicate costs a test
+  run, a removed moved case costs the repository its test. Where the file
+  sits is never evidence either: two files in one directory can test
+  different things. The runner's reported cases are the identities, so the
+  rule holds for every language. Each identity must place its case: a
+  report in which some case names no file (a runner that names a case by
+  its package and name alone) cannot say that case is still where the base
+  had it, so it proves nothing and every file stays; a report with a load
+  error can have stopped before other files ran, so it answers only for the
+  files it names a case of. The base is run over those files in the
+  runner's scoped form when it can select them all, and whole otherwise —
+  the one run that says which source file holds a case — and each file's
+  answer is kept with the run (only those files' case ids, never a whole
+  suite's list; the case record itself stays per process, §8), so the
+  owner's prompt, its settle and a
+  resumed run measure the base once. The head is run over exactly the files
+  the base found cases in, in the scoped form; where no scoped form selects
+  exactly them, no file is new: the whole suite never runs in their place,
+  where a moved case whose name says nothing of its file would still read
+  as kept. *Measured (#1555):* a new file of existing
+  cases with every line rewritten shared no line with what the run removed
+  and was removed once its owner named it; the rule before this one read
+  shared lines only. A Go-shaped runner (case ids `pkg :: TestName`, no
+  file) whose base and head both ran whole, because a changed source file
+  had no scoped form, read a case moved to a new file with its name kept as
+  never dropped, and removed that file.
 - **The owner says its tests cover it.** Its implementer is handed the
   candidates as data — each path and the subtask that added it — and names,
   in a structured field of its result, the ones its own tests replace. Only
@@ -32930,10 +32963,14 @@ A second form removed, when the owner delivered, any conformer-added test
 file in the directory of a file the owner planned: a conformer that moved a
 module's existing cases into a new file beside the owner's lost them on the
 owner's delivery, after the owner's last measurement, so nothing measured
-the tree without them; it also missed every file an implementer added. On
-the saved runs the line rule keeps both measured duplicates removable (no
-line of either is one the run removed from a base test file), and a file
-added beside an edit of an existing test's import line too.
+the tree without them; it also missed every file an implementer added. A
+third form kept a file when any of its lines was one the run removed from a
+base file: each moved-case shape found in review (cases moved into a new
+file, a whole file moved past rename detection, a case moved out of a
+source file) was another reading of lines, and a move that rewrote every
+line passed all of them (#1555). The case rule reads no line: a run that
+edits an existing test and keeps its cases (an import line, an assertion)
+still leaves a duplicate removable, and one that drops a case leaves none.
 
 Two further disciplines sit at the §12 axis:
 
