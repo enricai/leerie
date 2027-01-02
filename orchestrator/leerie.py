@@ -87753,6 +87753,10 @@ _SET_AUDIT_QUOTES = {
     "harness_failure": ("test", "failure")}
 _AUDIT_QUOTE_MIN = 12
 _AUDIT_FAILURE_MSG_MAX = 1500
+# How many paths the auditor is shown of what differs between the commit a
+# case passed on and the audited tree (DESIGN §8 *A case the set passed on an
+# earlier commit fails only through what changed*).
+_AUDIT_CHANGED_PATHS_MAX = 200
 # The rewrite note's closing instructions, as benched: Q6 round 2 (an
 # audit's typed cases) and round 6 (M1/M2 findings).
 _REWRITE_TAIL_TYPED = (
@@ -87813,15 +87817,31 @@ def _audit_quote_in(haystack: str, quote: str | None) -> bool:
     return len(q) >= _AUDIT_QUOTE_MIN and q in _audit_norm(haystack)
 
 
+def _audit_prod_rel(case: dict) -> str:
+    """The repository path a set-audit case's `prod_quote` names,
+    normalised as its check reads it."""
+    return os.path.normpath(str((case.get("prod_quote") or {}).get("file")
+                                or "_"))
+
+
 def _verify_set_audit_case(case: dict, *, set_texts: dict[str, str],
                            tree: Path, task_text: str,
-                           messages: dict[str, str]) -> list[str]:
+                           messages: dict[str, str],
+                           earlier: str | None = None) -> list[str]:
     """The quotes a typed `set_defect` failed to back, `[]` when every quote
     its kind requires is a verbatim substring of the file it names: the set
     file for `test_quote` (never a repository file), a repository file for
     `prod_quote` (never a set file), the task for `task_quote`, the case's
-    failure message for `failure_quote`."""
+    failure message for `failure_quote`.
+
+    `earlier`, for a case the set passed on an earlier commit, is the text
+    of the file `prod_quote` names at that commit (`""` when it had none):
+    then every kind needs `prod_quote`, and it must be a line that commit
+    does not hold (DESIGN §8 *A case the set passed on an earlier commit
+    fails only through what changed*; #1583)."""
     need = _SET_AUDIT_QUOTES.get(case.get("defect_kind"), ("test",))
+    if earlier is not None:
+        need = (*need, "prod")
     bad: list[str] = []
     if "test" in need:
         tq = case.get("test_quote") or {}
@@ -87830,7 +87850,7 @@ def _verify_set_audit_case(case: dict, *, set_texts: dict[str, str],
             bad.append("test_quote")
     if "prod" in need:
         pq = case.get("prod_quote") or {}
-        rel = os.path.normpath(str(pq.get("file") or "_"))
+        rel = _audit_prod_rel(case)
         path = Path(os.path.normpath(tree / rel))
         text = ""
         if (rel not in set_texts and not os.path.isabs(rel)
@@ -87838,7 +87858,9 @@ def _verify_set_audit_case(case: dict, *, set_texts: dict[str, str],
                 and _regular_file_beneath(tree, path)):
             with contextlib.suppress(OSError):
                 text = _read_text_beneath(tree, path, limit=READ_LIMIT_TEXT)
-        if not _audit_quote_in(text, pq.get("quote")):
+        if not _audit_quote_in(text, pq.get("quote")) or (
+                earlier is not None
+                and _audit_quote_in(earlier, pq.get("quote"))):
             bad.append("prod_quote")
     if "task" in need and not _audit_quote_in(task_text,
                                               case.get("task_quote")):
@@ -88008,6 +88030,43 @@ def _acceptance_measured_failures(set_: dict, result: dict) -> list[dict]:
     return out
 
 
+def _audit_case_passed_on(set_: dict, case: dict,
+                          base: str | None) -> str | None:
+    """The commit where the set, exactly as it is, was measured passing
+    `case` (one of `_acceptance_measured_failures`), as its validation
+    recorded it: the validity base `base` for every case of a control file
+    (validation requires each to pass there) and for a defect-file case its
+    `base_case_status` records `passed`; None otherwise (DESIGN §8 *A case
+    the set passed on an earlier commit fails only through what changed*;
+    #1583)."""
+    if not base:
+        return None
+    if case.get("kind") == "control":
+        return base
+    status = (set_.get("base_case_status") or {}).get(case.get("file")) or {}
+    return base if status.get(case.get("case")) == "passed" else None
+
+
+def _audit_changed_paths(st: "State", a: str, b: str) -> list[str]:
+    """The paths that differ between commits `a` and `b` in the run's own
+    repository, sorted; none when either cannot be read."""
+    r = subprocess.run(["git", *_git_at(_run_repo(st)), "diff",
+                        "--name-only", "-z", "--no-renames", a, b, "--"],
+                       capture_output=True, check=False)
+    if r.returncode != 0:
+        return []
+    return sorted(p for p in r.stdout.decode("utf-8", "replace").split("\0")
+                  if p)
+
+
+def _audit_earlier_texts(st: "State", pairs: Iterable[tuple[str, str]]
+                         ) -> dict[tuple[str, str], str]:
+    """Each `(rev, path)`'s text at `rev` in the run's own repository, `""`
+    when `rev` has no such file: what `_verify_set_audit_case(earlier=)`
+    holds a production quote against."""
+    return {(rev, rel): _blob_at(st, rev, rel) or "" for rev, rel in pairs}
+
+
 async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
                                efforts: dict, wt: Path, set_: dict, *,
                                measured: dict, source: dict,
@@ -88015,7 +88074,8 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
                                tree_note: str,
                                claims: list[dict] | None = None,
                                cases: set[tuple[str, str]] | None = None,
-                               handed: list[dict] | None = None) -> dict:
+                               handed: list[dict] | None = None,
+                               passed_on: str | None = None) -> dict:
     """The c+ set audit of one set in a prepared tree `wt` (DESIGN §8):
     its failing cases and their runner messages from `measured`, the set's
     result on the audited commit (`_acceptance_measured_failures`; `source`,
@@ -88037,8 +88097,17 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
     `handed` is what the round that made them fail was handed
     (`_break_audit_leads`), shown as leads and never counted (DESIGN §8 *A
     case a round's commit turns failing is audited before it rolls the
-    round back*; #1403). Budget exhaustion propagates; a sample that fails
-    otherwise is no finding."""
+    round back*; #1403). Each failing case carries `passed_on`, the commit
+    where the set, as it is, was measured passing it: `passed_on` when
+    given (every case a break audit asks about passed on the round's
+    start), else the validity base for a case its validation measured
+    passing (`_audit_case_passed_on`). The auditor is shown it and the
+    production paths that differ since, and a finding for such a case
+    counts only when its `prod_quote` is a line the audited commit (the
+    `source` sha) holds and that commit does not (DESIGN §8 *A case the set
+    passed on an earlier commit fails only through what changed*; #1583).
+    Budget exhaustion propagates; a sample that fails otherwise is no
+    finding."""
     out: dict = {"failing_cases": [], "findings": [], "kinds": [],
                  "sample_kinds": [], "samples": 0}
     if claims:
@@ -88050,11 +88119,20 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
     # worker in a tree no worker commits from.
     failing = [c for c in _acceptance_measured_failures(set_, measured)
                if cases is None or (c["file"], c["case"]) in cases]
+    base = (_repo_record(st.data).get("acceptance") or {}).get(
+        "validity_base") or _acceptance_own_start(st)
+    for c in failing:
+        c["passed_on"] = passed_on or _audit_case_passed_on(set_, c, base)
     out["failing_source"] = source
-    out["failing_cases"] = [{k: c[k] for k in ("case", "file", "kind")}
-                            for c in failing]
+    out["failing_cases"] = [
+        {k: c[k] for k in ("case", "file", "kind", "passed_on") if c[k]}
+        for c in failing]
     if not failing:
         return out
+    head = str(source.get("sha") or harness_rev)
+    passed_revs = sorted({c["passed_on"] for c in failing if c["passed_on"]})
+    changed = {rev: await _off_loop(_audit_changed_paths, st, rev, head)
+               for rev in passed_revs}
     copied, _complete = _place_set(set_, wt)
     refs_copied: list[Path] = []
     try:
@@ -88076,9 +88154,19 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
                           "control": set_.get("control_files") or [],
                           "support": set_.get("support_files") or []}),
             f"FAILING CASES on this tree ({tree_note}; `kind` says whether "
-            "the case is a defect or a control case; a failing control means "
-            "existing behaviour the set expects to keep):\n"
+            "the case is a defect or a control case; `passed_on`, when set, "
+            "is a commit where this exact set ran the case and it PASSED):\n"
             + json.dumps(failing, indent=1),
+            *([("WHAT CHANGED SINCE A CASE PASSED: the set's files are the "
+                "same on both commits, so a case that passed on its "
+                "`passed_on` commit fails here only through production code "
+                "that differs. A set_defect for such a case counts only with "
+                "a `prod_quote` of a line this tree holds and that commit "
+                "does not, in one of these files (paths that differ between "
+                "that commit and this tree):\n"
+                + json.dumps({rev: paths[:_AUDIT_CHANGED_PATHS_MAX]
+                              for rev, paths in changed.items()},
+                             indent=1))] if changed else []),
             *([("FIXER CLAIMS: a fixer handed these cases, which may not "
                 "edit the set, or an earlier audit of a round's break, "
                 "claims each fails from the set's own defect, "
@@ -88105,6 +88193,8 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
             if (wt / r).is_file())
         messages = {c["case"]: c["failure_message"] for c in failing}
         names = {c["case"] for c in failing}
+        passed = {c["case"]: c["passed_on"] for c in failing
+                  if c["passed_on"]}
         union: dict[str, dict] = {}
         n = max(1, int(caps.get("set_audit_samples",
                                 DEFAULT_CAPS["set_audit_samples"])))
@@ -88133,6 +88223,12 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
                     f"failed ({_brief_worker_exc(e)}) — no finding")
                 continue
             out["samples"] += 1
+            # What each case passed on holds of the file its production
+            # quote names, read off the loop before the quotes are checked.
+            earlier = await _off_loop(_audit_earlier_texts, st, {
+                (passed[cid], _audit_prod_rel(c))
+                for c in (res.get("cases") or [])
+                if (cid := str(c.get("case") or "")) in passed})
             # Each sample's own verified kinds, beside the union: the
             # delivery re-drive's escalation gate counts a majority of
             # samples, which the union cannot say (DESIGN §8).
@@ -88141,6 +88237,8 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
                 cid = str(c.get("case") or "")
                 if cid not in names:
                     continue
+                was = (earlier.get((passed[cid], _audit_prod_rel(c)), "")
+                       if cid in passed else None)
                 # A failure arising in the set's own harness is the set's,
                 # whatever the verdict (DESIGN §8 *A failure in the set's
                 # own harness is the set's*) — when its quotes check.
@@ -88148,12 +88246,14 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
                         _verify_set_audit_case(
                             {**c, "defect_kind": "harness_failure"},
                             set_texts=set_texts, tree=wt,
-                            task_text=task_text, messages=messages)):
+                            task_text=task_text, messages=messages,
+                            earlier=was)):
                     c = {**c, "defect_kind": "harness_failure"}
                 elif c.get("verdict") != "set_defect" or (
                         _verify_set_audit_case(
                             c, set_texts=set_texts, tree=wt,
-                            task_text=task_text, messages=messages)):
+                            task_text=task_text, messages=messages,
+                            earlier=was)):
                     continue
                 if isinstance(c.get("defect_kind"), str):
                     kinds_here.add(c["defect_kind"])
@@ -88368,7 +88468,8 @@ async def _acceptance_audit_on_rev(st: "State", caps: dict, models: dict,
                                    tree_note: str,
                                    claims: list[dict] | None = None,
                                    cases: set[tuple[str, str]] | None = None,
-                                   handed: list[dict] | None = None) -> dict:
+                                   handed: list[dict] | None = None,
+                                   passed_on: str | None = None) -> dict:
     """`_acceptance_audit_in` on commit `rev` (the integrated tree), staged
     in `tree_of(rev)`: none of the set lands in staging. `tree_note` tells
     the auditor whether the repair rounds have run on it yet. Its measurement is
@@ -88393,7 +88494,7 @@ async def _acceptance_audit_on_rev(st: "State", caps: dict, models: dict,
     return await _acceptance_audit_in(
         st, caps, models, efforts, wt, set_, measured=measured,
         source=source, label=label, harness_rev=rev, tree_note=tree_note,
-        claims=claims, cases=cases, handed=handed)
+        claims=claims, cases=cases, handed=handed, passed_on=passed_on)
 
 
 async def _acceptance_surrogate(st: "State", caps: dict, models: dict,
@@ -88529,9 +88630,7 @@ ACCEPTANCE_AUDIT_TREE_BEFORE_REPAIR = (
     "after the run's implementation, before any repair round")
 ACCEPTANCE_AUDIT_TREE_AFTER_REPAIR = (
     "after the run's implementation and repair rounds")
-ACCEPTANCE_AUDIT_TREE_ROUND = (
-    "a fixing round's commit; every case listed passed on that round's "
-    "start, so the round's change made it fail")
+ACCEPTANCE_AUDIT_TREE_ROUND = "a fixing round's commit"
 
 _AUDIT_RECORD_KEYS = ("findings", "kinds", "sample_kinds", "samples",
                       "skipped", "verdicts", "case_keys", "reconciled",
@@ -88661,9 +88760,15 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
         for idx in todo:
             s_ = by_index[idx]
             prior = s_.get("audit") or {}
+            # Taken where each case passed as it would be now: a record from
+            # before that rule (DESIGN §8 *A case the set passed on an earlier
+            # commit fails only through what changed*) is no such audit.
             if ((prior.get("failing_source") or {}).get("sha") == rev
                     and prior.get("claims")
-                    == _set_claims_record(claims.get(idx))):
+                    == _set_claims_record(claims.get(idx))
+                    and all(isinstance(c, dict) and c.get("passed_on")
+                            == _audit_case_passed_on(s_, c, own)
+                            for c in prior.get("failing_cases") or ())):
                 audits[idx] = copy.deepcopy(prior)
                 continue
             audits[idx] = await _acceptance_audit_on_rev(
@@ -90195,7 +90300,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                         _acceptance_failing_keys(
                             entry["results"],
                             {r.get("index") for r in entry["results"]}),
-                        broken, entry["sha"],
+                        broken, entry["sha"], start=prev_sha,
                         label=f"acceptance-r{entry['round']}")
                     gone = sorted(e["break"] for e in excused)
                     if gone:
@@ -90776,7 +90881,7 @@ def _break_audit_leads(handed: Iterable[dict]) -> list[dict]:
 async def _audit_heldout_breaks(st: "State", caps: dict, models: dict,
                                 efforts: dict, after: dict,
                                 broken: Iterable[str], rev: str, *,
-                                label: str,
+                                start: str, label: str,
                                 handed: list[dict] | None = None
                                 ) -> list[dict]:
     """The cases of `broken` (as `_redrive_broken_cases` names them, over
@@ -90787,12 +90892,16 @@ async def _audit_heldout_breaks(st: "State", caps: dict, models: dict,
     round's commit turns failing is audited before it rolls the round back*;
     #1403). Each set with a broken case is audited there by
     `_acceptance_audit_on_rev`, restricted to those cases, reading the
-    sets' recorded measurement of `rev`, shown `handed`; the sets' audits
+    sets' recorded measurement of `rev`, shown `handed`, with `start`, the
+    round's start where every such case passed, as their `passed_on`
+    (DESIGN §8 *A case the set passed on an earlier commit fails only
+    through what changed*; #1583); the sets' audits
     are reconciled as the gate's are (one verdict per assertion). Not
     audited, as the gate audits none of them: a case of a settled bar, of a
     broken set, or one the operator accepted. Each audit is recorded under
     `acceptance.break_audits[<_heldout_result_key>]` with the cases asked
-    and read, never taken again, for the same cases."""
+    and `start`, and read, never taken again, for the same cases and
+    start."""
     acc = _repo_record(st.data).get("acceptance") or {}
     by_index = {s_.get("index"): s_ for s_ in acc.get("sets") or []
                 if isinstance(s_, dict)}
@@ -90826,20 +90935,24 @@ async def _audit_heldout_breaks(st: "State", caps: dict, models: dict,
                 continue
             want = sorted([f, c] for f, c in named.values())
             prior = store.get(key) or {}
-            if prior.get("cases") == want and isinstance(
-                    prior.get("audit"), dict):
+            # The verdict depends on the start too: a line counts as changed
+            # only against it (DESIGN §8 *A case the set passed on an earlier
+            # commit fails only through what changed*).
+            if (prior.get("cases") == want and prior.get("start") == start
+                    and isinstance(prior.get("audit"), dict)):
                 audits[idx] = copy.deepcopy(prior["audit"])
                 continue
             audits[idx] = await _acceptance_audit_on_rev(
                 st, caps, models, efforts, tree_of, rev, by_index[idx],
                 f"{label}-break-{idx}", tree_note=ACCEPTANCE_AUDIT_TREE_ROUND,
-                cases=set(named.values()), handed=handed)
+                cases=set(named.values()), handed=handed, passed_on=start)
             fresh.append(idx)
     if fresh:
         _reconcile_audit_verdicts(audits)
         for idx in fresh:
             store[_heldout_result_key(st, by_index[idx], rev)] = {
                 "cases": sorted([f, c] for f, c in asked[idx].values()),
+                "start": start,
                 "audit": {k: audits[idx].get(k) for k in _AUDIT_RECORD_KEYS
                           if audits[idx].get(k) is not None}}
         _repo_record(st.data)["acceptance"] = acc
@@ -120917,7 +121030,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             got = await _redrive_step(st, rec, vrec, step, sets_sha,
                 lambda: _audit_heldout_breaks(
                     st, caps, models, efforts, {**F1, **(H1 or {})}, broke,
-                    sets_sha, label=f"redrive-r{rnd}g{gi}",
+                    sets_sha, start=pre_sha, label=f"redrive-r{rnd}g{gi}",
                     handed=_break_audit_leads(live)))
             if not got:
                 return v
@@ -125143,7 +125256,8 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                     st, caps, models, efforts,
                     _acceptance_failing_keys(
                         after, {r.get("index") for r in after}),
-                    broken, round_head, label=f"conformer-r{c_round}",
+                    broken, round_head, start=before_sha,
+                    label=f"conformer-r{c_round}",
                     handed=_break_audit_leads(
                         [*shown_findings.values(), *handed_defects]))
                 if excused:

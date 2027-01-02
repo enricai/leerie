@@ -31780,7 +31780,10 @@ classified before a fixing round is spent on it*, below):
   Every typed `set_defect` must quote the set file (`test_quote`) and, by
   kind, the production line, the task or the failure message; code checks
   each quote is a verbatim substring of the file it names, and a case
-  whose quotes do not check counts as `implementation_gap`. The audit is
+  whose quotes do not check counts as `implementation_gap`. A case the
+  set passed on an earlier commit also needs a production line that
+  commit lacks (*A case the set passed on an earlier commit fails only
+  through what changed*, below). The audit is
   run `set_audit_samples` (3) times independently and the union of the
   counted cases is the verdict — one sample is unstable (Q6 R2: one set
   typed 9/9 cases broken in one run and 0/9 on the re-run). On the 33
@@ -32038,8 +32041,10 @@ passing case is never handed.
 So the cases a round's commit broke are audited on that commit before
 anything acts on the break, by the c+ audit itself — its samples, its
 verified quotes, its one verdict per assertion across sets — reading the
-sets' recorded measurement of that commit, restricted to those cases, and
-told that each listed case passed on the round's start. It is also shown
+sets' recorded measurement of that commit, restricted to those cases, with
+the round's start as the commit each listed case passed on, which holds its
+findings to what the round changed (*A case the set passed on an earlier
+commit fails only through what changed*, below). It is also shown
 what the round was handed (a review finding with its verified quote, an
 unmet item and its evidence, a solution defect), as a lead the way a
 fixer's claim is: never counted, only a sample's own checked quotes count.
@@ -32057,10 +32062,66 @@ which would ask a fixer to satisfy the stub. Not audited,
 as the gate does not audit them: a case of a settled bar (a bar case that
 fails again is a regression no worker types away), of a set already broken,
 or one the operator accepted. Each audit is recorded under the set's
-content and commit with the cases asked, so a resume, or a second loop
-reading the same commit, never pays for it twice. What it costs: the
+content and commit with the cases asked and the round's start, so a resume,
+or a second loop reading the same commit from the same start, never pays for
+it twice. What it costs: the
 audit's samples for each set with a broken case, only on a round that broke
 one.
+
+**A case the set passed on an earlier commit fails only through what
+changed.** *Designed 2027-01-01 (#1583).* **Invariant: a failing case the
+set, exactly as it is, was measured passing on an earlier commit is a set
+defect only through what differs between that commit and the audited one.
+A counted finding for it, of any kind, must quote a production line that
+the audited tree holds and that commit does not. A finding that quotes no
+such line leaves the case an `implementation_gap`: a regression to repair,
+never a retired set.** Nothing of the set differs between the two commits,
+so no claim about the set alone can explain why the case passed on one and
+fails on the other: "the fixture never builds the scenario", "the test
+never reaches the code", "the test itself is wrong", "its harness fails".
+The measured pass already ran that fixture, that harness and that
+assertion to the end. What differs is the production tree. A line only the
+audited tree holds is what the change added or rewrote, and that is what a
+set defect of such a case can rest on: for example, a request the change
+now makes that the set's fake does not answer, or a mechanism the change
+replaced that the case pinned. A line only the earlier commit holds is
+behaviour the change removed. That is exactly what a passing case guards,
+so it never excuses one. The auditor reads and never runs a test, so its
+reading counts against a measured run only through this check. Code makes
+the check mechanically, beside the quotes each kind already requires. The
+quote must be verbatim, whitespace aside, in the audited tree's file, and
+must not be in that file at the earlier commit (a file the earlier commit
+lacks holds nothing).
+
+Which commit the case passed on is a recorded measurement, never a guess:
+- For the gate's audits (before and after the repair rounds), a rewrite's
+  re-audit, a fixer's claims and the surrogate witness's audit, it is the
+  validity base. Every case of a control file passed there, since
+  validation requires it. A case of a defect file passed there when the
+  set's `base_case_status` records it `passed`.
+- For the break audit, it is the round's start. Every case the audit is
+  asked about passed there, and the round's change is all that differs. A
+  re-drive group's start verdict can hold a set's pass carried from an
+  earlier commit. Reading the group's start for that pass is the stricter
+  choice, since it counts fewer lines as changed.
+
+The auditor is told, per failing case, the commit it passed on, and the
+production files that differ between that commit and the audited tree.
+Every failing case carries the fact, so a control case is no longer told
+apart from a defect case by the prose around it, and the round's start is
+no longer a break-audit-only note. Each failing case the audit records
+keeps `passed_on`, and a recorded audit is read in place of a new one only
+when each case's `passed_on` is what it would be now. An audit taken
+before this rule, from a run resumed on a newer leerie, is taken again. Measured (leerie 0.113.481, a TypeScript repository): a
+set's control case passed on the validity base and failed on every head
+since the first conformer round. Three of six audit samples typed it the
+set's own. One said `test_bug`, that the fixture "never builds the
+scenario", with no production line, and admitted it could not run the
+test. Two said `harness_unreachable`, each quoting a production line that
+is verbatim on the validity base as well. The union counted them, the set
+was marked broken, and the regression shipped as a non-blocking residual,
+while the task-contradiction judge had already answered `both_can_hold`.
+Under this rule, none of the three counts.
 
 **The writer gets one more try when nothing fails at the own start.**
 When no defect file fails on the own start — every one that ran passed,

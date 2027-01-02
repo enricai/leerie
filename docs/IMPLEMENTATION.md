@@ -7254,6 +7254,25 @@ command, so it does not run: <step>: <errno>`). Functions, in call order:
     `failing_source`), and only then `_place_set`s the set on disk for the
     `set_auditor` worker, which reads it (a held-out-side worker in a tree
     no worker commits from), removing it after.
+  - What a failing case passed on (DESIGN §8 *A case the set passed on an
+    earlier commit fails only through what changed*; #1583): each failing
+    case `_acceptance_audit_in` audits gets `passed_on` — its `passed_on=`
+    argument when given (the break audit's round start), else
+    `_audit_case_passed_on(set_, case, base)`, where `base` is
+    `acceptance.validity_base` or `_acceptance_own_start(st)`: `base` for a
+    `kind == "control"` case and for a defect case whose
+    `base_case_status[file][case] == "passed"`, else None. The payload's
+    FAILING CASES carry it, and when any case has one a `WHAT CHANGED SINCE A
+    CASE PASSED` block maps each such commit to
+    `_audit_changed_paths(st, rev, head)` (`git diff --name-only -z
+    --no-renames` in the run's own repository, `head` the `source` sha, else
+    `harness_rev`; at most `_AUDIT_CHANGED_PATHS_MAX` = 200 paths each, off
+    the loop). After each sample, `_audit_earlier_texts(st, {(passed_on,
+    _audit_prod_rel(c))})` (`_blob_at`, `""` for an absent file; off the
+    loop) gives each such case's `earlier` text, and both the `set_harness`
+    and the `verdict` checks call `_verify_set_audit_case(..., earlier=)`.
+    The audit's `failing_cases` record keeps `passed_on` on the cases that
+    have one.
   - `_acceptance_cmd(st, files, tree=None, placed: Mapping[str, str] |
     None = None)` reads a placed file's Go test names from its source, and
     `_vitest_exact_selection(cmd, files, tree, extra=())` /
@@ -18197,7 +18216,7 @@ round would have the rolled-back round's inputs.
 
 DESIGN §8 *A case a round's commit turns failing is audited before it rolls
 the round back* (#1403). `_audit_heldout_breaks(st, caps, models, efforts,
-after, broken, rev, *, label, handed=None) -> list[dict]`: `after` is the
+after, broken, rev, *, start, label, handed=None) -> list[dict]`: `after` is the
 commit's failing files (`"<index>:<file>"` → `{failing_cases, ...}`, as
 `_acceptance_failing_keys` and `_redrive_failing` give them), `broken` the
 breaks as `_redrive_broken_cases` names them (a key, or `<key>::<case>`).
@@ -18207,13 +18226,15 @@ Each break is resolved to its set, file and case (a whole-file key to
 names, is not audited. Per remaining set, inside one
 `_acceptance_reader_trees`: `_acceptance_audit_on_rev(..., rev, set_,
 "<label>-break-<index>", tree_note=ACCEPTANCE_AUDIT_TREE_ROUND,
-cases={(file, case)}, handed=handed)` (`_acceptance_audit_in` restricts its
+cases={(file, case)}, handed=handed, passed_on=start)` (`start`: the
+round's start, where every asked case passed; `_acceptance_audit_in` restricts its
 failing cases to `cases` and adds a `WHAT THE ROUND WAS HANDED` lead block
 when `handed` is given; measured from `_heldout_results_on`, else measured
 there). Fresh audits are reconciled (`_reconcile_audit_verdicts`) and
 recorded as `acceptance.break_audits[_heldout_result_key(st, set_, rev)] =
-{cases: [[file, case], ...], audit: <_AUDIT_RECORD_KEYS>}`; a record with
-the same `cases` is read instead of auditing. Returns, sorted by `break`,
+{cases: [[file, case], ...], start, audit: <_AUDIT_RECORD_KEYS>}`; a record
+with the same `cases` and `start` is read instead of auditing (a verdict
+depends on `start`, which decides what counts as changed). Returns, sorted by `break`,
 one `{break, key, set_index, file, case, defect_kind, test_quote,
 failure_quote, reason}` per break whose case is among its set's `findings`
 (`test_quote` the finding's quote text; each text capped at 1200), and logs
@@ -18224,10 +18245,11 @@ joined (capped at `_AUDIT_FAILURE_MSG_MAX`). `_less_excused(after,
 excused) -> dict`: `after` without excused failures — a file excused whole,
 or left with no failing case, is gone.
 
-Callers: the final-conformer round check (above), `_run_acceptance_gate`'s
-`judge_sets` (`excused_breaks`, the excused breaks' keys, on the round
-entry), and
-`_redrive_group_verdict`: its `audited(v, step)` audits
+Callers, each passing its round's start as `start`: the final-conformer
+round check (above; `start=before_sha`), `_run_acceptance_gate`'s
+`judge_sets` (`start=prev_sha`; `excused_breaks`, the excused breaks' keys,
+on the round entry), and
+`_redrive_group_verdict` (`start=pre_sha`): its `audited(v, step)` audits
 `v["broke_cases"] + v["held_broke_cases"]` on `sets_sha` as the
 `_redrive_step` `break_audit` (after the first `sets_verdict()`) or
 `break_audit_discovered` (after the deferred discovery), handed
@@ -25414,6 +25436,10 @@ Required fields, current shape:
   characters: `test_quote` in the named SET file, `prod_quote` in a repository
   file of the audited tree that is not a set file, `task_quote` in the task
   and its referenced files, `failure_quote` in the case's failure message.
+  With `earlier` (the quoted file's text at the commit a base-passing case
+  passed on, `""` when absent there), every kind also needs `prod_quote`, and
+  a quote `earlier` holds fails (DESIGN §8 *A case the set passed on an
+  earlier commit fails only through what changed*).
   A case whose `failure_origin` is `set_harness` is checked as kind
   `harness_failure` (`_SET_AUDIT_QUOTES["harness_failure"]` = test and
   failure quotes) and, when both check, counted as a `harness_failure`
@@ -25452,7 +25478,12 @@ Required fields, current shape:
   - `_AUDIT_RECORD_KEYS` names what a set's `audit` record keeps, its
     `failing_cases` (what `_audit_confirmed_gaps` reads from a reused
     record), its `claims` (a re-drive fixer's, `[{case, defect_kind}]`,
-    absent at the gate) and `failing_source` among them: `{reused: true,
+    absent at the gate) and `failing_source` among them. A set's record is
+    reused in place of a new audit only when its `failing_source.sha` is the
+    audited commit, its `claims` match, and each recorded failing case's
+    `passed_on` equals `_audit_case_passed_on(set_, case, own)` now, so a
+    record taken before the passed-on rule is audited again.
+    `failing_source` is `{reused: true,
     sha}` for a result recorded on the commit, `{reused: true, label:
     "surrogate-<k>", sha}` for the witness's own run, `{reused: false,
     label, sha}` for a set the audit had to measure.
