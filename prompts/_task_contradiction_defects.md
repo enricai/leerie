@@ -13,3 +13,9 @@ When the case and the resolution of a defect cannot both hold:
 - `term`: a word of that sentence; it need not appear in the failing line when `item_index` names an item.
 
 When both can hold, say so (`mutually_exclusive` false, `item_index` -1) and state in `explanation` the one behaviour that resolves the defects and keeps the case: the next fixing round is handed that explanation as its target.
+
+## Required items' lines whose change broke the case
+
+The request may also carry REQUIRED ITEMS' LINES WHOSE CHANGE BROKE THIS CASE. Each is an unmet part of a required item: its requirement, the lines it cites as what must change, and why they must change (a ruling's decision, when one decided it). A fixing round was handed that part, changed those lines, and the pinned case failed at the line shown. The two sides are the pinned case as written and the change those lines must undergo.
+
+Try to construct one implementation that changes what each part requires changed, in the way its "why" states, AND keeps the pinned case passing as written. Keeping the case by the very lines the part says must change does not count: that leaves the part unmet. Answer as for a defect: `item_index` is the part's item (`[item N]`), and when both can hold, `explanation` states the one behaviour that changes those lines as required and keeps the case.

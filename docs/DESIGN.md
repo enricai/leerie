@@ -23338,6 +23338,57 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    and no conflict was ever declared. No bench measured the judge's or the
    resolver's answers with the other side shown; the bound holds whatever
    they answer.
+   An item's lines that a ruling requires changed are a side of that same
+   question (#1599). A group is handed three kinds of work its commit can
+   change: an item's probe, a solution defect, and an item's unmet parts —
+   the lines a delivery read, or a ruling on them, cites as what must
+   change. A commit that changes a handed part's cited lines (blamed as
+   *A break is blamed on what the commit changed* blames it) and breaks a
+   case an existing test pins — in its base form, or a confirmed new
+   failure of a test file the commit leaves as the base had it — has
+   collided the ruling that requires those lines changed with whatever
+   keeps that case: the case itself, and any decided ruling that names
+   it (an intent question whose context's `case` or `base_cases` is the
+   case). Nothing may leave that collision unreconciled, so it gets the
+   defect side's one adjudication and its one bound. The breaks are
+   measured for every group handed any of those sides, parts included. The
+   base-form check hands the task-contradiction judge, for each case its
+   commit broke, those changed lines beside the handed defects: the item,
+   the part's requirement, its cited lines and the note's evidence, which
+   carries the ruling's decision (*A ruling on an item is one record,
+   shown whole wherever the item goes*). They are in the judge's input
+   and its verdict's key, under their own heading, and the item ties the
+   case as a defect's item does; `exclusive` moves the case to
+   `task_required` and the change is kept. Any other verdict rolls the
+   group back, and the pair is recorded by the case in the same record,
+   its entry naming the items and their changed lines (`items`) beside the
+   defects. The first rollback schedules the item's keep-both swing, which
+   is the pair's one escalated drive; its note carries, for each case it
+   keeps, the case's latest task verdict (the joint behaviour when the
+   judge answered `both_can_hold`, or why no judge answered) and every
+   decided ruling naming the case (`pinned_verdicts`), beside the item's
+   own ruling in its evidence — both rulings and the verdict in one note.
+   The second recorded rollback of the case, by either side, under any
+   key, is one declared conflict naming the case, the items with their
+   lines and the defects; the item's parts citing those lines are not
+   handed to a group again (a note left with no part and no probe is not
+   driven, and one with other work left carries the conflicted cases).
+   The item stays unmet, and the outcome names the conflict. A break of a
+   test file the commit left as the base had it has no failing base-form
+   line for the task-contradiction judge to read, so it is recorded and
+   bounded the same way with no task verdict: its conflict says no judge
+   was asked. Measured (#1599, a TypeScript repository on 0.113.492): a
+   base-form restore added a gate that kept an existing control case, as
+   one ruling decided (the task keeps that case); a second ruling, on the
+   required item "fix the root cause", decided the gate must change. The
+   group handed the item's lines removed the gate, broke the case and was
+   rolled back; the task-contradiction judge, never shown the ruling,
+   answered `both_can_hold` on that case eight times over the run. Because
+   the group was handed only the item's lines — no probe, set case,
+   base-form case or defect — its breaks were never measured: no keep-both
+   swing, no record, no conflict. The item was closed for its turn, skipped
+   for budget and ended unmet, the outcome saying only that one required
+   item was still unmet.
    The same audit had read the outcome "found by the final conformance
    decided again there after a later step moved the run branch" as a step
    after the re-drive introducing them. In every one of its re-drives that

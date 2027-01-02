@@ -15079,6 +15079,34 @@ bound, the question id, the escalation, the group-start pairing, the
 rollback record, the base-form check's `defects` — each fail at least one
 test.
 
+## An item's lines that a ruling requires changed are a side of that same question
+
+`tests/test_handed_side_case_one_adjudication.py` (DESIGN §8 *Delivery
+re-drive* rule 8 *An item's lines that a ruling requires changed are a side
+of that same question*, issue #1599), 4 tests, all failing on origin/main.
+One real `_run_delivery_redrive` over `test_shown_probe_contest`'s World
+(real git, real pytest; only `claude_p` stubbed), item 0 unmet on the judge's
+reading alone (the ruled guard line, no probe), a settled ruling naming the
+pinned case and its `both_can_hold` verdict seeded: round 1 removes the guard
+and breaks the case — rolled back, `parts_changed` and one keep-both swing
+whose `pinned_verdicts` / rendered `why_each_is_kept` carry that ruling and
+verdict by value; the swing breaks the case again — the two rollbacks
+recorded by the case with the guard line as `items`, one conflict
+(`item-lines:0`) whose reason names the item's lines and the case, no third
+drive, and the real `_decide_outcome` names it. `_redrive_item_note_paired`:
+a note whose every part is conflicted and that has no probe is dropped, one
+with other work keeps it without the conflicted part. The real
+`_task_required_broken_cases`: a case cached `both_can_hold` with no item side
+is judged again with the item's lines and ruling in its prompt, under a new
+key, and an `exclusive` tied through the item moves it to `task_required`,
+counted as `evidence_lines` (never `evidence_defects`) in the verdict, the
+moved row and its PR entry; a defect row carries no `kind`. On the real group loop with
+`_base_form_regressions` stubbed, the round's base-form judging is handed the
+guard line as an `item_lines` side. Mutations, each failing at least one
+test: the breaks gate without `parts_changed`, the record without `parts`,
+the pairing off, `pinned_verdicts` not passed, the judge's recorded `items`
+dropped, the conflict bound at 3, the checks handed defects only.
+
 ## Every broken pinned case is judged against the task before anything restores it
 
 `tests/test_task_contradiction_judge.py` (DESIGN §8 *Every broken pinned case
