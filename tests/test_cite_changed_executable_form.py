@@ -188,6 +188,51 @@ def test_a_layout_that_is_structure_reads_as_a_change(leerie, tmp_path):
     assert leerie._cites_changed(g, pre, spaced, [cite]) is False
 
 
+@needs_parser
+@pytest.mark.parametrize("path,text,edited,spaced", [
+    # Dart and TOML leave a string's contents to no token, between its
+    # quote tokens; YAML a quoted value's.
+    ("a.dart", 'var s = "prod";', 'var s = "dev";', 'var  s =  "prod" ;'),
+    ("a.yaml", 'url: "http://x"', 'url: "http://y"',
+     'url:   "http://x"  # same'),
+    ("a.toml", 'version = "1.0"', 'version = "2.0"', 'version  =   "1.0"'),
+])
+def test_a_string_the_grammar_leaves_between_tokens_is_code(
+        leerie, tmp_path, path, text, edited, spaced):
+    """A stretch between two tokens holding more than whitespace and
+    comments is code: an edit of a string's contents there is a change.
+    Re-spacing and a comment around it, whitespace between tokens, are
+    none."""
+    repo, pre, after = _repo(tmp_path, {path: text + "\n"})
+    g = leerie._git_at(repo)
+    cite = {"path": path, "line_start": 1, "line_end": 1, "quote": text}
+    # Every blob parses: the reading is the executable form's, not lines'.
+    assert all(leerie._executable_tokens(path, (t + "\n").encode())
+               for t in (text, edited, spaced))
+    assert leerie._cites_changed(
+        g, pre, after({path: edited + "\n"}), [cite]) is True
+    assert leerie._cites_changed(
+        g, pre, after({path: spaced + "\n"}), [cite]) is False
+
+
+@needs_parser
+def test_quote_marks_the_grammar_leaves_between_tokens_are_code(
+        leerie, tmp_path):
+    """Kotlin leaves a string's quote marks to no token: an escaped string
+    made a raw one (its quotes tripled) keeps its content token `a\\b` and
+    changes its value — `\\b` is an escape in one, two bytes in the other.
+    Each gap holding a quote mark is an entry at its own offsets."""
+    text = 'val s = "a\\b"'
+    repo, pre, after = _repo(tmp_path, {"a.kt": text + "\n"})
+    g = leerie._git_at(repo)
+    cite = {"path": "a.kt", "line_start": 1, "line_end": 1, "quote": text}
+    assert leerie._cites_changed(
+        g, pre, after({"a.kt": 'val s = """a\\b"""\n'}), [cite]) is True
+    toks = leerie._executable_tokens("a.kt", (text + "\n").encode())
+    gaps = [(t[2], s_, e_) for t, s_, e_ in toks if t[1] is None]
+    assert gaps == [(b' "', 7, 9), (b'"\n', 12, 14)]
+
+
 def test_a_file_no_grammar_reads_is_read_by_its_lines(leerie, tmp_path):
     """Nothing says whitespace is not code in a file no parser reads: a
     re-spacing of its cited line is a change, as the diff says."""

@@ -15320,17 +15320,24 @@ no change while a rewrite or removal is; an edit of the first copy of a
 duplicated quote is no change to a citation of the second, nor to one whose
 number drifted off both; a Python line moved out of its block by
 indentation is a change, re-spacing within it none; a file no grammar reads
-is read by its lines. The World test drives the real
+is read by its lines; and a stretch between tokens holding more than
+whitespace and comments is code — a string edit in Dart, YAML and TOML
+(each grammar leaves the string's contents to no token) is a change, their
+re-spacing and a YAML comment none, and Kotlin's escaped string made raw
+(its quote marks in gaps) is a change, each quote gap an entry at its own
+offsets (found in review of #1601: these 4 tests fail on dc7e0abf2, the
+commit before the gap entries, every edit read as no change). The World test drives the real
 `_run_delivery_redrive` (only `claude_p` and `_contradiction_verdict`
 stubbed): round 1 removes the ruled guard and breaks the pinned case, round
 2's swing commits a re-spacing of the guard alone — settled `no_change`,
-unspent, not kept, `keep_both_unchanged` its key. On origin/main 9 of its 10
+unspent, not kept, `keep_both_unchanged` its key. On origin/main 13 of its 14
 tests fail (the swing reads `kept`; the reformat, the copy and the drifted
 duplicate read changed or located, a finding's duplicated quote names its
-first copy). Mutations each fail a test: dropping
+first copy, the string tests find no `_executable_tokens`). Mutations each fail a test: dropping
 `_quote_span`'s one-place rule (4), returning changed on any overlapping
 line run (3), settling `no_change` on the group's tree alone (1), and
-`drift` searching the whole file (1). The parser tests skip without
+`drift` searching the whole file (1), and dropping the gap entries (4). The
+parser tests skip without
 tree-sitter (`needs_parser`).
 `tests/test_keep_both_redrive.py::test_a_sibling_group_never_contests_an_item_before_its_swing`
 drives the real `_run_delivery_redrive` with two subtasks claiming item 0 in

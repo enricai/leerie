@@ -111018,18 +111018,35 @@ def _executable_tokens(path: str, source: bytes
     """Each token of `_executable_form(path, source)` in document order as
     `((ancestors, type, bytes), start, end)`: the types of the nodes
     enclosing it, its own, its exact bytes, and its byte offsets in
-    `source` (each gap's bytes lie before it). Comments and the whitespace
-    between tokens are in no entry, so two blobs that differ only there
-    give equal entries; a layout that is structure changes `ancestors`
-    (DESIGN §8 *A break is blamed on what the commit changed*; #1586).
-    None when the form is."""
+    `source`; and each gap whose non-comment bytes are not blank (the
+    form's `blank` flag, the stretch `_comment_only_change` refuses to
+    differ) as `(((), None, bytes), start, end)`, its bytes but its
+    comments at its own offsets — a grammar may leave a string's contents
+    or its quote marks to no token (#1601 review). Comments and the
+    whitespace between tokens are in no entry, so two blobs that differ
+    only there give equal entries; a layout that is structure changes
+    `ancestors` (DESIGN §8 *A break is blamed on what the commit changed*;
+    #1586). None when the form is."""
     form = _executable_form(path, source)
     if form is None:
         return None
     events, gaps = form
     out: list[tuple[tuple, int, int]] = []
+
+    def gap(k: int, lo: int) -> int:
+        text, _has, blank, _breaks, comments = gaps[k]
+        if not blank:
+            code, at = [], 0
+            for a, b in comments:
+                code.append(text[at:a])
+                at = b
+            code.append(text[at:])
+            out.append((((), None, b"".join(code)), lo, lo + len(text)))
+        return lo + len(text)
+
     enclosing: list[str] = []
-    pos = len(gaps[0][0])
+    pos = gap(0, 0)
+    n = 0
     for e in events:
         if e[0] == "(":
             enclosing.append(e[1])
@@ -111037,7 +111054,8 @@ def _executable_tokens(path: str, source: bytes
             enclosing.pop()
         else:
             out.append(((tuple(enclosing), e[1], e[2]), pos, pos + len(e[2])))
-            pos += len(e[2]) + len(gaps[len(out)][0])
+            n += 1
+            pos = gap(n, pos + len(e[2]))
     return out
 
 
@@ -114867,9 +114885,10 @@ def _cites_changed(git_args: list[str], pre: str, post: str,
     `_executable_tokens` of the two files aligned (`difflib`, their common
     prefix and suffix set aside) with a non-equal run covering a token of
     the span or inserting strictly between two of them. A whitespace- or
-    comment-only edit is no change; a file no grammar reads is read by its
-    lines. Typed paths, numbers and quotes only; a quote not in its file at
-    `pre` was not there to change."""
+    comment-only edit is no change (a string's contents a grammar leaves
+    between tokens are an entry, so their edit is one); a file no grammar
+    reads is read by its lines. Typed paths, numbers and quotes only; a
+    quote not in its file at `pre` was not there to change."""
     def blob(rev: str, path: str) -> bytes | None:
         r = subprocess.run(["git", *git_args, "show", f"{rev}:{path}"],
                            capture_output=True, check=False)

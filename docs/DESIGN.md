@@ -22522,7 +22522,13 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    comments and whitespace between tokens set aside — no table of
    languages, and a language whose layout is its structure reads a
    re-indent that moves a line into or out of a block as a change, since
-   the nodes enclosing its tokens change. A file no grammar reads cleanly
+   the nodes enclosing its tokens change. A stretch between two tokens
+   that holds more than whitespace and comments is code, compared by its
+   bytes but its comments, exactly as the comment-only reading refuses it:
+   a grammar may leave a string's contents or its quote marks to no token,
+   and an edit there is an edit of the value (found in review of #1601: a
+   string edit in Dart, Zig, YAML or TOML, and Kotlin's `"a\\b"` made
+   `"""a\\b"""`, read as no change). A file no grammar reads cleanly
    is read by its lines: nothing says its whitespace is not code.
    Found in review of #1577 (#1586) and reproduced by a test: a swing whose
    only edit to its target re-spaced it read as having changed it, and was
