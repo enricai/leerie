@@ -3872,11 +3872,37 @@ same; `_unmet_item_ledger` / `_unmet_items_said` name a whole-item conflict
 the same item `frozen in part` (#1551), an item with no recorded reason
 `open`, and drop a reason of an item no longer unmet; an
 unmet entry with no `item_index` is still one unmet item; a
-run with no unmet item leaves the skip line as it was; and every function of
-leerie.py whose words count "unmet item(s)" reaches `_unmet_item_ledger`
-(derived from the words, transitively over leerie.py's calls). On origin/main
+run with no unmet item leaves the skip line as it was. Its guard is
+structural since #1582 (6 tests now): nothing but `_unmet_item_ledger` and
+the steps that write the list iterates or counts a delivery verdict's unmet
+list (`unmet_final` / `unmet_after` / `unmet_before`, followed as a value
+through assignment, unpacking, copies, returns and parameters), and a
+planted module shows it finds a count read directly, through a helper's
+return, through a parameter, and beside a call of the account, but not one
+through the account or in a writer. On origin/main
 all 5 fail; with the skip line's `_unmet_items_said` removed, 2 fail (the
 real path and the guard).
+
+### The verdict's unmet entries are read once; driveable notes are its projection (#1582)
+
+`tests/test_unmet_entry_read_once.py` (4 tests) pins DESIGN §8 *Delivery
+re-drive* rule 8's "the only reading of the delivery verdict's unmet
+entries". Real path, on `tests/test_item_driveable_until_every_source_met.py`'s
+world (real git and pytest, the real `_run_delivery_redrive`; `claude_p` and
+the judge's model call stubbed): an item unmet on its probe and the judge,
+its entry recording only the falsifier's own evidence, its keep-both swing
+scheduled in round 1 — the sibling group is handed the judge's reading with
+the judge's evidence (on the base it was handed `""`). Unit: the account's
+sources (the judge for none or an empty list, `settled_by`) and each
+source's evidence (its own, else the entry's whole); `_redrive_item_notes`
+hands an unsplit entry's evidence and names a conflict-frozen falsifier
+`frozen` on a note and on a `no_code_target` record;
+`_redrive_latest_note` hands a routed `read` note as its target reads now
+(never the stored copy), None when the target is gone, and
+`_redrive_swing_withheld` names `withheld`. On the base all 4 fail, with the
+structural guard; the account's fallback undone fails 3, the stored copy
+handed again fails 1, and a raw iteration put back in `process_probes`
+fails the guard.
 
 ### A held-back round rolled back after fixing its cases is not spent (#1017)
 

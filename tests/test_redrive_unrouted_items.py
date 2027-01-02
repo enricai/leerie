@@ -427,9 +427,11 @@ def test_a_mixed_item_is_driven_on_its_judge_part_alone(
                            "other evidence was driven)")
 
 
-def test_a_mixed_item_without_evidence_by_carries_no_evidence(leerie):
+def test_a_mixed_item_without_evidence_by_is_handed_the_entry_s_evidence(
+        leerie):
     """A state written before `evidence_by`: code never splits the joined
-    prose, so the note carries the item alone."""
+    prose, so each source's evidence is the entry's whole evidence (the one
+    account's fallback) — never an empty one (#1582)."""
     unmet = [{"item_index": 0, "item": "a does X",
               "evidence": JUDGE_EVIDENCE + " | " + PROBE_EVIDENCE,
               "by": ["judge", "falsifier"]},
@@ -438,7 +440,8 @@ def test_a_mixed_item_without_evidence_by_carries_no_evidence(leerie):
              {"item_index": 2, "item": "c does Z", "evidence": "no by"}]
     notes, unrepro = leerie._redrive_item_notes(unmet, {}, 3, [])
     assert [(n["item_index"], n["evidence"], n["by"]) for n in notes] == [
-        (0, "", ["judge"]), (1, "gone", ["judge"]), (2, "no by", ["judge"])]
+        (0, JUDGE_EVIDENCE + " | " + PROBE_EVIDENCE, ["judge"]),
+        (1, "gone", ["judge"]), (2, "no by", ["judge"])]
     assert unrepro == []
 
 

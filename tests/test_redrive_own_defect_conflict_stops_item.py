@@ -65,7 +65,7 @@ def _row(i: int, saved: dict, key: str) -> dict:
 def _key(leerie, row: dict) -> list[str]:
     """The evidence keys a note of `row` carries (`_redrive_evidence_keys`):
     a fresh probe is a fresh key."""
-    return leerie._redrive_evidence_keys({"by": ["falsifier"]}, row)
+    return leerie._redrive_evidence_keys(["falsifier"], row)
 
 
 def _scope(leerie, rec: dict):

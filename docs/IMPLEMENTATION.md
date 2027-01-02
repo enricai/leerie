@@ -9811,8 +9811,9 @@ Where it runs:
   without the evidence keys the swing drives — with the probe, `probe` and
   `falsifier` in `by`; with the parts, `locations`, `location_owners` and
   every other `by` entry — `evidence` rebuilt from the note's `evidence_by`
-  (each of its sources' own evidence, which `_redrive_item_notes` carries),
-  and None (it waits whole) when the swing drives every source. So no other
+  (each of its sources' evidence, the ledger's, which `_redrive_item_notes`
+  carries for every source it drives; #1582), naming each withheld source
+  `withheld: {<source>: "keep_both_swing"}`, and None (it waits whole) when the swing drives every source. So no other
   group can contest the item first, while the sources the swing does not
   drive stay driveable (#1576, #1577). A swing's turn answers the asks of
   the sources it drives alone (`item_asks = {ask: reading}` over
@@ -14384,12 +14385,18 @@ themselves: the `unrouted_item` count and each one's reason, each contested
 probe (`_redrive_contest_text`) and each probe objection
 (`_redrive_objection_text`, with its ruling when one was made). V5's count and
 those sentences are read from the one account of the run's unmet items,
-`_unmet_item_ledger(unmet, rds) -> {"items": [{item_index, item}…], "why":
+`_unmet_item_ledger(unmet, rds) -> {"items": [{item_index, item, by,
+evidence_by, evidence, locations, entry}…], "why":
 [{item_index, kind, record, driven?}…]}` (DESIGN §8 *Delivery re-drive* rule 8;
 #1553): `items` each item of `unmet` (the delivery verdict's unmet list, once
 per `item_index`, in its order; an entry with no integer `item_index` — a
 recheck's `unmet_after` may carry only its words — is one item with
-`item_index` None, named by its `item` words in a log line), `why` every
+`item_index` None, named by its `item` words in a log line; `by` its sources,
+the entry's non-empty `by` list, else `[settled_by]`, else `["judge"]`; `evidence` the
+entry's whole evidence; `evidence_by` one entry per source, the entry's own
+`evidence_by[source]` when recorded, else `evidence` (#1582); `locations` the
+entry's typed locations; `entry` the entry itself, for a writer that keeps
+it), `why` every
 recorded reason one of them stays unmet, over the re-drive records `rds`, in
 the outcome's order — `unrouted` (`unrouted_items`, with `driven`: the item is
 in some record's `items_driven`), `unclosable` (`item_unclosable`),
@@ -14404,8 +14411,19 @@ the run's unmet items reads this account: the outcome, the delivery re-drive's
 skip line (`_redrive_log_skip`) and the line a pass starts with (both through
 `_unmet_items_said`), and the still-unmet evidence record
 (`_collect_unmet_evidence`, each item's conflict and objections);
-`tests/test_unmet_items_one_ledger.py` holds every function whose words count
-"unmet item(s)" to reaching it (calling it, or a function that does). They
+It is the only reader of the delivery verdict's unmet entries (DESIGN §8
+*Delivery re-drive* rule 8; #1582): `_redrive_item_notes` (the driveable
+projection), `_judge_majority_items`, `_redrive_recheck_items`,
+`_record_item_reads`, `_restamp_verdict_on_head`, the re-drive's withdrawn
+probes owed a read, `unmet_items` and `process_probes`, the moved tree's read,
+the prior-run residual (`_prior_delivery_residual`) and
+`_collect_unmet_evidence` each take the verdict's list and read it only
+through `_unmet_item_ledger(unmet, ())["items"]`.
+`tests/test_unmet_items_one_ledger.py` holds this structurally: it follows the
+list from every read of `unmet_final`, `unmet_after` or `unmet_before`
+(through assignment, unpacking, copies, the functions that return it and the
+parameters that receive it) and fails on any iteration or count of it outside
+`_unmet_item_ledger` and the functions that store one of those keys. They
 are not inputs: none can make the run
 `unconverged` on its own. What the run could not verify and does not veto on
 is reported, never an input: an `unconverged` subtask when V1 is not read
@@ -18962,7 +18980,8 @@ and saved as it finishes:
   is a list of integers ⊆ `shown_idx`, `probe_saved.dir/file` is a
   regular file (not a link, `file` relative without `..`) and, for a
   sample with `via_browser_suite`, `suite` is not None; else None. An entry's
-  `by` (`["judge"]` when absent) less `_REDRIVE_UNREPRODUCIBLE_BY` —
+  sources (the ledger's `by`: its non-empty `by` list, else `[settled_by]`,
+  else `["judge"]`) less `_REDRIVE_UNREPRODUCIBLE_BY` —
   keeping `falsifier` when the item is not contested and its probe is
   shown — is its reproducible sources. With none, the item is no note:
   it is a record `{item_index, item, reason: "unreproducible", probed, keys}`
@@ -19043,11 +19062,14 @@ and saved as it finishes:
   `{kind: "unmet_item", key: "item-<i>", item_index, item, evidence,
   evidence_by{}, by: <reproducible sources>, claimed_by[], evidence_keys[],
   keys[], undriven{reason, probed}, process?, probe?, locations?,
-  location_owners?}` (`evidence_by` the entry's `evidence_by` of those
-  sources, `{}` when it has none; `probe` the shown probe when
+  location_owners?, frozen?}` (`evidence_by` the ledger's `evidence_by`
+  of those sources — each its own recorded evidence, else the entry's whole
+  evidence, never empty while the entry has evidence; `frozen`, on a record
+  too, `["falsifier"]` when the entry's falsifier source is one a conflict
+  stopped; `probe` the shown probe when
   `falsifier` is among them; `evidence_keys` the
-  `_redrive_evidence_keys({by: <its sources>}, row)`; `keys`, on a record
-  too, every evidence key of the item, `_redrive_evidence_keys(entry, row,
+  `_redrive_evidence_keys(<its sources>, row)`; `keys`, on a record
+  too, every evidence key of the item, `_redrive_evidence_keys(by, row,
   contested=<the item is contested>)`; `undriven` why the keys outside
   `evidence_keys` reach no fixer: `no_code_target` for a `process` note
   (what it leaves is evidence no located owner or shown probe carries to
@@ -19055,9 +19077,9 @@ and saved as it finishes:
   shown), with `probed` `_redrive_probed(row)` when `unreproducible`, else
   `""`),
   its `evidence` the `" | "` join
-  of `evidence_by[<source>]` over those sources; an entry with no
-  `evidence_by` keeps its `evidence` when every source is reproducible,
-  else `""` (code does not split the joined prose). The records are never
+  of the distinct `evidence_by[<source>]` over those sources. The entries
+  are read only through `_unmet_item_ledger(unmet_final, ())["items"]`
+  (DESIGN §8 rule 8; #1582). The records are never
   routed or driven, are re-checked with the rest at the end
   (`start_items` holds them), and are accounted by
   `_redrive_unrouted_items` — also when they are the only open work, and
@@ -19065,8 +19087,8 @@ and saved as it finishes:
   (`_redrive_unrouted_entries`, `record: True`) is always listed, with its
   own reason (DESIGN §8 *An unmet item reaches its owner*, #1576),
   where the re-drive ends before any round. Evidence keys
-  (`_redrive_evidence_keys(u, row, *, contested=False) -> list[str]`): one
-  per source of the entry's `by` (`["judge"]` when not a list); a
+  (`_redrive_evidence_keys(by, row, *, contested=False) -> list[str]`): one
+  per source `by`, the one account's (`_unmet_item_ledger`); a
   falsifier source is `_redrive_probe_key(row)` — `"falsifier:"` + the
   first 16 hex of the SHA-256 of the confirmed sample's `probe_saved.file`,
   a NUL and the file's bytes (`_read_beneath`, at most
@@ -19670,7 +19692,8 @@ and saved as it finishes:
   key is in `failing`; `held`, the key in `held` (H's keys); `uncleared`,
   the key neither in `cleared` nor in `settled`; `read`, the note's
   `reading` equals `readings[key]`. A group's start first passes each note
-  through `_redrive_swing_withheld(n, keep_both_open)` (the `item_index` of
+  through `_redrive_latest_note` and then
+  `_redrive_swing_withheld(n, keep_both_open)` (the `item_index` of
   every keep-both note open now, `_redrive_keep_both_open(rec)`, -> its
   `_redrive_swing_targets`), dropping
   None. Under every
@@ -19686,12 +19709,15 @@ and saved as it finishes:
   `cases` and `escalation`; a `keep_both_case`, the constant `"swing"`.
   - `_redrive_own_note(n, members) -> dict`: `n` with only the `locations`
     (and `location_owners`) a member wrote; the same note when it has none.
-  - `_redrive_latest_note(n, current, members) -> dict`: at a group's start,
+  - `_redrive_latest_note(n, current, members) -> dict | None`: at a
+    group's start, a routed note of a `read` kind as its target reads now —
     the target's note in `current` (every `read` note as it is built now, by
-    key; rebuilt after each drive) through `_redrive_own_note`, when its
-    `reading` differs from `n`'s; `n` when the key is gone, the current note
-    is an `escalation`, or its `claimed_by` names no member: its reading
-    then mismatches and closes it.
+    key; rebuilt after each drive) through `_redrive_own_note`, whatever
+    `n`'s stored reading — and None (closed) when the key is gone, or its
+    `reading` differs from `n`'s and the current note is an `escalation` or
+    its `claimed_by` names no member. A
+    stored note is never handed (DESIGN §8 rule 8; #1582); a note of any
+    other kind is `n`.
   - `_redrive_source_asks(n) -> list[(evidence_key | None, ask)]`: what
     the note asks, the unit a turn closes, one per source (DESIGN §8 rule 3
     *An item is driveable until every source of its unmet reading reads

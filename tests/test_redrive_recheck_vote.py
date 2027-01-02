@@ -186,6 +186,9 @@ def test_gate_rewrite_replaces_stale_locations_and_joins_item(
 def test_different_locations_keep_the_same_evidence_key(leerie):
     a = {"by": ["judge"], "locations": [{"path": "a.py"}]}
     b = {"by": ["judge"], "locations": [{"path": "b.py"}]}
-    assert leerie._redrive_evidence_keys(a, None) == ["judge"]
-    assert leerie._redrive_evidence_keys(b, None) == ["judge"]
-    assert leerie._redrive_evidence_keys({"by": ["judge"]}, None) == ["judge"]
+    # The key reads the entry's sources alone (the one account's `by`):
+    # the locations are no input.
+    for e in (a, b):
+        (it,) = leerie._unmet_item_ledger([{**e, "item_index": 0}],
+                                          ())["items"]
+        assert leerie._redrive_evidence_keys(it["by"], None) == ["judge"]

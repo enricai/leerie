@@ -23223,6 +23223,23 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    keep-both swing). Counted from its driveable notes alone, a group
    skipped after an item was closed for it logged "0 unmet item(s)" while
    the outcome ended `unconverged` on that item (#1576).
+   That account is also the only reading of the delivery verdict's unmet
+   entries: which items they are, the sources of each (the judge, when an
+   entry names none) and each source's evidence — its own, as the verdict
+   recorded it, else the entry's whole evidence, which is what a fixer
+   would be handed if every source were driven. What the re-drive may drive
+   is one typed projection of it: each item is a note of the sources a
+   fixer can be handed, naming the sources a conflict froze and those its
+   open keep-both swing withholds, or a record of why none can be handed.
+   Nothing else reads the verdict's unmet entries — no second count, no
+   second parse of an entry's sources — and a note is always built from
+   that account on the tree the group starts from: a note a group was
+   routed is handed as its target reads now, or not at all, never as it
+   was stored when routed. Handed as stored, a note kept by an earlier
+   leerie across a resume carried no per-source evidence, and its item was
+   handed with none while its swing was open; parsed separately, an entry
+   whose sources were recorded without each one's evidence was handed as a
+   note with empty evidence (#1582).
    A rollback is no verdict on a defect (#882). Only a judgment of the
    solution defects decides whether a group fixed one (rule 1); no rule of
    a group's own verdict reads it. So a group that verdict rolls back — a

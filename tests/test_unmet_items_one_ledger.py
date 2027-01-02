@@ -17,7 +17,7 @@ conflict froze.
 from __future__ import annotations
 
 import ast
-import re
+from collections.abc import Iterator
 from pathlib import Path
 
 from tests.test_redrive_defect_kill_refund import (
@@ -126,42 +126,203 @@ def test_no_unmet_item_leaves_the_skip_line_as_it_was(leerie, capsys):
         "item(s), 1 solution defect(s), 0 other note(s) open")
 
 
-def _top_level_functions(tree: ast.Module
-                         ) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
-    return [n for n in tree.body
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+# The delivery verdict's unmet lists, and what follows one of them as a value.
+_UNMET_KEYS = frozenset({"unmet_final", "unmet_after", "unmet_before"})
+# A read of a value that is not a count of it: a copy is still the list.
+_COPIES = frozenset({"list", "tuple"})
+# What iterates or counts a value.
+_COUNTS = frozenset({"len", "sorted", "any", "all", "sum", "set", "max",
+                     "min", "enumerate", "zip", "filter", "map"})
 
 
-def _says_unmet_items(fn: ast.AST) -> bool:
-    """Whether `fn`'s own words — any string but its docstring — count
-    "unmet item(s)"."""
-    doc = (fn.body[0].value if fn.body and isinstance(fn.body[0], ast.Expr)
-           and isinstance(fn.body[0].value, ast.Constant) else None)
-    return any(isinstance(c, ast.Constant) and isinstance(c.value, str)
-               and c is not doc and re.search(r"unmet item\(s\)", c.value)
-               for c in ast.walk(fn))
+def _all_functions(tree: ast.AST) -> dict[str, list[ast.AST]]:
+    out: dict[str, list[ast.AST]] = {}
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            out.setdefault(n.name, []).append(n)
+    return out
 
 
-def _names_called(fn: ast.AST) -> set[str]:
-    return {c.func.id for c in ast.walk(fn)
-            if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+def _own_nodes(fn: ast.AST) -> Iterator[ast.AST]:
+    """`fn`'s nodes, not those of a function nested in it (its own)."""
+    todo = list(ast.iter_child_nodes(fn))
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef,
+                          ast.Lambda)):
+            continue
+        yield n
+        todo.extend(ast.iter_child_nodes(n))
 
 
-def test_every_reader_of_the_run_s_unmet_items_reads_the_one_account():
-    """Derived from the words, never a hand-kept list: every function of
-    leerie.py whose words count "unmet item(s)" reaches `_unmet_item_ledger`
-    — calls it, or calls a function of leerie.py that does."""
-    tree = ast.parse(LEERIE_PY.read_text())
-    fns = _top_level_functions(tree)
-    calls = {fn.name: _names_called(fn) for fn in fns}
-    reach = {"_unmet_item_ledger"}
-    while True:
-        more = {n for n, cs in calls.items() if cs & reach} - reach
-        if not more:
+def _unmet_list_readers(source: str) -> list[tuple[str, int]]:
+    """Every (function, line) that iterates or counts a delivery verdict's
+    unmet list outside `_unmet_item_ledger` and the functions that store
+    one (DESIGN §8 *Delivery re-drive* rule 8; #1582). The list is followed
+    as a value from every read of `unmet_final` / `unmet_after` /
+    `unmet_before` — by a constant key, or a loop name bound from a literal
+    of those keys — through assignment and unpacking, a copy, `or` and a
+    conditional, the functions that return it and the parameters that
+    receive it. Derived from the code, never a hand-kept list of readers."""
+    tree = ast.parse(source)
+    funcs = _all_functions(tree)
+    key_names = set()
+    for n in ast.walk(tree):
+        if (isinstance(n, (ast.For, ast.comprehension))
+                and isinstance(n.iter, (ast.Tuple, ast.List))
+                and any(isinstance(c, ast.Constant) and c.value in _UNMET_KEYS
+                        for c in ast.walk(n.iter))):
+            t = n.target.elts[0] if isinstance(n.target, ast.Tuple) \
+                else n.target
+            if isinstance(t, ast.Name):
+                key_names.add(t.id)
+
+    def is_key(k: ast.AST) -> bool:
+        return ((isinstance(k, ast.Constant) and k.value in _UNMET_KEYS)
+                or (isinstance(k, ast.Name) and k.id in key_names))
+
+    returns: set[str] = set()
+    params: dict[str, set[str]] = {}
+
+    def listed(e: ast.AST, names: set[str]) -> bool:
+        if (isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute)
+                and e.func.attr == "get" and e.args and is_key(e.args[0])):
+            return True
+        if isinstance(e, ast.Subscript) and isinstance(e.ctx, ast.Load):
+            return is_key(e.slice)
+        if isinstance(e, ast.Name):
+            return e.id in names
+        if isinstance(e, ast.BoolOp):
+            return any(listed(v, names) for v in e.values)
+        if isinstance(e, ast.IfExp):
+            return listed(e.body, names) or listed(e.orelse, names)
+        if isinstance(e, ast.Tuple):
+            return any(listed(v, names) for v in e.elts)
+        if isinstance(e, ast.Await):
+            return listed(e.value, names)
+        if isinstance(e, ast.Call) and e.args and (
+                (isinstance(e.func, ast.Name) and e.func.id in _COPIES)
+                or (isinstance(e.func, ast.Attribute)
+                    and e.func.attr in ("copy", "deepcopy"))):
+            return listed(e.args[0], names)
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Name):
+            return e.func.id in returns
+        return False
+
+    def names_of(fn: ast.AST) -> set[str]:
+        names = set(params.get(fn.name, ()))
+        grew = True
+        while grew:
+            grew = False
+            for n in _own_nodes(fn):
+                if not isinstance(n, (ast.Assign, ast.AnnAssign)) \
+                        or n.value is None or not listed(n.value, names):
+                    continue
+                for t in (n.targets if isinstance(n, ast.Assign)
+                          else [n.target]):
+                    for x in ast.walk(t):
+                        if isinstance(x, ast.Name) and x.id not in names:
+                            names.add(x.id)
+                            grew = True
+        return names
+
+    def stores(fn: ast.AST) -> bool:
+        return any(
+            (isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Store)
+             and isinstance(n.slice, ast.Constant)
+             and n.slice.value in _UNMET_KEYS)
+            or (isinstance(n, ast.keyword) and n.arg in _UNMET_KEYS)
+            or (isinstance(n, ast.Dict) and any(
+                isinstance(k, ast.Constant) and k.value in _UNMET_KEYS
+                for k in n.keys))
+            for n in ast.walk(fn))
+
+    for _ in range(8):
+        before = (len(returns), sum(map(len, params.values())))
+        for name, fns in funcs.items():
+            for fn in fns:
+                names = names_of(fn)
+                for n in _own_nodes(fn):
+                    if (isinstance(n, ast.Return) and n.value is not None
+                            and name != "_unmet_item_ledger"
+                            and listed(n.value, names)):
+                        returns.add(name)
+                    if (isinstance(n, ast.Call)
+                            and isinstance(n.func, ast.Name)
+                            and n.func.id in funcs):
+                        callee = funcs[n.func.id][0]
+                        ps = [a.arg for a in callee.args.posonlyargs
+                              + callee.args.args]
+                        got = params.setdefault(callee.name, set())
+                        got |= {ps[k] for k, a in enumerate(n.args)
+                                if k < len(ps) and listed(a, names)}
+                        got |= {kw.arg for kw in n.keywords
+                                if kw.arg and listed(kw.value, names)}
+        if before == (len(returns), sum(map(len, params.values()))):
             break
-        reach |= more
-    readers = [fn.name for fn in fns if _says_unmet_items(fn)]
-    # The readers #1553 found: the guard reads them, whatever else joins.
-    assert {"_decide_outcome", "_redrive_log_skip",
-            "_run_delivery_redrive"} <= set(readers)
-    assert [n for n in readers if n not in reach] == []
+    out = []
+    for name, fns in funcs.items():
+        for fn in fns:
+            if name == "_unmet_item_ledger" or stores(fn):
+                continue
+            names = names_of(fn)
+            for n in _own_nodes(fn):
+                it = (n.iter if isinstance(n, (ast.For, ast.AsyncFor,
+                                               ast.comprehension))
+                      else n.args[0] if (isinstance(n, ast.Call)
+                                         and isinstance(n.func, ast.Name)
+                                         and n.func.id in _COUNTS
+                                         and n.args)
+                      else None)
+                if it is not None and listed(it, names):
+                    out.append((name, it.lineno))
+    return sorted(set(out), key=lambda x: x[1])
+
+
+def test_nothing_but_the_account_reads_the_verdict_s_unmet_entries():
+    """Structural over every reader (#1582): the delivery verdict's unmet
+    list is iterated or counted only by `_unmet_item_ledger` (and by the
+    steps that write the list) — every other reader takes the account's
+    items, so no second count, drive decision or parse of an entry's
+    sources can appear beside it (#1553, #1576)."""
+    assert _unmet_list_readers(LEERIE_PY.read_text()) == []
+
+
+def test_the_guard_finds_an_independent_count_however_the_list_reaches_it():
+    """The guard is live: a count of the list read directly, through a
+    helper that returns it, through a parameter, or beside a call of the
+    account, is each found; reading through the account is not."""
+    planted = '''
+def _unmet_item_ledger(unmet, rds):
+    return {"items": [u for u in unmet]}
+
+def _latest(gate):
+    for key, _w in (("unmet_final", 1), ("unmet_after", 2)):
+        if key in gate:
+            return list(gate.get(key) or []), "t"
+
+def direct(st):
+    return len(st.data["delivery_gate"].get("unmet_final") or [])
+
+def via_return(gate):
+    unmet, _tree = _latest(gate)
+    return sorted(u["item_index"] for u in unmet)
+
+def via_param(unmet):
+    return [u for u in unmet if u.get("by")]
+
+def caller(gate):
+    return via_param(gate["unmet_after"])
+
+def beside_the_account(gate):
+    _unmet_item_ledger(gate["unmet_final"], ())
+    return sum(1 for u in gate["unmet_final"])
+
+def through_the_account(gate):
+    return len(_unmet_item_ledger(gate["unmet_final"], ())["items"])
+
+def writer(gate, v):
+    gate["unmet_final"] = [u for u in gate["unmet_final"] if u != v]
+'''
+    assert [n for n, _l in _unmet_list_readers(planted)] == [
+        "direct", "via_return", "via_param", "beside_the_account"]
