@@ -18180,12 +18180,20 @@ base*, below), the whole lines a read is compared by (*Reads that split on
 unchanged lines are a reading of the task, asked once*, below). Those lines are the first run of whole lines whose text
 holds the quote, compared in the same normal form as the quote is
 verified in, looked for in the span the citation was found in (its cited
-lines and their slack, else the whole file); the quote's line is that
-run's first line. Never the start of the span searched: a span starts up
-to three lines above the cited start, or at the file's first line. A
-quote found nowhere stands on no line. Every reader that maps a citation
-to its lines takes them from this one rule, whatever the quote's length,
-its line count or its whitespace. Measured (#957): a judge cited lines
+lines and their slack), else at the quote's one place in the file; the
+quote's line is that run's first line. Never the start of the span
+searched: a span starts up to three lines above the cited start. A quote
+found nowhere stands on no line, and so does one that is not in its span
+and stands at several places in the file: the citation names none of
+them, and the first is a guess (a line like `return None` or `}` stands in
+many places, and the first of them is unrelated code — the rule §9 *A
+location is of one tree; on another it is where its code is* applies to a
+carried defect, #1483). Found in review of #1577 (#1586) and reproduced by
+a test: a re-drive part's cited number had drifted off its line and its
+quote stood twice; a commit edited the first copy, the whole-file search
+found that copy, and the part read as changed. Every reader that maps a
+citation to its lines takes them from this one rule, whatever the quote's
+length, its line count or its whitespace. Measured (#957): a judge cited lines
 13–15 of a run-written test file, quoting lines 14–15 of the case that
 fails on the base. The quote's normal form has no line breaks, so its
 "first line" was the whole quote, which no single line holds, and the
@@ -22534,8 +22542,29 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    `pass` on the commit and did not pass on the group's start (a start with
    no verdict is no evidence that it passed, so the probe stays a side); or
    its handed unmet parts whose cited lines the commit changed — each
-   citation's quote located on the start and a changed run of the commit's
-   diff over those lines. A probe that already passed on the start is no
+   citation's quote located on the start (*A citation stands on the lines
+   its quote starts on*), a changed run of the commit's diff over those
+   lines, and the code on them changed in its executable form: the file's
+   tokens, each with the grammar nodes enclosing it, compared by the same
+   parse that reads a comment-only test change (*A change to a test's
+   comments alone is no change to the test, when its runner agrees*), with
+   comments and whitespace between tokens set aside — no table of
+   languages, and a language whose layout is its structure reads a
+   re-indent that moves a line into or out of a block as a change, since
+   the nodes enclosing its tokens change. A stretch between two tokens
+   that holds more than whitespace and comments is code, compared by its
+   bytes but its comments, exactly as the comment-only reading refuses it:
+   a grammar may leave a string's contents or its quote marks to no token,
+   and an edit there is an edit of the value (found in review of #1601: a
+   string edit in Dart, Zig, YAML or TOML, and Kotlin's `"a\\b"` made
+   `"""a\\b"""`, read as no change). A file no grammar reads cleanly
+   is read by its lines: nothing says its whitespace is not code.
+   Found in review of #1577 (#1586) and reproduced by a test: a swing whose
+   only edit to its target re-spaced it read as having changed it, and was
+   kept and spent with no attempt at the change — the no-change swing of
+   #1577 under another shape; read as unchanged but settled as tried, it
+   would have been spent all the same. A probe that already passed on the
+   start is no
    side: the start itself held it beside the pinned case, so no judge is
    asked whether both can hold, no contest and no withdrawal rests on it,
    and no swing is keyed to it. An item the commit changed only through its
@@ -22550,8 +22579,12 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    record, shown whole wherever the item goes*). A swing is kept only when
    what it was told to change changed on the tree it leaves — the probe
    passes there, and each changed part's cited lines changed over the
-   group's commit — with no pinned case broken. A swing that leaves the tree
-   as it was is no attempt: it is finished (its turn is taken, rule 3, so
+   group's commit — with no pinned case broken. A swing that leaves what it
+   was told to change as it was is no attempt — the tree as it was, or, for
+   a swing told only to change lines, the code on none of them changed in
+   its executable form (a reformat of them, an edit of a copy of their code
+   elsewhere, a change to other code): it is finished (its turn is taken,
+   rule 3, so
    the item is back on the normal path and never waits on it) but spends
    nothing — a later break gets a swing for the same cases when it is told
    something else to change. Measured (#1577, one run of a TypeScript

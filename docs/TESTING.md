@@ -15345,6 +15345,39 @@ fails it (the guard not shown), and settling a no-change swing as any other
 fails it and the pure test (`not_kept`).
 `tests/test_round_ledger_names_every_target.py` reads a kept group's swing
 `pass` only when its probe passes on the commit, `fail` otherwise.
+`tests/test_cite_changed_executable_form.py` (#1586; DESIGN §8 *A citation
+stands on the lines its quote starts on*, *A break is blamed on what the
+commit changed*) pins the one quote locator and the executable-form reading
+of a cited change. Pure: `_quote_span` places a quote outside its cited
+lines only at its one place, never the first of several, and
+`_quote_placed` reads the same rule (`"several"`), and so does
+`_finding_code_text` for a finding with no typed lines; `_tokens_changed`
+reads the span alone. Real git: a drifted citation of a duplicated quote is
+`drift` and `_cite_whole_lines` gives none (one copy: its lines); on a
+JavaScript file a re-indent, re-spacing and comment on the cited guard is
+no change while a rewrite or removal is; an edit of the first copy of a
+duplicated quote is no change to a citation of the second, nor to one whose
+number drifted off both; a Python line moved out of its block by
+indentation is a change, re-spacing within it none; a file no grammar reads
+is read by its lines; and a stretch between tokens holding more than
+whitespace and comments is code — a string edit in Dart, YAML and TOML
+(each grammar leaves the string's contents to no token) is a change, their
+re-spacing and a YAML comment none, and Kotlin's escaped string made raw
+(its quote marks in gaps) is a change, each quote gap an entry at its own
+offsets (found in review of #1601: these 4 tests fail on dc7e0abf2, the
+commit before the gap entries, every edit read as no change). The World test drives the real
+`_run_delivery_redrive` (only `claude_p` and `_contradiction_verdict`
+stubbed): round 1 removes the ruled guard and breaks the pinned case, round
+2's swing commits a re-spacing of the guard alone — settled `no_change`,
+unspent, not kept, `keep_both_unchanged` its key. On origin/main 13 of its 14
+tests fail (the swing reads `kept`; the reformat, the copy and the drifted
+duplicate read changed or located, a finding's duplicated quote names its
+first copy, the string tests find no `_executable_tokens`). Mutations each fail a test: dropping
+`_quote_span`'s one-place rule (4), returning changed on any overlapping
+line run (3), settling `no_change` on the group's tree alone (1), and
+`drift` searching the whole file (1), and dropping the gap entries (4). The
+parser tests skip without
+tree-sitter (`needs_parser`).
 `tests/test_keep_both_redrive.py::test_a_sibling_group_never_contests_an_item_before_its_swing`
 drives the real `_run_delivery_redrive` with two subtasks claiming item 0 in
 different files, so each round has two groups (DESIGN §8 *A keep-both swing
