@@ -96960,7 +96960,10 @@ def _defect_words(d: dict) -> str:
 def _fill_group_anchors(row: dict, locations: Iterable[dict]) -> dict:
     """A restatement group's one row (its first member's) with each typed
     anchor it lacks taken from the first of the other members that has it:
-    a `file` with its lines, a required `item`, the defect `contract` — and
+    a `file` with its lines (a row with a file and no line, the lines and
+    code of the first member in that file that cites lines: DESIGN §8 *A
+    commit range wrote what its net change wrote*; #1598), a required
+    `item`, the defect `contract` — and
     with every other member's words (`_defect_words`, and those a member
     row already carries) in `member_claims`, so a question later asked of
     the row asks of everything the group reported (#1376). The row then
@@ -96974,7 +96977,13 @@ def _fill_group_anchors(row: dict, locations: Iterable[dict]) -> dict:
             if c and c != own and c not in claims:
                 claims.append(c)
         path = str(loc.get("file") or "").strip()
-        if path and not str(out.get("file") or "").strip():
+        # A row at no line of its file takes the lines a member cites in
+        # that same file: its file is only where it was reported (#1598).
+        lineless = (type(out.get("line")) is not int
+                    and type(loc.get("line")) is int
+                    and _defect_location(loc)[0]
+                    == _defect_location(out)[0])
+        if path and (lineless or not str(out.get("file") or "").strip()):
             out["file"] = path
             for k in ("line", "line_end", "quote"):
                 out.pop(k, None)
@@ -102667,13 +102676,15 @@ def _redrive_location_owners(staging: Path, rec: dict,
     return [sid for sid in subfiles if sid in out]
 
 
-def _blamed_commits(git_args: list[str], rev: str, path: str, lo: int,
-                    hi: int) -> set[str]:
-    """The commits that wrote lines `lo`-`hi` of `path` at `rev`: git
-    blame's porcelain headers, in the repository `git_args` names. Empty
-    when git names none (no such file or lines at `rev`)."""
+def _blamed_commits(git_args: list[str], rev: str, path: str,
+                    lo: int | None, hi: int | None) -> set[str]:
+    """The commits that wrote lines `lo`-`hi` of `path` at `rev` — every
+    line of it when `lo` is None: git blame's porcelain headers, in the
+    repository `git_args` names. Empty when git names none (no such file or
+    lines at `rev`, or an empty file)."""
     r = subprocess.run(["git", *git_args, "--literal-pathspecs", "blame",
-                        "-L", f"{lo},{hi}", "--porcelain", rev, "--", path],
+                        *(["-L", f"{lo},{hi}"] if lo is not None else []),
+                        "--porcelain", rev, "--", path],
                        capture_output=True, check=False)
     if r.returncode != 0:
         return set()
@@ -115507,6 +115518,31 @@ def _redrive_defect_attempts(rec: dict, key: str) -> list[dict]:
     return out
 
 
+def _redrive_attributed_groups(rec: dict,
+                               commit: str) -> list[tuple[int, int, dict]]:
+    """The re-drive groups who wrote what is read on `commit`, the commit a
+    judgment judged (`_redrive_defect_introduced_by`,
+    `_redrive_changed_path`): `(round, group, entry)` for every kept group
+    (`_redrive_kept_groups`), then the group in flight (`in_flight` with its
+    `drive` or `verdict`) as an entry of its record's with `pre_sha` its
+    start, `post_sha` `commit`, `in_round` true and `defects_driven` its
+    drive's handed `solution_defect` keys — none when it starts at
+    `commit`."""
+    groups = list(_redrive_kept_groups(rec))
+    fl = rec.get("in_flight")
+    if (isinstance(fl, dict) and fl.get("pre_sha")
+            and fl["pre_sha"] != commit
+            and isinstance(fl.get("drive") or fl.get("verdict"), dict)):
+        r_, g_ = int(fl.get("round") or 0), int(fl.get("group") or 0)
+        live = (fl.get("drive") or fl["verdict"])["live"]
+        groups.append((r_, g_, {
+            **_redrive_group_entry(rec, r_, g_), "pre_sha": fl["pre_sha"],
+            "post_sha": commit, "in_round": True,
+            "defects_driven": [n["key"] for n in live
+                               if n.get("kind") == "solution_defect"]}))
+    return groups
+
+
 def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
                                    commit: str) -> list[dict]:
     """The kept re-drive groups whose commits wrote solution defect `row` on
@@ -115534,20 +115570,8 @@ def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
     #1121)."""
     git_args = _git_at(_run_repo(st))
     cleared = rec.get("defects_cleared") or {}
-    groups = list(_redrive_kept_groups(rec))
-    fl = rec.get("in_flight")
-    if (isinstance(fl, dict) and fl.get("pre_sha")
-            and fl["pre_sha"] != commit
-            and isinstance(fl.get("drive") or fl.get("verdict"), dict)):
-        r_, g_ = int(fl.get("round") or 0), int(fl.get("group") or 0)
-        live = (fl.get("drive") or fl["verdict"])["live"]
-        groups.append((r_, g_, {
-            **_redrive_group_entry(rec, r_, g_), "pre_sha": fl["pre_sha"],
-            "post_sha": commit, "in_round": True,
-            "defects_driven": [n["key"] for n in live
-                               if n.get("kind") == "solution_defect"]}))
     out: list[dict] = []
-    for rnd, gi, ge in groups:
+    for rnd, gi, ge in _redrive_attributed_groups(rec, commit):
         if not _range_wrote_defect(git_args, commit, row, ge["pre_sha"],
                                    ge["post_sha"]):
             continue
@@ -115566,6 +115590,21 @@ def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
     return out
 
 
+def _redrive_changed_path(st: "State", rec: dict, commit: str,
+                          path: str) -> bool:
+    """Whether the net change of a re-drive group read on `commit`
+    (`_redrive_attributed_groups`, the groups attribution reads) touched
+    `path` in the run's own repository: a row at no line of that file that
+    no group wrote whole is one leerie cannot attribute
+    (`_redecision_introduced_by`; #1598)."""
+    git_args = _git_at(_run_repo(st))
+    return any(subprocess.run(
+        ["git", *git_args, "--literal-pathspecs", "diff", "--quiet",
+         "--no-ext-diff", ge["pre_sha"], ge["post_sha"], "--", path],
+        capture_output=True, check=False).returncode == 1
+        for _r, _g, ge in _redrive_attributed_groups(rec, commit))
+
+
 def _redecision_introduced_by(st: "State", rec: dict, rows: list[dict],
                               standing: set[str], commit: str
                               ) -> dict[str, list[dict] | str]:
@@ -115575,15 +115614,18 @@ def _redecision_introduced_by(st: "State", rec: dict, rows: list[dict],
     DESIGN §8 rule 1 *A defect a kept fix wrote is handed with that fix*;
     #980), and returned as the re-decision's `introduced_by`: `{round,
     group, keep_items}` per group, or `"unlocated"` for a row with no typed
-    path at all — "no group wrote it" and "leerie cannot tell" stay apart
-    (#1176)."""
+    path at all, or at no line of a file and with no cause path, that no
+    group wrote whole in a file a group's net change touched
+    (`_redrive_changed_path`) — "no group wrote it" and "leerie cannot
+    tell" stay apart (#1176, #1598)."""
     out: dict[str, list[dict] | str] = {}
     introduced: dict[str, list[dict]] = {}
     for d in rows:
         k = _solution_defect_key(d)
         if k in standing:
             continue
-        if not _defect_location(d)[0] and not _defect_cause_paths(d):
+        path, lo, _hi = _defect_location(d)
+        if not path and not _defect_cause_paths(d):
             out[k] = "unlocated"
             continue
         made = _redrive_defect_introduced_by(st, rec, d, commit)
@@ -115591,6 +115633,11 @@ def _redecision_introduced_by(st: "State", rec: dict, rows: list[dict],
             introduced[k] = made
             out[k] = [{"round": a["round"], "group": a["group"],
                        "keep_items": a["keep_items"]} for a in made]
+        elif (lo is None and not _typed_cause_paths(d)
+              and _redrive_changed_path(st, rec, commit, path)):
+            # At no line of a file a group changed in part: which group
+            # wrote it leerie cannot tell (#1598).
+            out[k] = "unlocated"
 
     @_on_loop
     def recorded() -> None:
@@ -126127,10 +126174,12 @@ def _typed_cause_paths(d: dict) -> list[str]:
 
 
 def _defect_cause_paths(d: dict) -> list[str]:
-    """The paths whose every change is a change of solution defect `d`
-    (DESIGN §8 *Delivery re-drive* rule 1; #1176): its typed `cause_paths`,
-    and its `file` when it has no line — then the whole file is where it
-    is."""
+    """The whole files solution defect `d` is in, as far as its typed
+    location says (DESIGN §8 *Delivery re-drive* rule 1; #1176): its typed
+    `cause_paths`, and its `file` when it has no line — then the whole file
+    is where it is, the span a conflict over it stops. Who wrote it reads
+    the two apart (`_range_wrote_defect`; #1598): a cause path is a cause,
+    a file of no line only where it is."""
     path, lo, _hi = _defect_location(d)
     return list(dict.fromkeys(
         [*_typed_cause_paths(d), *([path] if path and lo is None else [])]))
@@ -126144,7 +126193,8 @@ def _defect_spans(git_args: list[str], rev: str,
     file — for each of its `_defect_cause_paths` (unplaced at `rev`, its
     file is one). Read from typed paths, lines and code only, never from its
     words (DESIGN §9 *A defect's location is typed*): who wrote it
-    (`_range_wrote_defect`) and which handed defect it is
+    (`_range_wrote_defect`, which reads a whole-file span that is no cause
+    path as its whole file, #1598) and which handed defect it is
     (`_own_defects_located`; DESIGN §8 *Already handed back is a location,
     not a wording*) are read from it."""
     if _defect_quoted(d):
@@ -126200,29 +126250,36 @@ def _range_wrote_defect(git_args: list[str], rev: str, d: dict, pre: str,
     """Whether the commit range `pre..post` wrote solution defect `d` as it
     is at `rev` (DESIGN §8 *Delivery re-drive* rule 1 *A defect a kept fix
     wrote is handed with that fix*, *A commit range wrote what its net
-    change wrote*; #980, #1121, #1176, #1565), in the repository `git_args`
-    names: one of its typed lines is a line the range's net change wrote
-    that still stands at `rev` (blame over `_net_change_commit`), or the
-    net change touched one of its `_defect_cause_paths`. Judged on the net
-    change, never per commit: a commit that reformats a file and a later
-    one that puts it back wrote none of its lines. Read from typed paths
-    only, never from its words; false when it has none. Its lines are where
-    its code is at `rev` (`_defect_on`; #1483): unplaced there, its file is
-    where it is (`_defect_cause_paths`)."""
-    spans = _defect_spans(git_args, rev, d)
+    change wrote*; #980, #1121, #1176, #1565, #1598), in the repository
+    `git_args` names, judged on the net change (`_net_change_commit`),
+    never per commit: one of its typed lines is a line the net change wrote
+    that still stands at `rev`; or the net change touched one of its typed
+    `cause_paths` (`_typed_cause_paths`: the judgment's claim that the
+    path's content is the cause); or, at no line at `rev` (no typed lines,
+    or its code not placed there, `_defect_on`; #1483), the net change
+    wrote every line of its file as `rev` has it — a change of some lines
+    of the file says nothing of where in it the defect is, so a defect
+    present and unchanged on `pre` is never the range's. Read from typed
+    paths only, never from its words; false when it has none."""
+    causes = set(_typed_cause_paths(d))
     net: tuple[str, str] | None = None
-    for path, lo, hi in spans:
-        if lo is None:
+    for path, lo, hi in _defect_spans(git_args, rev, d):
+        if lo is None and path in causes:
             continue
         net = net or _net_change_commit(git_args, pre, post, rev)
-        if net and net[0] in _blamed_commits(git_args, net[1], path, lo,
-                                             max(lo, hi)):
+        if net is None:
+            continue
+        # Bounded at `pre`: a line the net change did not write is blamed
+        # on that boundary, never traced through the file's history.
+        blamed = _blamed_commits(git_args, f"{pre}..{net[1]}", path, lo,
+                                 None if lo is None else max(lo, hi))
+        if (net[0] in blamed if lo is not None else blamed == {net[0]}):
             return True
     return any(
         subprocess.run(["git", *git_args, "--literal-pathspecs", "diff",
                         "--quiet", "--no-ext-diff", pre, post, "--", p],
                        capture_output=True, check=False).returncode == 1
-        for p, lo, _hi in spans if lo is None)
+        for p in causes)
 
 
 def _blob_at(st: "State", rev: str, path: str) -> str | None:

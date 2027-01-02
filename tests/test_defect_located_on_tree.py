@@ -362,7 +362,10 @@ def test_code_moved_to_another_file_is_unplaced_never_gone(
     """The function moves to b.py and a.py is deleted: the row is at no
     line (its file is not on that tree), never placed on other code; a
     `holds` quoting the moved code in b.py is an answer — the defect stays
-    — and blame reads its whole file, the commit that removed it."""
+    — and, at no line of a file the judged tree lacks, nothing says where it
+    is: removing the file is no line the range wrote that the defect stands
+    on, so the range is not its writer (a whole-file match is never enough;
+    DESIGN §8 *A commit range wrote what its net change wrote*, #1598)."""
     moved = _write(repeated.repo, {A: None, "b.py": "\n".join(CHANGED)
                                    + "\n"}, "moves it", "mover")
     [at] = leerie._rows_on(repeated.st, [repeated.row], moved)
@@ -371,7 +374,7 @@ def test_code_moved_to_another_file_is_unplaced_never_gone(
     assert leerie._standing_defect_holds_verified(
         repeated.st, repeated.row, good, 0, moved)
     assert leerie._range_wrote_defect(repeated.git, moved, repeated.row,
-                                      repeated.c, moved) is True
+                                      repeated.c, moved) is False
 
 
 def test_deleted_lines_are_unplaced_never_put_on_identical_text(
