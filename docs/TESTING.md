@@ -14864,24 +14864,57 @@ note's `run_case` decided `keep_what_it_asserts` cites the case's lines, the
 round loosens the assertion inside them, and `_commit_breaches_of_head`
 returns no `added_test_breach` (the located licence passes it) but
 `kept_case_breach` `changed` (failed on the run's start in the found form,
-passed in the loosened one), with the re-ask part naming the case; on main
-the breaches were `{}`. `test_a_form_only_change_is_kept` (no breach, the
-read on record), `test_a_renamed_kept_case_is_a_breach` (`changed` and
-`lost`), `test_a_case_decided_yes_is_not_held`,
+passed in the loosened one, `changed_on` naming that tree), with the re-ask
+part naming the case; on main the breaches were `{}`.
+`test_a_form_only_change_is_kept` (no breach, the read on record),
+`test_a_renamed_kept_case_is_a_breach` (`lost` only: the renamed form passes
+no case of that name anywhere, so it asserts no less),
+`test_a_case_decided_yes_is_not_held`,
 `test_the_read_is_made_once_per_commit`; the follow-up's kept cases:
 `test_a_follow_up_kept_case_must_be_reported_passed`,
 `test_a_follow_up_that_loosens_a_kept_case_is_void`,
 `test_a_void_or_uncommitted_follow_up_keeps_nothing`; then
 `test_an_unchanged_file_is_not_read`,
 `test_no_tests_command_is_a_typed_no_verdict` (void, no re-ask part,
-`unchecked_existing_test`), `test_the_rollback_names_each_case_and_why`, and
-`test_same_cases_on_another_commit_compares_only_the_named_cases`
-(`_same_cases_verdicts(at=, cases=)`). The IDs are the round's commit's
-(the file on disk); on the run's start the file is placed and pytest names
-it by its module, so the named cases are matched by `_case_title`.
-Mutation: with the read dropped from `_commit_breaches_of_head`, three fail;
-with named cases matched by their whole ID instead of `_case_title`, four
-fail (the loosening reads as unchanged).
+`unchecked_existing_test`), `test_the_rollback_names_each_case_and_why`.
+The IDs are the round's commit's (the file on disk); on another tree the
+file is placed and pytest names it by its module, so the named cases are
+matched by `_case_title`.
+
+Issue #1590 (the evidence that tells a weakening apart; the read is one-way
+over `_redrive_kept_case_trees`):
+`test_a_dropped_assertion_that_still_fails_on_the_start_is_caught` — a fix
+in two files and a case asserting both; the round drops the second
+assertion, so both forms fail on the run's start; on the round's start with
+`mul.py` put back as the run's start had it the found form fails and the
+round's passes (`changed_on` names that tree).
+`test_a_file_that_does_not_load_on_the_start_is_read_where_it_loads` — the
+file imports a module the fix added, so neither form loads on the run's
+start; the loosening is caught on the round's start with `calc.py` put
+back. `test_a_case_with_a_verdict_on_no_tree_is_unproven` — the file loads
+nowhere it is evidence (the found form fails on the round's start, so no
+partly reverted tree is read): void with `unmeasured: {reason:
+no_case_verdict}`, no re-ask part, `unchecked_existing_test`.
+`test_an_import_moved_into_the_case_is_kept` — the other direction: the
+round's form fails the case on the run's start where the found form's file
+did not load; main read that as a change.
+`test_a_timeout_is_recorded_timed_out_with_its_budget` — a run that hits
+its budget (stubbed at `_capture_failing_test_ids`, whose typed `why` is
+the boundary; no verdict rests on the host's speed) is `unmeasured:
+{reason: timed_out, budget_sec}`, never `no_runner_verdict`. On
+`origin/main` 9 of the file's 16 tests fail: those five, and four whose
+record gained `changed_on`, the new rollback wording, or (renamed) lost its
+two-way `changed`.
+Mutations (each on the branch's code, this file alone): no partly reverted
+tree read fails 3 (the dropped assertion, the file that does not load on
+the start, and the import moved into the case, which then has a verdict
+nowhere); an unproven case not voided fails 1; the typed `why` replaced by
+`no_runner_verdict` fails 1; the two-way comparison restored fails 2 (the
+renamed case and the import moved into the case). One run of that mutation
+also failed the dropped assertion, from a stale bytecode cache a kept tree
+carried over a move (#1593), which is why the new tests' fixed forms differ
+in size from their start forms. From #1563: with the read dropped from `_commit_breaches_of_head`,
+three fail.
 
 ## Run-written is decided per case, not per file
 

@@ -22257,28 +22257,53 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    lines and every other check passes it, because the loosening is what
    makes them pass (#1563, found reviewing #1562). So whether it kept what
    the case asserts is measured, the same way for every such licence, from
-   the runner's report and never from the test's source: on the run's own
-   start — the tree before the run's fix, where the held-out sets are
-   validated (`_validity_tree`) — the case's file in the form the round
-   found and in the form it leaves, each placed in a held-out sandbox (a
-   JS snapshot with it), must report the case, by the same ID, with the
-   same outcome (`_same_cases_verdicts` over that tree). An assertion the
-   start fails that the round's form passes there asserts less; a case
-   neither form reports there cannot be told apart by it. And on the
+   the runner's report and never from the test's source. A form asserts
+   less than another when it passes a case on a tree where the other fails
+   it, so the round's form must pass no kept case on a tree where the form
+   the round found fails it. The comparison runs one way: a form that fails
+   where the found one passed, or where the found one gave no verdict,
+   asserts no less (a module import moved into the case's body turns the
+   file's load error into a failed case, and that is kept). It is made on
+   every tree where the found form's outcome is a verdict about the
+   behaviour rather than about its own form — each run of one file in a
+   held-out sandbox, the two forms placed there in turn (a JS snapshot
+   with its file):
+   - the run's own start — the tree before the run's fix, where the
+     held-out sets are validated (`_validity_tree`);
+   - when the found form passes the case on the round's start, which shows
+     its form fits that tree: the round's start with each part of the
+     run's fix put back as the run's own start had it — each path the run
+     changed between them that is not a test file and whose reach
+     (`_change_reach`) takes in the case's file or is unknown, removed
+     where the start had none. A fix partly reverted is where an
+     assertion the round dropped beside one it kept, or loosened to what
+     part of the fix already gives, passes while the found form fails: a
+     weakening that still fails on the run's start is caught here.
+   The round's own commit is never such a tree: the found form fails there
+   by construction — its failure is what licensed the change. A tree where
+   the found form reports no verdict for the case (its file does not load,
+   or the runner collects no such case) is no evidence about it, never an
+   agreement: a case the found form reports on none of these trees is
+   unproven (`no_case_verdict`), so the change is not kept. A run that
+   gives no report is unmeasured with its typed reason — a timeout is
+   `timed_out` with its budget (§9 *A timeout is no verdict*). And on the
    round's commit the case must still be reported by its ID — a case a
    follow-up kept must be reported passed, the follow-up being for that.
    A case whose file the round did not change is not read. A round that
    breaks it is given back once like any breach of its own commit, then
    rolled back; read again on the commit the group ends on (the follow-up's,
-   the comment restore's), it voids the group; a read with no verdict
-   proves nothing, so the change is not kept (`_redrive_kept_case_read`).
-   Measured on a saved round of a TypeScript run whose follow-up changed
-   the inputs of four kept cases: both forms of the two cases whose file
-   loads on the start gave the same outcomes there (the follow-up's form
-   change stands), and the same case with its loop emptied passed there
-   while both real forms failed (it is caught); the other two files import
-   a module the run added, so the start cannot tell their forms apart, and
-   only the ID on the round's commit holds them.
+   the comment restore's), it voids the group; a read with no verdict, or
+   an unproven case, proves nothing, so the change is not kept and the
+   worker is not asked (`_redrive_kept_case_read`). Until #1590 the read was
+   one tree and two-way — the same outcome on the run's start — so a
+   loosening that still failed there passed, a file that failed to load
+   there in both forms read as the same, and a form change that failed
+   where the found form had loaded nothing read as a change. Its limit
+   stands where outcomes cannot reach: a case the found form passes on
+   every such tree — behaviour the run's start already had — is held only
+   by its ID on the round's commit, and a loosening that accepts exactly
+   what the round's own change does, and nothing a partly reverted fix
+   does, passes.
    A probe or held-out set side has its own reconciliation: the
    contradiction judge decides whether both can hold, and a
    `both_can_hold` schedules a keep-both swing told to keep the run's case.

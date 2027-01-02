@@ -9520,7 +9520,7 @@ against the task before anything restores it*; rows below).
 | `_comment_only_in_place(path, before, after)` | Whether two blobs differ in comments alone with no token moved (DESIGN §8 *A change to a source file's comments alone, with nothing moved, reaches none of its importers when the file's own tests agree*, #948): `_comment_only_change`, and, unless the blobs are equal, every gap but the last (`_executable_form`'s, after the last token, which moves nothing) equal bytes or the same line breaks in the same order (`_LINE_BREAK_RE`: `\r\n` one break, then each of `_LINE_BREAK_BYTES`) and the same byte length after the last (`_gap_place`; the whole length when it has none), so every token keeps its line and byte column. Raw bytes. When a path's importers are skipped, `_change_reach` logs `  change reach: <path> changed in comments alone, nothing moved, and its <n> own test(s) agree — its importers keep their results`. |
 | `_comment_only_files(repo, pre_sha, post_sha, globs=None)` | The paths `git diff --name-status --no-renames pre_sha post_sha` marks `M` that are `_base_form_case` with a suffix outside `_BASE_FORM_NO_REPORT_EXT` and whose `_git_blob_bytes` at the two revisions are `_comment_only_change`; sorted. |
 | `_comment_only_verdicts(st, caps, staging, pre_sha, post_sha, *, label, log_path, only=None)` | `_same_cases_verdicts` over `_comment_only_files(_run_repo(st), pre_sha, post_sha)` (just the paths in `only`, when given). |
-| `_same_cases_verdicts(st, caps, staging, pre_sha, post_sha, files, *, label, log_path, at=None, cases=None)` | `{path: True \| False \| None}` over `files`. On the round's commit (`at` None): per file, its `pre_sha` form (and its snapshot's) placed over its own (`_base_form_place(base=pre_sha, trees=[after])`, its `removed` passed) and run, then its own form run. On commit `at` (`_validity_tree(st, caps, at)`, released after): its `pre_sha` form, then its `post_sha` form, each placed so (`trees=[at]`). Each run is `_capture_failing_test_ids(files=[f], serial=True)` with the `worker_timeout_sec` budget; `True` when both `cases` are equal (IDs and outcomes; with `cases`, only those cases, each matched by `_case_title`, since a runner may name a placed file otherwise than one on disk; two runs each collecting no case of the file agree, DESIGN §9 *A clean run's report is the runner's answer about what it collects*), `False` when they differ, `None` when either run gives no report. A file `_base_form_place` reports in `taken` (its path, or its snapshot's, is no plain file at the tree's commit, so its form is never written through it) is not run and stays `None`; every file is `None` when no test command or scoped form resolves, when `at` is None and staging's HEAD is not `post_sha`, or when `_validity_tree` raises `AcceptanceTreeError`. |
+| `_same_cases_verdicts(st, caps, staging, pre_sha, post_sha, files, *, label, log_path)` | `{path: True | False | None}` over `files`: per file, its `pre_sha` form (and its snapshot's) placed over its own (`_base_form_place(base=pre_sha, trees=[after])`, its `removed` passed) and run, then its own form run, each `_capture_failing_test_ids(files=[f], serial=True)` with the `worker_timeout_sec` budget; `True` when both `cases` are equal (IDs and outcomes; two runs each collecting no case of the file agree, DESIGN §9 *A clean run's report is the runner's answer about what it collects*), `False` when they differ, `None` when either run gives no report. A file `_base_form_place` reports in `taken` (its path, or its snapshot's, is no plain file at `post_sha`, so its form is never written through it) is not run and stays `None`; every file is `None` when no test command or scoped form resolves or staging's HEAD is not `post_sha`. |
 | `_layout_only_change(path, before, after)` | Whether two blobs differ in layout alone (DESIGN §8 *No re-drive round changes a test the run added*, #700): False when either is None; True when they are equal bytes; else both `_layout_form`s not None and equal. `_layout_root(path, source)`: the tree-sitter root by `tree_sitter_language_pack.detect_language(path)`, None when no grammar knows the path or the parse has an error. `_layout_leaf(n, text, edge)`: whether a leaf is layout, as below. `_layout_leaves(path, source)`: None when `_layout_root` is; else every leaf in source order that is not `_layout_leaf`, as `(type, bytes, start_line, end_line)` (1-based), walked without recursion (#1409). `_layout_form(path, source)`: None when `_layout_root` is; else the parse tree as nested tuples, each node `("node", type, children)` with its children sorted (their order not compared), each leaf `("tok", type, bytes)` (comments included, exact bytes) — but an anonymous leaf whose bytes are all `_LAYOUT_SEPARATOR_BYTES` (`,` `;` `'` `"` `` ` ``), or a non-empty leaf whose bytes are all `_LAYOUT_QUOTE_BYTES` (`'` `"` `` ` ``) that is the first or last of its parent's two or more children (a string's delimiters, which a grammar may name), is dropped. Whitespace is no token. Built without recursion. |
 | `_redrive_ci_test_licence(repo, pre_sha, post_sha, notes, globs=None)` | The test files a red merge check's diagnostics, handed to the group, name and whose change is layout only, sorted (DESIGN §8 *No re-drive round changes a test the run added*, #700): over every `ci_check` note, each `diagnostics` key's file (`"file\ttext"`, before the tab) under the note's `cwd` (as `_redrive_ci_files` reads it); each such path that `git diff --name-status --no-renames pre_sha post_sha` reports `M`, that is a test-case file whose runner reports (`_base_form_case(globs)`, suffix outside `_BASE_FORM_NO_REPORT_EXT`) and whose blobs satisfy `_layout_only_change`. Paths and blobs only, every language; its caller licenses only those `_same_cases_verdicts` returns `True` for. |
 | `_redrive_unclosable_files(repo, base, head, located, handed, globs=None)` | The run-added test files a note is settled on at a group's start `head`, sorted; `[]` when it is not (DESIGN §8 *A red check no kept change can close is handed once, then settled*, #958, #1409): `located` (`{unit: file}`) is not empty, every unit is in `handed`, and every file is `_is_test_file(globs)`, absent at `base` and present at `head` (`_redrive_exists_at`). Paths and keys only, every language. |
@@ -17712,29 +17712,58 @@ stage of the group can license, keyed by the group-record field
   `run_test_change`) has `post_sha` and no `void`, each of its
   `kept_cases` `{case: file}` as `(file, True)`. Pure.
 - `async _redrive_kept_case_read(st, caps, staging, pre_sha, head, kept, *,
-  label, log_path) -> dict` — `{void, changed[], lost[], unmeasured?}`.
-  Reads only the cases of `kept` whose file, or its
-  `_base_form_snapshot`, differs between `pre_sha` and `head`
-  (`_git_blob_bytes`); none: `{void: False, changed: [], lost: []}`. No
-  `_acceptance_own_start`, or no tests command or scoped form:
-  `void` with `unmeasured: {reason: no_own_start | no_scoped_tests_command}`.
-  Else `_same_cases_verdicts(st, caps, staging, pre_sha, head, files,
-  at=<own start>, cases=<read ids>)` and one
-  `_capture_failing_test_ids(staging, tests, files=files, serial=True,
-  why=why)` on `head` (`worker_timeout_sec`); that run giving no report
-  (`unmeasured: why`) or any file `None` (`unmeasured: {reason:
-  no_runner_verdict}`) is `void`. Else `changed` is every read case whose
-  file's verdict is `False`, `lost` every read case its `head` report does
-  not name, or, `passing`, does not record `passed`; `void` when either is
-  non-empty. The verdict reads it as its `kept_case` step on the group's
-  final `post_sha` over `_redrive_kept_cases(gnotes, ge["run_test_change"])`
-  (beside the escalation `gate` step), setting `ge["kept_case_breach"]` and
-  voiding the group when `void`. `_redrive_rollback_why` names it
+  label, log_path) -> dict` — `{void, changed[], lost[], changed_on?,
+  unmeasured?}` (DESIGN §8 *A case the task keeps asserts, after a round,
+  what it asserted before*; #1563, #1590). Reads only the cases of `kept`
+  whose file, or its `_base_form_snapshot`, differs between `pre_sha` and
+  `head` (`_git_blob_bytes`); none: `{void: False, changed: [], lost: []}`.
+  No `_acceptance_own_start`, or no tests command or scoped form: `void`
+  with `unmeasured: {reason: no_own_start | no_scoped_tests_command}`.
+  Else one `_capture_failing_test_ids(staging, tests, files=files,
+  serial=True, why=why)` on `head` (`worker_timeout_sec`), then per file
+  the trees of `_redrive_kept_case_trees` (under `contextlib.aclosing`),
+  every run through `_capture_failing_test_ids(files=[f], serial=True,
+  replace=, remove=, why=why)`, its cases keyed by `_case_title` and kept
+  only as `passed`/`failed`. On each tree a read case the found form
+  reports `failed` is run in the round's form there, and one it reports
+  `passed` is `changed`, the tree's description in `changed_on[case]`
+  (the first such tree). `lost` is every read case the `head` report does
+  not name, or, `passing`, does not record `passed`. A read case the
+  found form reports on no tree is unproven: `unmeasured: {reason:
+  no_case_verdict, cases[]}`. Any run giving no report stops the read
+  (`_KeptCaseUnmeasured`) with `unmeasured: <its why>` (`timed_out` with
+  `budget_sec`, `forbidden_by_task`, `no_runner_verdict`); an
+  `AcceptanceTreeError` from a tree with `unmeasured: {reason:
+  no_measurement_tree, error}` (at most 300 characters). `void` when
+  `changed`, `lost` or `unmeasured`. The verdict reads it as its
+  `kept_case` step on the group's final `post_sha` over
+  `_redrive_kept_cases(gnotes, ge["run_test_change"])` (beside the
+  escalation `gate` step), setting `ge["kept_case_breach"]` and voiding
+  the group when `void`. `_redrive_rollback_why` names it
   `broke_existing_test` ("it changed what a test case this run wrote and
-  the task keeps asserts: <case> (reads otherwise on the run's start); <case>
-  (not reported as kept on its commit)") for `changed`/`lost`, else
-  `unchecked_existing_test` ("… gave no verdict (<reason>)") for
-  `unmeasured`.
+  the task keeps asserts: <case> (the round's form passes it where the form
+  it found fails it: <changed_on[case]>); <case> (not reported as kept on
+  its commit)") for `changed`/`lost`, else `unchecked_existing_test` ("…
+  gave no verdict (<reason>)") for `unmeasured`.
+- `async _redrive_kept_case_trees(st, caps, repo, f, own, pre_sha, head,
+  run, cases)` — an async generator of `(where, found, placed)`: `found`
+  is `run(tree, f, name, replace, remove)` of `pre_sha`'s form of `f` on a
+  tree, `placed()` the same for `head`'s form (`_base_form_place(head,
+  [f], [at])`, its `removed` passed). Trees, each a `_validity_tree(st,
+  caps, at)` lease released after: `own` (`where` "the run's start
+  (<own[:12]>)"), both forms placed (`_base_form_place(pre_sha | head, [f],
+  [own])`); then, only when `pre_sha`'s own form of `f` run on `pre_sha`
+  passes one of `cases` (titles), `pre_sha` once per path of `git diff
+  --name-only own pre_sha` that is not `_is_test_file` and whose
+  `_change_reach(repo, pre_sha, [p], globs)` reaches `f` or is unknown:
+  `p` replaced with `own`'s form (`_base_form_place(own, [p], [pre_sha])`)
+  or, absent at `own`, removed (`_base_form_writable` at `pre_sha`); a `p`
+  that is `taken` or not writable is skipped (`where` "<pre_sha[:12]> with
+  <p> as the run's start had it"). A tree where either form of `f` is
+  `taken` (`_base_form_place` cannot write it there) is not yielded — the
+  tree's own file would be measured in its place — and `own` equal to
+  `pre_sha` is read once, as `own`. `AcceptanceTreeError` passes to the
+  caller.
 - `_redrive_withheld_probes(objections, moved) -> list[str]` — the
   `probe_test_file`s of `objections` (`_redrive_probe_objections`' output)
   whose every objection is `breaks_existing_test`, sorted, when `moved` is
@@ -20678,8 +20707,8 @@ and saved as it finishes:
   in `ge["run_test_change"]`, under the same one-per-group bound. What a
   kept case asserts is held by the group's `kept_case` read
   (`_redrive_kept_case_read` over `_redrive_kept_cases`, below: reported
-  passed on the commit the group ends on, and alike in both forms on the
-  run's own start), which voids the group, never by the follow-up itself
+  passed on the commit the group ends on, and its round form passing it on
+  no evidence tree where its found form fails it), which voids the group, never by the follow-up itself
   (DESIGN §8 *A case the task keeps asserts, after a round, what it
   asserted before*). A
   licensed case's later note is `_redrive_break_note(k, settled,
