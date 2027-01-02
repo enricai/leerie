@@ -76064,8 +76064,11 @@ def _delivery_cite_located(cite: dict, tree: str | Path, record: str,
                            cache: dict | None = None
                            ) -> tuple[str, int, int]:
     """Where one citation is on `tree`'s HEAD, as a status and, for a
-    file `ok` / `drift`, the 0-based span `lo`-`hi` its quote matched in
-    (`(status, 0, 0)` otherwise) — its file, lines and content only, which
+    file `ok` / `drift`, the 0-based span `lo`-`hi` its quote is looked for
+    in — for `ok` the span it matched in, for `drift` its cited lines
+    (`0`-`0` when unranged), so `_quote_span` places a drifted quote only at
+    its one place (#1586) — `(status, 0, 0)` otherwise — its file, lines
+    and content only, which
     is all a citation that locates code is checked for (a decision's
     `at`, `excluded_by`, `asked_by`: `_delivery_breaks`). The status:
     `ok` (the quote is in the cited lines, 3 lines of slack, or — however
@@ -76157,7 +76160,10 @@ def _delivery_cite_located(cite: dict, tree: str | Path, record: str,
             "\n".join(lines[max(0, ls - 4):le + 3])):
         status, lo, hi = "ok", max(0, ls - 4), le + 3
     elif q in _delivery_cite_norm(text):
-        status, lo, hi = "drift", 0, len(lines)
+        # Its cited lines, not the file: `_quote_span` places a drifted
+        # quote only at its one place, never the first of several (#1586).
+        status = "drift"
+        lo, hi = (ls - 1, le) if ranged else (0, 0)
     else:
         return "absent", 0, 0
     return status, lo, hi
@@ -76295,8 +76301,10 @@ def _quote_span(lines: list[str], q: str, lo: int,
     whose text, normalised as a citation's quote is
     (`_delivery_cite_norm`), holds the normalised quote `q` (DESIGN §8 *A
     citation stands on the lines its quote starts on*), searched within
-    `lines[lo:hi]` first, then the whole file; `start` is the line the
-    quote starts on. None when no run holds it — never the span's start.
+    `lines[lo:hi]` first, else at its one place in the file; `start` is the
+    line the quote starts on. None when no run holds it — never the span's
+    start — and when it is not within the span and stands at several
+    places: the citation names none of them (#1483, #1586).
 
     A run that holds `q` still holds it when lines are added at either
     end, so the smallest end and then the largest start are bisected."""
@@ -76306,6 +76314,9 @@ def _quote_span(lines: list[str], q: str, lo: int,
     for a, b in ((lo, min(hi, len(lines))), (0, len(lines))):
         if a >= b or not holds(a, b):
             continue
+        if (a, b) != (lo, min(hi, len(lines))) and _delivery_cite_norm(
+                "\n".join(lines)).count(q) != 1:
+            return None
         x, y = a + 1, b
         while x < y:
             m = (x + y) // 2
@@ -96283,7 +96294,8 @@ def _finding_decided(st: "State", finding: dict,
 def _finding_code_text(finding: dict, path: str, text: str) -> str | None:
     """The text of the code a shown finding names in `path`'s `text`
     (DESIGN §9, #1032): the lines its quote stands on (`_quote_span`,
-    searched near its typed lines first), else its typed lines when they lie
+    searched in its typed lines first, else at its one place — a finding
+    with no typed lines too, #1586), else its typed lines when they lie
     in the file, widened to the smallest definition enclosing them when a
     parser reads the file (`_code_units`). None when neither locates
     anything."""
@@ -96292,7 +96304,7 @@ def _finding_code_text(finding: dict, path: str, text: str) -> str | None:
     lo = lo if type(lo) is int and lo >= 1 else None
     hi = hi if type(hi) is int and lo is not None and hi >= lo else lo
     q = _delivery_cite_norm(str(finding.get("quote") or ""))
-    span = (_quote_span(lines, q, (lo or 1) - 1, hi or len(lines))
+    span = (_quote_span(lines, q, lo - 1 if lo else 0, hi or 0)
             if q else None)
     if span is not None:
         a, b = span[0] + 1, span[1]
@@ -111001,6 +111013,34 @@ def _executable_form(path: str, source: bytes
     return events, gaps
 
 
+def _executable_tokens(path: str, source: bytes
+                       ) -> list[tuple[tuple, int, int]] | None:
+    """Each token of `_executable_form(path, source)` in document order as
+    `((ancestors, type, bytes), start, end)`: the types of the nodes
+    enclosing it, its own, its exact bytes, and its byte offsets in
+    `source` (each gap's bytes lie before it). Comments and the whitespace
+    between tokens are in no entry, so two blobs that differ only there
+    give equal entries; a layout that is structure changes `ancestors`
+    (DESIGN §8 *A break is blamed on what the commit changed*; #1586).
+    None when the form is."""
+    form = _executable_form(path, source)
+    if form is None:
+        return None
+    events, gaps = form
+    out: list[tuple[tuple, int, int]] = []
+    enclosing: list[str] = []
+    pos = len(gaps[0][0])
+    for e in events:
+        if e[0] == "(":
+            enclosing.append(e[1])
+        elif e[0] == ")":
+            enclosing.pop()
+        else:
+            out.append(((tuple(enclosing), e[1], e[2]), pos, pos + len(e[2])))
+            pos += len(e[2]) + len(gaps[len(out)][0])
+    return out
+
+
 def _comment_only_change(path: str, before: bytes | None,
                          after: bytes | None) -> bool:
     """Whether `after` differs from `before` in comments alone (DESIGN §8
@@ -114816,25 +114856,34 @@ def _keep_both_key(item_index: object, cases: Iterable[str],
 
 def _cites_changed(git_args: list[str], pre: str, post: str,
                    cites: Iterable[object]) -> bool:
-    """Whether the commit range `pre..post` changed the lines one of
-    `cites` quotes (DESIGN §8 *A break is blamed on what the commit
-    changed*; #1577), in the repository `git_args` names: the citation's
-    quote located in its file at `pre` (`_quote_span`, around its
-    `line_start`..`line_end` first, then the whole file — a cited number
-    drifts as the file changes) overlapping a changed run of
-    `_diff_hunks(pre, post)`, or lines added strictly inside it. Typed paths,
-    numbers and quotes only; a quote not in its file at `pre` was not there
-    to change."""
+    """Whether the commit range `pre..post` changed the code one of `cites`
+    quotes (DESIGN §8 *A break is blamed on what the commit changed*;
+    #1577, #1586), in the repository `git_args` names: the citation's quote
+    located in its file at `pre` (`_quote_span`: around its
+    `line_start`..`line_end` first — a cited number drifts as the file
+    changes — else at its one place), a changed run of `_diff_hunks(pre,
+    post)` overlapping it or adding lines strictly inside it, and, when
+    both blobs parse, the span's executable form changed: the
+    `_executable_tokens` of the two files aligned (`difflib`, their common
+    prefix and suffix set aside) with a non-equal run covering a token of
+    the span or inserting strictly between two of them. A whitespace- or
+    comment-only edit is no change; a file no grammar reads is read by its
+    lines. Typed paths, numbers and quotes only; a quote not in its file at
+    `pre` was not there to change."""
+    def blob(rev: str, path: str) -> bytes | None:
+        r = subprocess.run(["git", *git_args, "show", f"{rev}:{path}"],
+                           capture_output=True, check=False)
+        return r.stdout if r.returncode == 0 else None
+
     for c in cites:
         if not isinstance(c, dict) or not c.get("path") \
                 or not str(c.get("quote") or "").strip():
             continue
         path = str(c["path"])
-        r = subprocess.run(["git", *git_args, "show", f"{pre}:{path}"],
-                           capture_output=True, check=False)
-        if r.returncode != 0:
+        before = blob(pre, path)
+        if before is None:
             continue
-        lines = r.stdout.decode("utf-8", "replace").split("\n")
+        lines = before.decode("utf-8", "replace").split("\n")
         ls, le = c.get("line_start"), c.get("line_end")
         lo = ls - 1 if isinstance(ls, int) and ls > 0 else 0
         hi = le if isinstance(le, int) and le > lo else lo + 1
@@ -114843,11 +114892,49 @@ def _cites_changed(git_args: list[str], pre: str, post: str,
         if span is None:
             continue
         first, last = span[0] + 1, span[1]
-        for old, n_old, _new, _n_new in (
-                _diff_hunks(git_args, pre, post, path) or []):
-            if (first <= old < last if n_old == 0
-                    else old <= last and old + n_old - 1 >= first):
-                return True
+        if not any(first <= old < last if n_old == 0
+                   else old <= last and old + n_old - 1 >= first
+                   for old, n_old, _new, _n_new in (
+                       _diff_hunks(git_args, pre, post, path) or [])):
+            continue
+        after = blob(post, path)
+        a = _executable_tokens(path, before)
+        b = (_executable_tokens(path, after) if after is not None
+             and a is not None else None)
+        if a is None or b is None:
+            return True
+        starts = [0]
+        for ln in before.split(b"\n"):
+            starts.append(starts[-1] + len(ln) + 1)
+        b0, b1 = starts[span[0]], starts[span[1]] - 1
+        inside = [j for j, (_t, s_, e_) in enumerate(a)
+                  if s_ < b1 and e_ > b0]
+        if not inside:
+            continue
+        if _tokens_changed([t for t, _s, _e in a], [t for t, _s, _e in b],
+                           inside[0], inside[-1] + 1):
+            return True
+    return False
+
+
+def _tokens_changed(a: list[tuple], b: list[tuple], lo: int,
+                    hi: int) -> bool:
+    """Whether aligning token list `a` to `b` changes one of `a[lo:hi]` or
+    inserts strictly between two of them: their common prefix and suffix
+    set aside, the rest by `difflib.SequenceMatcher` (#1586)."""
+    p = 0
+    while p < min(len(a), len(b)) and a[p] == b[p]:
+        p += 1
+    q = 0
+    while q < min(len(a), len(b)) - p and a[-1 - q] == b[-1 - q]:
+        q += 1
+    sm = difflib.SequenceMatcher(None, a[p:len(a) - q], b[p:len(b) - q],
+                                 autojunk=False)
+    for op, i1, i2, _j1, _j2 in sm.get_opcodes():
+        i1, i2 = i1 + p, i2 + p
+        if op != "equal" and (i1 < hi and i2 > lo
+                              or i1 == i2 and lo < i1 < hi):
+            return True
     return False
 
 
@@ -115073,11 +115160,12 @@ def _redrive_keep_both_attempt(rec: dict, notes: list[dict], *, rnd: int,
 
 def _redrive_keep_both_settled(rec: dict, notes: list[dict],
                                ge: dict) -> None:
-    """What a keep-both swing came to: `no_change` when its group left the
-    tree as it was — finished, so the note is open no more, but it tried
-    nothing and spends no set (DESIGN §8 *A break is blamed on what the
-    commit changed*) — else `kept` when what it was told to change changed
-    and no pinned case broke (`_redrive_keep_both_kept`), else `not_kept`.
+    """What a keep-both swing came to: `no_change` when it left what it was
+    told to change as it was (`_redrive_keep_both_tried`) — finished, so the
+    note is open no more, but it tried nothing and spends no set (DESIGN §8
+    *A break is blamed on what the commit changed*) — else `kept` when what
+    it was told to change changed and no pinned case broke
+    (`_redrive_keep_both_kept`), else `not_kept`.
     A `kept` or `not_kept` attempt spends its set
     (`_redrive_keep_both_spent`): a later break of cases it was told to keep
     gets no swing again, and contests only on a verdict that calls one
@@ -115088,10 +115176,24 @@ def _redrive_keep_both_settled(rec: dict, notes: list[dict],
             "keep_pinned": list(n.get("keep_pinned") or []),
             "attempts": [{}]})
         a = d["attempts"][-1]
-        a["outcome"] = ("no_change" if ge.get("no_change")
+        a["outcome"] = ("no_change" if not _redrive_keep_both_tried(n, ge)
                         else "kept" if _redrive_keep_both_kept(n, ge)
                         else "not_kept")
         d["outcome"] = a["outcome"]
+
+
+def _redrive_keep_both_tried(n: dict, ge: dict) -> bool:
+    """Whether keep-both note `n`'s swing attempted what it was told to
+    change in its group `ge` (DESIGN §8 *A break is blamed on what the
+    commit changed*; #1577, #1586): the group changed the tree, and the
+    swing was told to make its probe pass — no line says where that change
+    goes — or changed the code of one of the parts it was told to change
+    (its key not in `keep_both_unchanged`). A reformat of its target, or an
+    edit of other code, is no attempt at it."""
+    if ge.get("no_change"):
+        return False
+    return bool(_redrive_swing_targets(n).get("probe")) \
+        or n.get("key") not in (ge.get("keep_both_unchanged") or ())
 
 
 def _redrive_keep_both_kept(n: dict, ge: dict) -> bool:
@@ -115108,8 +115210,7 @@ def _redrive_keep_both_kept(n: dict, ge: dict) -> bool:
             or ge.get("probe_conflict") or ge.get("new_failures") \
             or ge.get("base_form_changed"):
         return False
-    t = n.get("targets") if isinstance(n.get("targets"), dict) else {
-        "probe": True, "parts": []}
+    t = _redrive_swing_targets(n)
     if t.get("probe") and (ge.get("probes_after") or {}).get(
             str(n.get("item_index"))) != "pass":
         return False
@@ -120587,8 +120688,9 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                                       in sorted(probes_after.items())}
             # What each live keep-both swing was told to change of its
             # item's lines, changed on this commit (DESIGN §8 *A break is
-            # blamed on what the commit changed*; #1577): read by
-            # `_redrive_keep_both_kept`.
+            # blamed on what the commit changed*; #1577, #1586): read by
+            # `_redrive_keep_both_kept` (every part changed) and
+            # `_redrive_keep_both_tried` (none did).
             kb_told = {n["key"]: n["targets"]["parts"] for n in kb_live
                        if isinstance(n.get("targets"), dict)
                        and n["targets"].get("parts")}
@@ -120598,6 +120700,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 ge["keep_both_changed"] = sorted(
                     k for k, ps in kb_told.items()
                     if len(ch.get(k) or ()) == len(ps))
+                ge["keep_both_unchanged"] = sorted(
+                    k for k in kb_told if not ch.get(k))
             H1 = None
             held_res: list[dict] = []
             if held_mode:
@@ -126312,12 +126416,13 @@ def _quote_placed(text: str, quote: str, lo: int | None = None,
                   hi: int | None = None) -> tuple[int, int] | str | None:
     """Where `quote` stands in `text` by its words alone: the 1-based lines
     `(a, b)` it spans within lines `lo..hi` when it stands there, else at
-    its one place in `text`; `"several"` when it stands at more than one
+    its one place in `text` (`_quote_span`, the one locator of a quote);
+    `"several"` when it stands at more than one
     place and not within `lo..hi`; None when `text` does not hold it. Raw
     and with diff markers stripped (`_pr_quote_forms`), normalised as a
     citation is (`_delivery_cite_norm`). Never its first match of several
     (DESIGN §9 *A location is of one tree; on another it is where its code
-    is*; #1483)."""
+    is*; #1483, #1586)."""
     lines = text.split("\n")
     whole = _delivery_cite_norm(text)
     several = False
@@ -126325,16 +126430,11 @@ def _quote_placed(text: str, quote: str, lo: int | None = None,
         q = _delivery_cite_norm(form)
         if not q:
             continue
-        if lo is not None and q in _delivery_cite_norm(
-                "\n".join(lines[lo - 1:hi or lo])):
-            span = _quote_span(lines, q, lo - 1, hi or lo)
-        elif whole.count(q) == 1:
-            span = _quote_span(lines, q, 0, len(lines))
-        else:
-            several = several or q in whole
-            continue
+        span = (_quote_span(lines, q, lo - 1, hi or lo) if lo is not None
+                else _quote_span(lines, q, 0, 0))
         if span is not None:
             return span[0] + 1, span[1]
+        several = several or q in whole
     return "several" if several else None
 
 
