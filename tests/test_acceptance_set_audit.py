@@ -1308,3 +1308,115 @@ def test_the_assertion_key_reads_a_case_in_any_language(
                                 "defect_files": [rel]}, rel, case,
                                {"files": set(), "aliases": {}})
     assert k["assertion"] == want
+
+
+# --- a rewrite is what its files are (#1584) ---------------------------------
+
+TWO_CONTROLS = ("from calc import add\n\n"
+                "def test_add_zero():\n    assert add(0, 0) == 0\n\n"
+                "def test_add_is_callable():\n"
+                "    assert callable(add)\n")
+
+
+def test_a_rewrite_that_leaves_the_files_as_they_were_keeps_the_original(
+        leerie, tmp_path, monkeypatch):
+    """DESIGN §8 *A set that keeps failing is audited, and rewritten once*:
+    a rewriter that never applied its edit, yet declares a control case
+    removed, is no rewrite. The original set stays with its own files and
+    cases, never `replaced` with the writer's account of an edit it did not
+    make (#1584)."""
+    repo, head, st, staging, sha = _setup(leerie, tmp_path, OVERSPECIFIED)
+    s0 = st.data["acceptance"]["sets"][0]
+    (Path(s0["dir"]) / "acc" / "test_control_1.py").write_text(TWO_CONTROLS)
+    st.save()
+    original = {k: json.loads(json.dumps(s0.get(k))) for k in
+                ("dir", "defect_files", "control_files", "support_files",
+                 "cases")}
+
+    def untouched(kw):
+        # The files `_place_set` put back are left exactly as they were;
+        # only the declaration claims the second control case is gone.
+        return {"files": [
+            {"path": "acc/test_defect_1.py", "kind": "defect",
+             "cases": ["sums"], "failure_mode": "assertion"},
+            {"path": "acc/test_control_1.py", "kind": "control",
+             "cases": ["zero"], "failure_mode": "assertion"}]}
+    w = Workers(audit=lambda kw, n: _typed(kw), rewrite=untouched)
+    final = _run(leerie, st, staging, sha, w, monkeypatch)
+    assert len(w.of("acceptance_writer")) == 1
+    s = st.data["acceptance"]["sets"][0]
+    assert (s["rewrite"]["outcome"], s["rewrite"]["reason"]) \
+        == ("kept_original", "unchanged")
+    assert "original" not in s["rewrite"]
+    assert {k: s.get(k) for k in original} == original
+    assert s["rewrite_rounds"] == 1
+    # No replacing copy is left beside the set.
+    assert not (st.run_dir / "acceptance" / "set-1-rw").exists()
+    # The verdict stays the original's, and the set the audit typed broken
+    # is broken as a kept original is.
+    assert final == _failing()
+    assert s["broken"] is True
+
+
+def test_a_sets_cases_are_the_ones_its_runner_enumerated(
+        leerie, tmp_path, monkeypatch):
+    """DESIGN §8 *A set's cases are the ones its runner enumerated*: a
+    replacing rewrite whose declaration names one control case for a file
+    holding two, and a defect case by a title the file does not use, is
+    recorded with the runner's case IDs for both files."""
+    repo, head, st, staging, sha = _setup(leerie, tmp_path, OVERSPECIFIED)
+
+    def rewrite(kw):
+        wt = Path(kw["cwd"])
+        (wt / "acc2").mkdir(exist_ok=True)
+        (wt / "acc2" / "test_defect_r.py").write_text(DEFECT_TEST)
+        (wt / "acc2" / "test_control_r.py").write_text(TWO_CONTROLS)
+        return {"files": [
+            {"path": "acc2/test_defect_r.py", "kind": "defect",
+             "cases": ["sums through add"], "failure_mode": "assertion"},
+            {"path": "acc2/test_control_r.py", "kind": "control",
+             "cases": ["zero"], "failure_mode": "assertion"}]}
+    w = Workers(audit=lambda kw, n: _typed(kw), rewrite=rewrite)
+    _run(leerie, st, staging, sha, w, monkeypatch)
+    s = st.data["acceptance"]["sets"][0]
+    assert s["rewrite"]["outcome"] == "replaced"
+    assert s["cases"] == {
+        "acc2/test_defect_r.py": [
+            "acc2.test_defect_r :: acc2.test_defect_r.test_add_sums"],
+        "acc2/test_control_r.py": [
+            "acc2.test_control_r :: acc2.test_control_r.test_add_is_callable",
+            "acc2.test_control_r :: acc2.test_control_r.test_add_zero"]}
+
+
+def test_an_unchanged_later_rewrite_keeps_the_replaced_sets_files(
+        leerie, tmp_path, monkeypatch):
+    """A second rewrite (`acceptance_rewrite_rounds` 2) of a set an earlier
+    rewrite replaced collects into the directory that set lives in,
+    `set-<k>-rw`: when it changed nothing, the kept set's files stay."""
+    repo, head, st, staging, sha = _setup(leerie, tmp_path, OVERSPECIFIED)
+    s0 = st.data["acceptance"]["sets"][0]
+    rw_dir = st.run_dir / "acceptance" / "set-1-rw"
+    Path(s0["dir"]).rename(rw_dir)
+    s0["dir"] = str(rw_dir)
+    s0["rewrite_rounds"] = 1
+    st.save()
+
+    def untouched(kw):
+        return {"files": [
+            {"path": "acc/test_defect_1.py", "kind": "defect",
+             "cases": ["sums"], "failure_mode": "assertion"},
+            {"path": "acc/test_control_1.py", "kind": "control",
+             "cases": ["zero"], "failure_mode": "assertion"}]}
+    w = Workers(audit=lambda kw, n: _typed(kw), rewrite=untouched)
+    monkeypatch.setattr(leerie, "claude_p", w)
+    caps = {**_caps(leerie, 1), "acceptance_rewrite_rounds": 2}
+    asyncio.run(leerie._acceptance_audit_and_rewrite(
+        st, caps, MODELS, EFFORTS, str(staging), _failing(), sha,
+        witness=True))
+    assert len(w.of("acceptance_writer")) == 1
+    s = st.data["acceptance"]["sets"][0]
+    assert (s["rewrite"]["outcome"], s["rewrite"]["reason"]) \
+        == ("kept_original", "unchanged")
+    assert s["dir"] == str(rw_dir) and s["rewrite_rounds"] == 2
+    assert (rw_dir / "acc" / "test_defect_1.py").read_text() == OVERSPECIFIED
+    assert (rw_dir / "acc" / "test_control_1.py").read_text() == CONTROL_TEST

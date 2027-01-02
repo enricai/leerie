@@ -7365,8 +7365,9 @@ worker's code; what leaves it is its output stream, its exit status and
 its runner report, through descriptors leerie holds — the report parsed
 from the descriptor's bytes, never written to a path (*Leerie never writes
 through a path confined code shaped*) — and leerie reduces
-the report to identifiers it holds itself (set indices, the writer's
-declared case names, file paths from the set's declaration). A delivery
+the report to identifiers it holds itself (set indices, the case IDs
+recorded for the set when it was validated, file paths from the set's
+declaration). A delivery
 falsifier's confirm runs also hand back, on a descriptor of their own,
 the paths of the tree's files the run wrote (§8 *Delivery detection*):
 paths only, read by the coupling check as a set it matches against and
@@ -29487,6 +29488,19 @@ One thing that looks like a failed measurement is a verdict: a file that times
 out on the validity base is a defect file failing there, since the task's own
 defect can be a hang.
 
+**A set's cases are the ones its runner enumerated.** The set records, per
+file, the case IDs the runner's per-case report listed when the file was
+validated — the same report every other per-case fact of the set is read
+from. The writer's declared case names are its own account of what it wrote,
+and the record takes nothing from them: a declaration is a name, not a
+measurement (*A hand-off names what failed on the commit it describes*). A
+file judged by its exit code (a runner leerie cannot ask) has no list. So a
+set's case list can never disagree with its files: what the files hold is
+what the runner ran. Observed (#1584, leerie 0.113.481): a rewriter whose
+`cd` failed left the set's files exactly as they were and declared a control
+case removed; the set recorded one control case while its file held two, and
+the one it "removed" still ran and failed.
+
 **A validity tree that could not be built is a measurement failure, never a verdict.** `_validity_tree` makes the tree the set is measured in: a detached worktree at the own start, then the dependency install (`_ensure_worktree_deps`), kept and shared by every set validated there (*The validity tree is kept, one per commit*, below). The disposable trees `_acceptance_tree` makes fall under the same rule. It used to yield `None` for every way that could fail, and each caller read `None` as "no evidence about the set" — so a held-out set was discarded, or a defect read as already *fixed on head*, because of something that happened to the build, with the error recorded nowhere. The paths that yielded `None` were: `worktree add` exiting non-zero (a lock-wait that falls through included), and the install returning False (non-zero exit, timeout, or exception). Neither says anything about the set. The rule: a tree that cannot be BUILT raises a typed `AcceptanceTreeError(WorkerError)` (infrastructure, not a verdict; it reaches the writer's one handler, not `_INFRASTRUCTURE_FAILURE_KINDS`), carrying the failing step and its error text. The build is retried a bounded number of times, with the tree torn down between tries and the memoised install result cleared, and never back to back: each retry waits twice as long as the one before (`tree_build_backoff_sec`, then double), so the attempts span a window longer than the host-wide events the evidence shows (disk, pids, memory: every discard of one run landed in the same minute); only a failure that persists over that window is raised. The set is then unmeasured like any set something other than itself stopped (*A set is valid or discarded only on what was observed of it*, above): it is recorded as `{index, error}` in the unmeasured list of `phase_acceptance_write`; the error is surfaced in the gate result and in the human-verification lines of the PR; and a set that was never measured never counts toward, or against, the gate. The writer's own checkout and its dependency install are trees the set is built in too, retried over the same window.
 
 **The validity tree is kept, one per commit.** Every set is validated at
@@ -31902,7 +31916,15 @@ once more with the identical prompt** (Q6/R8: of the 5 surrogate-triggered
 rewrites, 2 came back with no defect file; one retry recovered one of
 them), **and the original set is kept whenever the rewrite is not valid**
 (no defect file after the retry, none failing at the own start, a failing
-control, an edited tracked file). A replaced set is judged again on the
+control, an edited tracked file). **A rewrite that leaves the set's files
+as they were is no rewrite, and not valid:** code compares the rewritten
+set's defect, control and support file lists and each file's bytes with
+the original's, and when they are equal the original is kept
+exactly as for any rewrite that is not valid (reason `unchanged`), whatever
+the writer says it changed. What a rewrite is, is what its files are: the
+writer's account of its edit is a self-report, the same discipline that
+re-checks an integrator's or a rebaser's claimed outcome on the tree. On
+#1584 (above) the untouched set was recorded as `replaced`. A replaced set is judged again on the
 same integrated tree, under B*. A set still failing after its rewrite is
 audited once more, from that judgement; **a set the audit still types broken after its rewrite
 is marked `broken: true`** — so is a set the audit typed broken whose

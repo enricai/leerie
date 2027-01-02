@@ -200,7 +200,13 @@ def test_valid_set_keeps_only_discriminating_defect_files(leerie, tmp_path,
     (s,) = acc["sets"]
     assert s["defect_files"] == ["acc/test_defect_sum.py"]   # weak one dropped
     assert s["control_files"] == ["acc/test_control_zero.py"]
-    assert s["cases"]["acc/test_defect_sum.py"] == ["add sums two ints"]
+    # The runner's case IDs, never the declared name (DESIGN §8 *A set's
+    # cases are the ones its runner enumerated*).
+    assert s["cases"] == {
+        "acc/test_defect_sum.py": [
+            "acc.test_defect_sum :: acc.test_defect_sum.test_add_sums"],
+        "acc/test_control_zero.py": [
+            "acc.test_control_zero :: acc.test_control_zero.test_add_zero"]}
     stored = Path(s["dir"]) / "acc" / "test_defect_sum.py"
     assert stored.read_text() == DEFECT_TEST
     assert "acceptance" in str(stored.relative_to(st.run_dir))

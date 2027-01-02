@@ -84975,6 +84975,22 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
                 # from the runner's per-case report, never a worker's.
                 got["reason"] = "fixed_on_head_by_execution"
         got.pop("no_defect_fails", None)
+        new_content = (_acceptance_set_content(got)
+                       if rewrite_of is not None and got.get("valid")
+                       else None)
+        if (new_content is not None
+                and new_content == _acceptance_set_content(rewrite_of)):
+            # A rewrite that left the set's files as they were is no
+            # rewrite, whatever the writer says it changed (DESIGN §8 *A set
+            # that keeps failing is audited, and rewritten once*).
+            log(f"  acceptance set {k}: the rewrite left the set's files as "
+                "they were — not a rewrite")
+            # Its copy goes, unless it was collected into the very directory
+            # the kept set lives in (a later rewrite of a replaced set).
+            if Path(got["dir"]) != Path(rewrite_of["dir"]):
+                await _off_loop(_rmtree_owned, Path(got["dir"]))
+            out["reason"] = "unchanged"
+            return out
         out.update(got)
         return out
     except Exception as e:
@@ -85203,6 +85219,14 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
         placed = {rel: digests[rel] for _src, rel in place}
         view = await view_of()
         defect, control, cases, modes = [], [], {}, {}
+
+        def _record_cases(rel: str, observed: dict) -> None:
+            # The cases the runner enumerated in the file, never the ones
+            # the writer declared: a declaration is a name, not a
+            # measurement (DESIGN §8 *A set's cases are the ones its runner
+            # enumerated*). A file judged by its exit code has no list.
+            if observed.get("case_status"):
+                cases[rel] = sorted(str(c) for c in observed["case_status"])
         base_failing: dict[str, list[str]] = {}
         case_status: dict[str, dict] = {}
         failure_messages: dict[str, dict] = {}
@@ -85274,12 +85298,12 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
                     # an assertion is an ordinary failure.
                     modes[rel] = ("import" if observed.get("load_failure")
                                   else "assertion")
-                    cases[rel] = [str(c) for c in (f.get("cases") or [])][:20]
+                    _record_cases(rel, observed)
                 else:
                     passed_defects[rel] = observed.get("case_status") or {}
             elif verdict is True:
                 control.append(rel)
-                cases[rel] = [str(c) for c in (f.get("cases") or [])][:20]
+                _record_cases(rel, observed)
             elif f.get("kind") == "control":
                 return _invalid(f"control file {rel} does not pass on base")
         if not defect:
@@ -86970,14 +86994,12 @@ def _keep_acceptance_discovery_run(st: "State", key: str) -> None:
     st.save()
 
 
-def _heldout_result_key(st: "State", s_: dict, sha: str) -> str | None:
-    """The `heldout_results` key of one held-out set's result on commit
-    `sha` (DESIGN §8 *A finished verdict is reused only on the commit it
-    was measured on*): its file lists, the bytes of each file it places,
-    its held cases per defect file, the channel it runs through and the
-    commit — what is measured, never the set's index, which names who asks
-    (#1377). No budget: a verdict does not depend on the time it was given.
-    None when a file cannot be read: nothing is recorded or reused."""
+def _acceptance_set_content(s_: dict) -> dict | None:
+    """What a held-out set's files are: `{files: {defect_files,
+    control_files, support_files}, content: {rel: sha256 of its bytes}}`,
+    read under `s_["dir"]`; None when a file cannot be read. Two sets with
+    the same content are the same tests, whatever a writer said of either
+    (DESIGN §8 *A set that keeps failing is audited, and rewritten once*)."""
     files = {k: [str(f) for f in s_.get(k) or []]
              for k in ("defect_files", "control_files", "support_files")}
     content: dict[str, str] = {}
@@ -86988,14 +87010,27 @@ def _heldout_result_key(st: "State", s_: dict, sha: str) -> str | None:
         except OSError:
             return None
         content[rel] = hashlib.sha256(data).hexdigest()
+    return {"files": files, "content": content}
+
+
+def _heldout_result_key(st: "State", s_: dict, sha: str) -> str | None:
+    """The `heldout_results` key of one held-out set's result on commit
+    `sha` (DESIGN §8 *A finished verdict is reused only on the commit it
+    was measured on*): its file lists, the bytes of each file it places,
+    its held cases per defect file, the channel it runs through and the
+    commit — what is measured, never the set's index, which names who asks
+    (#1377). No budget: a verdict does not depend on the time it was given.
+    None when a file cannot be read: nothing is recorded or reused."""
+    what = _acceptance_set_content(s_)
+    if what is None:
+        return None
     suite = _acceptance_set_suite(st, s_)
     channel = (resolve_test_files_scoped(st.repo_root) if suite is None
                else "" if suite is False else str(suite.get("template")))
     payload = json.dumps({
-        "sha": sha, "files": files,
-        "content": content,
+        "sha": sha, **what,
         "held": {rel: sorted(_acceptance_held_cases(s_, rel))
-                 for rel in files["defect_files"]},
+                 for rel in what["files"]["defect_files"]},
         "channel": channel or ""}, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()
 
