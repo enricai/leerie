@@ -106420,23 +106420,31 @@ def _redrive_kept_cases(notes: Iterable[dict], change: dict | None
     return out
 
 
+class _KeptCaseUnmeasured(Exception):
+    """A kept-case read's run gave no report; its argument is the typed
+    why (`_capture_failing_test_ids`)."""
+
+
 async def _redrive_kept_case_read(st: "State", caps: dict, staging: Path,
                                   pre_sha: str, head: str,
                                   kept: dict[str, tuple[str, bool]], *,
                                   label: str, log_path: Path) -> dict:
-    """Whether a re-drive group's commit `head` kept what each case of
-    `kept` (`_redrive_kept_cases`) asserted at its start `pre_sha` (DESIGN
-    §8 *A case the task keeps asserts, after a round, what it asserted
-    before*; #1563): `{void, changed[], lost[], unmeasured?}`. Only a case
-    whose file, or its snapshot, `pre_sha`..`head` changed is read. On the
-    run's own start (`_acceptance_own_start`) its file's two forms must
-    report it alike (`_same_cases_verdicts(at=)` over the kept IDs; a file
-    they do not is `changed`, its kept cases named); on `head` its file's
-    runner report must still name it, `passed` where `passing` (`lost`
-    otherwise). A read giving no verdict is `unmeasured`, typed
-    (`_capture_failing_test_ids`' `why`, `no_own_start`,
-    `no_scoped_tests_command`, or `no_runner_verdict`): the change is
-    unproven, so it is void too. Runner IDs only, every language."""
+    """Whether a re-drive group's commit `head` asserts at least what each
+    case of `kept` (`_redrive_kept_cases`) asserted at its start `pre_sha`
+    (DESIGN §8 *A case the task keeps asserts, after a round, what it
+    asserted before*; #1563, #1590): `{void, changed[], lost[],
+    changed_on?, unmeasured?}`. Only a case whose file, or its snapshot,
+    `pre_sha`..`head` changed is read. On `head` its file's runner report
+    must still name it, `passed` where `passing` (`lost` otherwise). Its
+    file's `head` form must pass it on no tree where the `pre_sha` form
+    fails it (`changed`, the tree in `changed_on`), each tree of
+    `_redrive_kept_case_trees`; a tree where the `pre_sha` form reports no
+    verdict for it is no evidence, and a case it reports on none is
+    unproven (`unmeasured: {reason: no_case_verdict, cases}`). A run giving
+    no report is `unmeasured` with `_capture_failing_test_ids`' typed `why`
+    (`timed_out` with its `budget_sec`); `no_own_start`,
+    `no_scoped_tests_command` and `no_measurement_tree` (with `error`) are
+    the others. Unmeasured is void. Runner IDs only, every language."""
     repo = _run_repo(st)
 
     def moved(f: str) -> bool:
@@ -106458,26 +106466,134 @@ async def _redrive_kept_case_read(st: "State", caps: dict, staging: Path,
             "reason": "no_own_start" if not own
             else "no_scoped_tests_command"})
         return out
-    same = await _same_cases_verdicts(
-        st, caps, staging, pre_sha, head, files, label=f"{label}-start",
-        log_path=log_path, at=own, cases=read)
+    timeout = float(caps.get("worker_timeout_sec",
+                             DEFAULT_CAPS["worker_timeout_sec"]))
     why: dict = {}
-    got = await _capture_failing_test_ids(
-        str(staging), cmd, st, caps, label=f"{label}-head",
-        log_path=log_path, timeout=float(caps.get(
-            "worker_timeout_sec", DEFAULT_CAPS["worker_timeout_sec"])),
-        serial=True, files=files, why=why)
-    if got is None or any(v is None for v in same.values()):
-        out.update(void=True, unmeasured=why if got is None else {
-            "reason": "no_runner_verdict"})
+
+    async def run(tree: str, f: str, name: str, replace: tuple = (),
+                  remove: tuple = ()) -> dict:
+        got = await _capture_failing_test_ids(
+            tree, cmd, st, caps, label=f"{label}-{name}", log_path=log_path,
+            timeout=timeout, serial=True, files=[f], replace=replace,
+            remove=remove, why=why)
+        if got is None:
+            raise _KeptCaseUnmeasured(dict(why))
+        return {_case_title(c): v for c, v in (got.get("cases") or {}).items()
+                if v in ("passed", "failed")}
+    changed_on: dict[str, str] = {}
+    seen: set[str] = set()
+    try:
+        got = await _capture_failing_test_ids(
+            str(staging), cmd, st, caps, label=f"{label}-head",
+            log_path=log_path, timeout=timeout, serial=True, files=files,
+            why=why)
+        if got is None:
+            raise _KeptCaseUnmeasured(dict(why))
+        have = got.get("cases") or {}
+        for f in files:
+            mine = {_case_title(c): c for c, (ff, _p) in read.items()
+                    if ff == f}
+            async with contextlib.aclosing(_redrive_kept_case_trees(
+                    st, caps, repo, f, own, pre_sha, head, run,
+                    set(mine))) as trees:
+                async for where, found, placed in trees:
+                    verdicts = {t: v for t, v in found.items() if t in mine}
+                    seen |= {mine[t] for t in verdicts}
+                    fails = {t for t, v in verdicts.items() if v == "failed"
+                             and mine[t] not in changed_on}
+                    if fails:
+                        ours = await placed()
+                        changed_on.update({mine[t]: where for t in fails
+                                           if ours.get(t) == "passed"})
+    except _KeptCaseUnmeasured as e:
+        out.update(void=True, unmeasured=e.args[0])
         return out
-    have = got.get("cases") or {}
-    out["changed"] = sorted(c for c, (f, _p) in read.items()
-                            if same[f] is False)
+    except AcceptanceTreeError as e:
+        out.update(void=True, unmeasured={"reason": "no_measurement_tree",
+                                          "error": str(e)[:300]})
+        return out
+    out["changed"] = sorted(changed_on)
+    if changed_on:
+        out["changed_on"] = dict(sorted(changed_on.items()))
     out["lost"] = sorted(c for c, (_f, p) in read.items()
                          if c not in have or (p and have[c] != "passed"))
-    out["void"] = bool(out["changed"] or out["lost"])
+    unproven = sorted(set(read) - seen)
+    if unproven:
+        out["unmeasured"] = {"reason": "no_case_verdict", "cases": unproven}
+    out["void"] = bool(out["changed"] or out["lost"] or unproven)
     return out
+
+
+async def _redrive_kept_case_trees(st: "State", caps: dict, repo: str,
+                                   f: str, own: str, pre_sha: str,
+                                   head: str, run: Callable[..., Awaitable[
+                                       dict]], cases: set[str]
+                                   ) -> AsyncIterator[tuple[
+                                       str, dict, Callable[[], Awaitable[
+                                           dict]]]]:
+    """The trees on which a kept case's found form (`pre_sha`'s `f`) is a
+    verdict about the behaviour (DESIGN §8 *A case the task keeps asserts,
+    after a round, what it asserted before*): yields `(where, found,
+    placed)` per tree — `found` the found form's `{case title: passed |
+    failed}` there (`run`), `placed()` the same for `head`'s form of `f`
+    on the same tree. First the run's own start `own`, both forms placed.
+    Then, when the found form passes one of `cases` on `pre_sha`, `pre_sha`
+    with each path the run changed since `own` that is not a test file and
+    whose reach takes in `f` or is unknown (`_change_reach`) as `own` had
+    it (removed where `own` had none); a path no sandbox can write is
+    skipped, and so is a tree where either form of `f` cannot be written
+    (`taken`). `own` equal to `pre_sha` is one tree. Each tree is a `_validity_tree` lease, released after;
+    `AcceptanceTreeError` passes to the caller."""
+    globs = resolve_test_file_globs(st.repo_root)
+    for at in dict.fromkeys((own, pre_sha)):
+        lease = await _validity_tree(st, caps, at)
+        try:
+            tree = str(lease["path"])
+            b_pairs, b_taken, b_rm = await _off_loop(
+                _base_form_place, st, repo, head, [f], [at])
+            if at == own:
+                a_pairs, a_taken, a_rm = await _off_loop(
+                    _base_form_place, st, repo, pre_sha, [f], [at])
+                # A form no sandbox can write on this tree would leave the
+                # tree's own file measured in its place: no evidence.
+                if a_taken or b_taken:
+                    continue
+                yield (f"the run's start ({own[:12]})",
+                       await run(tree, f, "start-found",
+                                 tuple(a_pairs), a_rm.get(at, ())),
+                       lambda: run(tree, f, "start-round", tuple(b_pairs),
+                                   b_rm.get(at, ())))
+                continue
+            if b_taken or not any(
+                    v == "passed" for t, v in
+                    (await run(tree, f, "found")).items() if t in cases):
+                return
+            rows = (await _off_loop(_redrive_git, repo, "diff",
+                                    "--name-only", "--no-renames", "-z",
+                                    own, pre_sha)).split("\0")
+            for p in sorted(r for r in rows if r and not _is_test_file(
+                    r, globs)):
+                reached, unknown = await _off_loop(
+                    _change_reach, repo, pre_sha, [p], globs)
+                if f not in reached and not unknown:
+                    continue
+                if await _off_loop(_redrive_exists_at, repo, own, p):
+                    pairs, taken, _r = await _off_loop(
+                        _base_form_place, st, repo, own, [p], [at])
+                    back, gone = tuple(pairs), ()
+                else:
+                    taken = [] if await _off_loop(
+                        _base_form_writable, repo, at, p) else [p]
+                    back, gone = (), (p,)
+                if taken:
+                    continue
+                yield (f"{pre_sha[:12]} with {p} as the run's start had it",
+                       await run(tree, f, "part-found", back, gone),
+                       lambda: run(tree, f, "part-round",
+                                   back + tuple(b_pairs),
+                                   gone + b_rm.get(at, ())))
+        finally:
+            _release_measurement_tree(lease)
 
 
 def _redrive_objection_text(o: dict) -> str:
@@ -111233,29 +111349,21 @@ async def _comment_only_verdicts(st: "State", caps: dict, staging: Path,
 async def _same_cases_verdicts(st: "State", caps: dict, staging: Path,
                                pre_sha: str, post_sha: str,
                                files: list[str], *, label: str,
-                               log_path: Path, at: str | None = None,
-                               cases: Iterable[str] | None = None
-                               ) -> dict[str, bool | None]:
+                               log_path: Path) -> dict[str, bool | None]:
     """Per test-case file of `files`, changed between `pre_sha` and
     `post_sha`, whether the repository's runner reports the same cases for
-    both forms — the measurement the comment rule, the layout licence and
-    the kept-case read rest on (DESIGN §8 *A change to a test's comments
-    alone is no change to the test, when its runner agrees*, *No re-drive
-    round changes a test the run added*, *A case the task keeps asserts,
-    after a round, what it asserted before*). On the round's commit (`at`
-    None): its `pre_sha` form run in place of its own
-    (`_base_form_place(base=pre_sha)`, held-out sandbox), then its own
-    form. On commit `at` (a tree of the run's measurement pool there,
-    `_validity_tree`): each form placed there in turn, `pre_sha`'s then
-    `post_sha`'s. Each run once (`_capture_failing_test_ids(serial=True)`).
-    True when both report the same case IDs with the same outcomes — only
-    the cases of `cases`, when given, each matched by its title
-    (`_case_title`; absent from both agrees) — two runs
-    that each collect no case of the file agree (DESIGN §9 *A clean run's
-    report is the runner's answer about what it collects*) — False when
-    they differ, None when unmeasured (no report, no scoped test command, a
-    path not written through, no tree at `at`, or, on the round's commit,
-    staging not at `post_sha`)."""
+    both forms on the round's commit — the measurement the comment rule and
+    the layout licence both rest on (DESIGN §8 *A change to a test's
+    comments alone is no change to the test, when its runner agrees*, *No
+    re-drive round changes a test the run added*): its `pre_sha` form run
+    in place of its own (`_base_form_place(base=pre_sha)`, held-out
+    sandbox), then its own form, each once
+    (`_capture_failing_test_ids(serial=True)`). True when both report the
+    same case IDs with the same outcomes — two runs that each collect no
+    case of the file agree (DESIGN §9 *A clean run's report is the runner's
+    answer about what it collects*) — False when they differ, None when
+    unmeasured (no report, no scoped test command, a path not written
+    through, or staging not at `post_sha`)."""
     repo = _run_repo(st)
     files = list(files)
     out: dict[str, bool | None] = {f: None for f in files}
@@ -111263,58 +111371,29 @@ async def _same_cases_verdicts(st: "State", caps: dict, staging: Path,
         return out
     cmd = (resolve_blt(st.repo_root).get(_AXIS_CMD_KEY["tests"])
            or "").strip()
-    after = at or await _branch_head_sha(str(staging)) or ""
+    after = await _branch_head_sha(str(staging)) or ""
     if not cmd or not resolve_test_files_scoped(st.repo_root) or (
-            at is None and after != post_sha):
+            after != post_sha):
         return out
-    # A named case is matched by its title (`_case_title`): a runner may
-    # name its file otherwise where the file is placed than where it is on
-    # disk (`_runner_report_cases`' `class_files`), and each run is of one
-    # file.
-    only = None if cases is None else {_case_title(c) for c in cases}
+    pairs, taken, removed = await _off_loop(
+        _base_form_place, st, repo, pre_sha, files, [after])
     timeout = float(caps.get("worker_timeout_sec",
                              DEFAULT_CAPS["worker_timeout_sec"]))
-    lease = None
-    tree = str(staging)
-    if at is not None:
-        try:
-            lease = await _validity_tree(st, caps, at)
-        except AcceptanceTreeError as e:
-            log(f"  {label}: no tree at {at[:12]} ({e}) — unmeasured")
-            return out
-        tree = str(lease["path"])
-    try:
-        forms = [await _off_loop(_base_form_place, st, repo, sha, files,
-                                 [after])
-                 for sha in ((pre_sha,) if at is None
-                             else (pre_sha, post_sha))]
-        for f in files:
-            if any(f in taken for _p, taken, _r in forms):
-                continue
-            got = []
-            for name, (pairs, _t, removed) in zip(("start", "end"), forms):
-                got.append(await _capture_failing_test_ids(
-                    tree, cmd, st, caps, label=f"{label}-{name}-form",
-                    log_path=log_path, timeout=timeout, serial=True,
-                    files=[f],
-                    replace=tuple(p for p in pairs
-                                  if p[1] in (f, _base_form_snapshot(f))),
-                    remove=removed.get(after, ())))
-            if at is None:
-                got.append(await _capture_failing_test_ids(
-                    tree, cmd, st, caps, label=f"{label}-own-form",
-                    log_path=log_path, timeout=timeout, serial=True,
-                    files=[f]))
-            if any(g is None for g in got):
-                continue
-            a, b = ((g.get("cases") or {}) for g in got)
-            if only is not None:
-                a, b = ({_case_title(c): v for c, v in x.items()
-                         if _case_title(c) in only} for x in (a, b))
-            out[f] = a == b
-    finally:
-        if lease is not None:
-            _release_measurement_tree(lease)
+    for f in files:
+        if f in taken:
+            continue
+        start = await _capture_failing_test_ids(
+            str(staging), cmd, st, caps, label=f"{label}-start-form",
+            log_path=log_path, timeout=timeout, serial=True, files=[f],
+            replace=tuple(p for p in pairs
+                          if p[1] in (f, _base_form_snapshot(f))),
+            remove=removed.get(after, ()))
+        own = await _capture_failing_test_ids(
+            str(staging), cmd, st, caps, label=f"{label}-own-form",
+            log_path=log_path, timeout=timeout, serial=True, files=[f])
+        if start is None or own is None:
+            continue
+        out[f] = (start.get("cases") or {}) == (own.get("cases") or {})
     return out
 
 
@@ -120020,7 +120099,11 @@ def _redrive_rollback_why(ge: dict) -> list[tuple[str, str]]:
                     "it changed what a test case this run wrote and the task "
                     "keeps asserts: "
                     + "; ".join(
-                        [f"{c} (reads otherwise on the run's start)"
+                        # `changed_on` is absent from a read an earlier
+                        # release recorded and a resumed run reads back.
+                        [f"{c} (the round's form passes it where the form "
+                         "it found fails it: "
+                         f"{(kc.get('changed_on') or {}).get(c, '?')})"
                          for c in kc.get("changed") or []]
                         + [f"{c} (not reported as kept on its commit)"
                            for c in kc.get("lost") or []])))

@@ -9,11 +9,14 @@ limit was the prompt's alone: a round that loosened an assertion inside the
 licensed lines passed the breach check, because the located licence reads
 where a change is, never what it does.
 
-Now the kept-case read (`_redrive_kept_case_read`) holds it: on the run's own
-start, the case's file in the form the round found and in the form it
-leaves must report the case by the same ID with the same outcome
-(`_same_cases_verdicts(at=)`), and on the round's commit the case must still
-be reported. Real git, real confined pytest (the World of
+Now the kept-case read (`_redrive_kept_case_read`) holds it: the round's form
+must pass the case on no tree where the form it found fails it — the run's own
+start, and, when the found form passes on the round's start, that start with
+each part of the run's fix put back as the run's start had it
+(`_redrive_kept_case_trees`, #1590); a tree where the found form reports no
+verdict is no evidence, and a case with none anywhere is unproven. On the
+round's commit the case must still be reported. Real git, real confined pytest
+(the World of
 `tests/test_existing_behaviour_base_form.py`: its base, the run's own start,
 subtracts where `add` should add); only the round's commits are made by hand.
 """
@@ -84,8 +87,9 @@ def test_a_loosened_kept_case_is_a_breach(leerie, tmp_path):
     w.commit({REL: WEAK}, "loosen")
     found = _breaches(leerie, w, pre, [_keep_note()])
     assert "added_test_breach" not in found
-    assert found["kept_case_breach"] == {"void": True, "changed": [ADDS],
-                                         "lost": []}
+    assert found["kept_case_breach"] == {
+        "void": True, "changed": [ADDS], "lost": [],
+        "changed_on": {ADDS: f"the run's start ({w.base[:12]})"}}
     part = leerie._commit_breach_parts(found, pre)
     assert f"  - `{ADDS}`" in part
     assert "never loosen, drop, skip or rename them" in part
@@ -106,12 +110,13 @@ def test_a_form_only_change_is_kept(leerie, tmp_path):
 
 
 def test_a_renamed_kept_case_is_a_breach(leerie, tmp_path):
-    """Renaming the case drops it: its ID reads otherwise on the run's start
-    and is not reported on the round's commit."""
+    """Renaming the case drops it: it is not reported on the round's
+    commit. The renamed form passes no case of that name anywhere, so it
+    asserts no less — `lost`, not `changed`."""
     w, pre = _world(leerie, tmp_path)
     w.commit({REL: RENAMED}, "rename")
     found = _breaches(leerie, w, pre, [_keep_note()])
-    assert found["kept_case_breach"] == {"void": True, "changed": [ADDS],
+    assert found["kept_case_breach"] == {"void": True, "changed": [],
                                          "lost": [ADDS]}
 
 
@@ -171,7 +176,8 @@ def test_a_follow_up_that_loosens_a_kept_case_is_void(leerie, tmp_path):
         w.st, w.caps, w.staging, pre, head,
         leerie._redrive_kept_cases([], _change(pre, head)), label="k",
         log_path=w.st.run_dir / "logs" / "k.log"))
-    assert read == {"void": True, "changed": [ADDS], "lost": []}
+    assert read == {"void": True, "changed": [ADDS], "lost": [],
+                    "changed_on": {ADDS: f"the run's start ({w.base[:12]})"}}
 
 
 def test_a_void_or_uncommitted_follow_up_keeps_nothing(leerie):
@@ -221,32 +227,128 @@ def test_no_tests_command_is_a_typed_no_verdict(leerie, tmp_path,
 
 def test_the_rollback_names_each_case_and_why(leerie):
     why = leerie._redrive_rollback_why({"kept_case_breach": {
-        "void": True, "changed": [ADDS], "lost": [OTHER]}})
+        "void": True, "changed": [ADDS], "lost": [OTHER],
+        "changed_on": {ADDS: "abc with mul.py as the run's start had it"}}})
     assert why == [("broke_existing_test",
                     "it changed what a test case this run wrote and the task "
-                    f"keeps asserts: {ADDS} (reads otherwise on the run's "
-                    f"start); {OTHER} (not reported as kept on its commit)")]
+                    f"keeps asserts: {ADDS} (the round's form passes it where "
+                    "the form it found fails it: abc with mul.py as the run's "
+                    f"start had it); {OTHER} (not reported as kept on its "
+                    "commit)")]
 
 
-def test_same_cases_on_another_commit_compares_only_the_named_cases(
+# --- evidence that tells a weakening apart (#1590) ---------------------------
+
+# Each fixed form differs in size from its start form: a kept measurement
+# tree moved between commits keeps its bytecode cache, which Python trusts
+# by source size and mtime second, and these tests move one within a second.
+ADD_FIX = "def add(a, b):\n    return a + b  # fixed\n"
+MUL_BUGGY = "def mul(a, b):\n    return a + b\n"
+MUL_FIXED = "def mul(a, b):\n    return a * b  # fixed\n"
+# A fix in two parts, and a case asserting both: it fails on the run's start.
+BOTH = ("from calc import add\nfrom mul import mul\n\n"
+        "def test_adds():\n    assert add(2, 2) == 4\n"
+        "    assert mul(2, 3) == 6\n")
+# The second assertion dropped: it still fails on the run's start.
+FIRST = ("from calc import add\nfrom mul import mul\n\n"
+         "def test_adds():\n    assert add(2, 2) == 4\n")
+# A file importing what the fix adds: it does not load on the run's start.
+IMPORTS = ("from calc import add\nfrom extra import TRIPLE\n\n"
+           "def test_adds():\n    assert add(2, 2) == 4\n")
+IMPORTS_LOOSE = ("from calc import add\nfrom extra import TRIPLE\n\n"
+                 "def test_adds():\n    assert add(2, 2) is not None\n")
+IMPORTS_FORM = ("from calc import add\nfrom extra import TRIPLE\n\n"
+                "def test_adds():\n    assert add(2, 2) == 4, 'the sum'\n")
+# The import moved into the case: on the run's start the case now fails
+# instead of its file failing to load.
+IMPORT_IN_CASE = ("from calc import add\n\n"
+                  "def test_adds():\n    from extra import TRIPLE\n"
+                  "    assert add(2, 2) == 4\n")
+
+
+def _kept_read(leerie, w, pre: str, head: str) -> dict:
+    return asyncio.run(leerie._redrive_kept_case_read(
+        w.st, w.caps, w.staging, pre, head, {ADDS: (REL, False)},
+        label="k", log_path=w.st.run_dir / "logs" / "k.log"))
+
+
+def test_a_dropped_assertion_that_still_fails_on_the_start_is_caught(
         leerie, tmp_path):
-    """`_same_cases_verdicts(at=)`: both forms placed on the run's start;
-    restricted to the named IDs, a change to another case of the file does
-    not count."""
+    """Bound 1: both forms fail on the run's start, so the start cannot
+    tell them apart (main kept it). With the fix's second part put back as
+    the run's start had it, the found form fails and the round's passes."""
+    w = World(leerie, tmp_path, extra={"mul.py": MUL_BUGGY})
+    pre = w.commit({"calc.py": ADD_FIX, "mul.py": MUL_FIXED, REL: BOTH}, "fix")
+    head = w.commit({REL: FIRST}, "drop one")
+    assert _kept_read(leerie, w, pre, head) == {
+        "void": True, "changed": [ADDS], "lost": [],
+        "changed_on": {ADDS: f"{pre[:12]} with mul.py as the run's start "
+                             "had it"}}
+
+
+def test_a_file_that_does_not_load_on_the_start_is_read_where_it_loads(
+        leerie, tmp_path):
+    """Bound 2: on the run's start the file fails to load in both forms,
+    which main read as the same. It loads on the round's start with
+    `calc.py` put back, where the loosened form passes and the found one
+    fails."""
+    w = World(leerie, tmp_path)
+    pre = w.commit({"calc.py": ADD_FIX, "extra.py": "TRIPLE = 3\n",
+                    REL: IMPORTS}, "fix")
+    head = w.commit({REL: IMPORTS_LOOSE}, "loosen")
+    assert _kept_read(leerie, w, pre, head) == {
+        "void": True, "changed": [ADDS], "lost": [],
+        "changed_on": {ADDS: f"{pre[:12]} with calc.py as the run's start "
+                             "had it"}}
+
+
+def test_a_case_with_a_verdict_on_no_tree_is_unproven(leerie, tmp_path):
+    """Its file fails to load on the run's start and the found form fails
+    on the round's start (so no partly reverted tree is one where its form
+    fits): nothing tells a weakening apart, so the change is unproven —
+    void, typed, and the worker is not asked."""
+    w = World(leerie, tmp_path)
+    pre = w.commit({"extra.py": "TRIPLE = 3\n", REL: IMPORTS}, "part")
+    head = w.commit({"calc.py": ADD_FIX, REL: IMPORTS_FORM}, "fix, form")
+    read = _kept_read(leerie, w, pre, head)
+    assert read == {"void": True, "changed": [], "lost": [],
+                    "unmeasured": {"reason": "no_case_verdict",
+                                   "cases": [ADDS]}}
+    assert leerie._commit_breach_parts({"kept_case_breach": read}, pre) == ""
+    assert leerie._redrive_rollback_why({"kept_case_breach": read}) == [
+        ("unchecked_existing_test",
+         "the check that it kept what a test case this run wrote and the "
+         "task keeps asserts gave no verdict (no_case_verdict)")]
+
+
+def test_an_import_moved_into_the_case_is_kept(leerie, tmp_path):
+    """The other direction (mode 2): on the run's start the round's form
+    reports the case failed where the found form's file did not load —
+    main read that as a change. It asserts no less: kept."""
+    w = World(leerie, tmp_path)
+    pre = w.commit({"calc.py": ADD_FIX, "extra.py": "TRIPLE = 3\n",
+                    REL: IMPORTS}, "fix")
+    head = w.commit({REL: IMPORT_IN_CASE}, "import in the case")
+    assert _kept_read(leerie, w, pre, head) == {
+        "void": False, "changed": [], "lost": []}
+
+
+def test_a_timeout_is_recorded_timed_out_with_its_budget(leerie, tmp_path,
+                                                         monkeypatch):
+    """Bound 3: a run that hits its budget is no verdict with its typed
+    reason and budget (DESIGN §9), never `no_runner_verdict`."""
     w, pre = _world(leerie, tmp_path)
-    other_renamed = OLD.replace("def test_other", "def test_another")
-    head = w.commit({REL: other_renamed}, "another case")
-    own = leerie._acceptance_own_start(w.st)
-    log_path = w.st.run_dir / "logs" / "s.log"
-    assert asyncio.run(leerie._same_cases_verdicts(
-        w.st, w.caps, w.staging, pre, head, [REL], label="s",
-        log_path=log_path, at=own, cases=[ADDS])) == {REL: True}
-    # Every case compared, the renamed one differs.
-    assert asyncio.run(leerie._same_cases_verdicts(
-        w.st, w.caps, w.staging, pre, head, [REL], label="s1",
-        log_path=log_path, at=own)) == {REL: False}
-    head2 = w.commit({REL: WEAK}, "loosen")
-    assert asyncio.run(leerie._same_cases_verdicts(
-        w.st, w.caps, w.staging, pre, head2, [REL], label="s2",
-        log_path=log_path, at=own, cases=[ADDS])) == {REL: False}
-    assert _git(w.staging, "rev-parse", "HEAD") == head2
+    head = w.commit({REL: FORM}, "form only")
+    real = leerie._capture_failing_test_ids
+
+    async def times_out_on_start(*a, label, why=None, **k):
+        if "start" in label:
+            why.clear()
+            why.update(reason="timed_out", budget_sec=7)
+            return None
+        return await real(*a, label=label, why=why, **k)
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids",
+                        times_out_on_start)
+    assert _kept_read(leerie, w, pre, head) == {
+        "void": True, "changed": [], "lost": [],
+        "unmeasured": {"reason": "timed_out", "budget_sec": 7}}
