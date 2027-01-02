@@ -202,3 +202,16 @@ def test_a_prerequisite_that_failed_runs_again_at_the_next_use(
     assert _use(leerie, tree)["met"] is True
     assert (_installs(tree), _prereqs(tree)) == (1, 2)
     assert _ino(tree) == ino
+
+
+def test_a_prerequisite_output_is_the_trees_preparation(leerie, tree):
+    """A prerequisite batch's output is adopted into the kept tree's
+    preparation record (DESIGN §8 *A run of other content than its tree's
+    sees the tree as its preparation left it*), so a held-out run there
+    keeps it; the install's output is there from the recipe."""
+    assert _use(leerie, tree)["met"] is True
+    rec = leerie._PREPARED_UNTRACKED[os.path.realpath(tree["wt"])]
+    assert {"node_modules", "generated"} <= rec[0]
+    assert "generated/out.txt" in leerie._prepared_paths(rec)
+    assert leerie._clear_run_leftovers(tree["wt"], rec) == []
+    assert (Path(tree["wt"]) / "generated" / "out.txt").is_file()

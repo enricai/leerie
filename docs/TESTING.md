@@ -21553,3 +21553,50 @@ passing probe. `tests/test_keep_both_redrive.py` and
 through `_redrive_swing_withheld` then `_redrive_open_at_start`, which no
 longer takes `keep_both_open`, and `tests/test_redrive_one_routing_table.py`
 no longer passes it.
+
+## A run of other content than its tree's sees the tree as its preparation left it (#1593)
+
+`tests/test_held_out_run_sees_prepared_tree.py` (11 tests) drives real git, a
+real validity tree of the run's measurement pool and a real confined pytest
+through `_capture_failing_test_ids`. The class: a run read what an earlier
+run generated in the same tree from other file contents, because a held-out
+sandbox replaced a file over a tree still holding the take's earlier runs'
+ignored output, and the cache trusted metadata. The real-bytecode test forces
+the tree's `calc.py` second equal to the second the sandbox replaces it in
+(`os.utime`, then waiting for that second), so the same-size broken form's
+stale bytecode is deterministic; a suite cache keyed by its path covers both
+directions (mode 1 and mode 2). The suite's emulated sandbox
+(`tests/heldout_sandbox_emulator.py`) writes through to the tree, so the
+evidence is what the sandboxed run finds — its verdict, and the preparation
+test's case asserting the leftover is absent and the recipe build's output
+present — never the tree afterwards. The adoption of leerie's own setup is
+driven end to end: the build axis through `_measure_axes` on a committed
+view (a test axis's output is not adopted), a check prerequisite batch
+through `_passing_command_run`
+(`tests/test_setup_state_kept_tree.py::test_a_prerequisite_output_is_the_trees_preparation`),
+and a recipe run again in one take, which adopts none of the take's
+leftovers. On origin/main 8 of the 9 fail (the move test pins existing
+behaviour and passes there), and so does the prerequisite test. Undoing each
+rule fails its tests: `_run_streaming`'s clear switched off, the three
+real-path verdict tests; the build axis's adoption, its one test; the
+prerequisite batch's, its one test; the in-take re-preparation taking the
+whole listing again, its one test.
+
+The record is path by path since the review of PR #1600 found a whole-entry
+record wrong both ways. Two real-path tests pin that, each red on the PR's
+first form and on origin/main. First, the recipe's build makes an empty
+`var/log` and the case writes into it: the whole-entry record held no empty
+directory, the clear logged `removed … var`, and the held-out run failed
+(mode 2). Second, the suite keeps a path-keyed cache at `built/cache` inside
+the build's output directory: the whole-entry record kept all of `built/`,
+so the broken form read the fixed run's 4 and passed (mode 1).
+`test_the_clear_removes_only_what_the_record_lacks` checks
+`_prepared_listing` and `_clear_run_leftovers` on real git. It covers empty
+directories at the top and inside a tracked directory, a preparation file
+rewritten in place (kept), a link into a directory outside the tree (kept,
+never followed), and a run's files beside and inside preparation
+directories (removed). Mutations:
+- `--no-empty-directory` restored: that test and the empty-directory test
+  fail.
+- The walk beneath recorded entries dropped: those two and the cache test
+  fail.

@@ -566,7 +566,7 @@ _NAMES_ONLY = {
     # `_no_link_beneath` passes; any content is read through `_beneath`.
     "_build_repo_map", "_category_evidence_found", "_glob_task_references",
     "_node_lockfile_paths", "_output_entries", "_same_settings_path",
-    "_tree_bytes", "_vitest_filter_colliders",
+    "_tree_bytes", "_vitest_filter_colliders", "_walk_prepared",
     # One `os.fwalk` without following a link, each directory reached from
     # its parent's descriptor (`O_NOFOLLOW`): names only, no content read.
     "_add_dir_bits_beneath", "_strip_output_xattrs",

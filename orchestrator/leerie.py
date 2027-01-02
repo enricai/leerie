@@ -9360,7 +9360,7 @@ def _forget_installs(tree: Path) -> None:
     real = os.path.realpath(tree)
     for memo in (_KEPT_INSTALLS, _KEPT_TREES, _DEPS_FAILED,
                  _DEPS_KEPT, _INSTALL_OUTPUTS, _INSTALL_REUSED,
-                 _KEPT_REBUILT, _KEPT_PREREQS):
+                 _KEPT_REBUILT, _KEPT_PREREQS, _PREPARED_UNTRACKED):
         memo.pop(real, None)
     _DEPS_INSTALLED.discard(real)
     _DEPS_REUSED.discard(real)
@@ -16477,6 +16477,21 @@ async def _run_streaming(
     started = time.monotonic()
     try:
         async with _exec_lock().shared():
+            keep = (_PREPARED_UNTRACKED.get(os.path.realpath(sandbox.view))
+                    if sandbox is not None else None)
+            if keep is not None:
+                # A held-out run's lower layer is the tree as its preparation
+                # left it, never what the take's earlier runs of the tree's
+                # own content generated there: on disk, inside the held-out
+                # section, where no other command of the run reads or writes
+                # the tree (DESIGN §8 *A run of other content than its tree's
+                # sees the tree as its preparation left it*).
+                _log_undone(label or cmd[0], "removed",
+                            "untracked path(s) earlier runs generated, "
+                            "before a held-out run",
+                            await _off_loop(_clear_run_leftovers,
+                                            sandbox.view, keep),
+                            _tree_alias(sandbox.view))
             cpu_claim = await _cpu_claim_async(
                 label or cmd[0], _WORKER_CPU_WIDTH if cpu_share else None)
             cpus = _cpus_arg(cpu_claim) or []
@@ -59690,6 +59705,7 @@ _UNCLEAN_LINES_MAX = 20
 
 def _untracked_cmd(tree: str | Path, *, which: str = "unignored",
                    cached: bool = False, directory: bool = False,
+                   empty_directories: bool = False,
                    pathspec: str | None = None
                    ) -> tuple[list[str], dict[str, str] | None]:
     """THE listing of `tree`'s untracked files (DESIGN §8 *One ignore
@@ -59699,7 +59715,8 @@ def _untracked_cmd(tree: str | Path, *, which: str = "unignored",
     global ignore file). `which` is `unignored` (the untracked files that
     are not ignored), `ignored` (only the ignored ones) or `all` (every
     untracked file, ignored ones included). `cached` adds the tracked
-    files, `directory` collapses a wholly untracked directory to `dir/`,
+    files, `directory` collapses a wholly untracked directory to `dir/`
+    (an empty one left out unless `empty_directories`),
     `pathspec` limits the listing (literally). Returns `(args, env)`, the
     arguments after `git`; every
     other listing of untracked files in leerie goes through this one
@@ -59717,7 +59734,9 @@ def _untracked_cmd(tree: str | Path, *, which: str = "unignored",
     elif which != "all":
         raise ValueError(f"which={which!r}")
     if directory:
-        argv += ["--directory", "--no-empty-directory"]
+        argv.append("--directory")
+        if not empty_directories:
+            argv.append("--no-empty-directory")
     if pathspec is not None:
         argv += ["--", pathspec]
     return argv, env
@@ -61934,6 +61953,14 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     _DEPS_INSTALLED.add(key)
     _INSTALL_PATHS.add(key)
     _DEPS_PROVIDER_TIPS[key] = tips
+    # Taken again once the recipe has run (DESIGN §8 *A run of other content
+    # than its tree's sees the tree as its preparation left it*): whole in a
+    # tree a move or a teardown left with no record, which nothing has run in
+    # since; else what this run of the recipe adds to it, so what the take's
+    # runs left before it is never adopted.
+    prepared_before = _PREPARED_UNTRACKED.pop(key, None)
+    listed_before = (await _off_loop(_prepared_listing, tree)
+                     if prepared_before is not None else None)
     ok = True
     recipe = _recorded_provision(st, tree_alias).get("recipe") or []
     # The repository's own install, as the repository runs it — its
@@ -62165,6 +62192,15 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
         # takes nothing from it.
         at = await _worktree_tree_sha(tree) if prep is not None else None
         _PREP_READS[key] = (at, frozenset(prep)) if at else None
+        # What the preparation left, all a held-out run there sees beside
+        # the commit (`_clear_run_leftovers`).
+        prepared = await _off_loop(_prepared_listing, tree)
+        if prepared_before is None:
+            if prepared is not None:
+                _PREPARED_UNTRACKED[key] = prepared
+        else:
+            _PREPARED_UNTRACKED[key] = prepared_before
+            _adopt_prepared(tree, listed_before, prepared)
     # What a view's next tip may reuse: this install's key and what it
     # made, recorded only for an install that succeeded here.
     if ok and key in _INSTALL_OUTPUTS and files is not None:
@@ -63445,7 +63481,142 @@ def _remove_new_untracked(tree: str | Path, before: set[str]) -> list[str]:
     now = _untracked_files(tree)
     if now is None:
         return []
-    made = sorted(now - before)
+    return _remove_untracked_entries(tree, sorted(now - before))
+
+
+def _untracked_entries(tree: str | Path) -> frozenset[str] | None:
+    """Every untracked entry of `tree`, ignored ones included, a wholly
+    untracked directory as one and an empty directory as one (no trailing
+    `/`); None when git cannot say."""
+    found = _untracked_listing(tree, which="all", directory=True,
+                               empty_directories=True)
+    return (None if found is None
+            else frozenset(p.rstrip("/") for p in found))
+
+
+def _walk_prepared(tree: str | Path, tops: Iterable[str],
+                   known: set[str] | None = None,
+                   removed: list[str] | None = None) -> set[str] | None:
+    """Every path at or under each of `tops` in `tree` (a top that is gone
+    left out), links never followed, reading names and each directory
+    entry's own type — one `lstat` per directory, none per file, so a walk
+    of an install's hundred thousand paths stays cheap. With `known`, a path beneath a top
+    that it does not list is removed (`_remove_beneath`), appended to
+    `removed` and left out, and a directory that cannot be read is passed
+    over; without it, None when one cannot be read."""
+    seen: set[str] = set()
+    todo = [t for t in tops if os.path.lexists(os.path.join(tree, t))]
+    while todo:
+        rel = todo.pop()
+        seen.add(rel)
+        p = os.path.join(tree, rel)
+        try:
+            if not stat.S_ISDIR(os.lstat(p).st_mode):
+                continue
+        except OSError:
+            continue
+        try:
+            with os.scandir(p) as it:
+                found = list(it)
+        except OSError:
+            if known is None:
+                return None
+            continue
+        for e in found:
+            r = f"{rel}/{e.name}"
+            if known is not None and r not in known:
+                # As `_remove_untracked_entries` removes, never through a
+                # link on the way, but no parent with it: the directories
+                # above are the preparation's, empty or not.
+                _writable_dirs_to(tree, r)
+                with contextlib.suppress(OSError):
+                    _remove_beneath(Path(tree), Path(tree) / r)
+                if removed is not None:
+                    removed.append(r)
+                continue
+            try:
+                is_dir = e.is_dir(follow_symlinks=False)
+            except OSError:
+                is_dir = False
+            if is_dir:
+                todo.append(r)
+            else:
+                seen.add(r)
+    return seen
+
+
+def _prepared_listing(tree: str | Path) -> PreparedRecord | None:
+    """`tree`'s untracked paths as they are now, for its preparation record
+    (`_PREPARED_UNTRACKED`): its untracked entries (`_untracked_entries`,
+    an empty directory among them) and every path beneath each
+    (`_walk_prepared`). None when either cannot be read."""
+    tops = _untracked_entries(tree)
+    if tops is None:
+        return None
+    paths = _walk_prepared(tree, tops)
+    if paths is None:
+        return None
+    return _prepared_record(tops, paths)
+
+
+def _prepared_record(tops: Iterable[str], paths: Iterable[str]
+                     ) -> PreparedRecord:
+    """The `PreparedRecord` of untracked entries `tops` and `paths`."""
+    return frozenset(tops), zlib.compress(
+        b"\0".join(os.fsencode(p) for p in sorted(paths)))
+
+
+def _prepared_paths(rec: PreparedRecord) -> set[str]:
+    """Every path a preparation record lists."""
+    raw = zlib.decompress(rec[1])
+    return {os.fsdecode(p) for p in raw.split(b"\0") if p}
+
+
+def _clear_run_leftovers(tree: str | Path, keep: PreparedRecord
+                         ) -> list[str]:
+    """Remove every untracked path of `tree` that `keep` (its preparation,
+    `_PREPARED_UNTRACKED`) does not list and return them sorted: what
+    earlier runs generated there from the tree's own content, before a run
+    of other content (DESIGN §8 *A run of other content than its tree's
+    sees the tree as its preparation left it*). An untracked entry the
+    record holds neither as an entry nor above one goes whole; beneath an
+    entry it holds, every path it does not list goes, and what it lists —
+    an empty directory the preparation made, a file it wrote — stays. []
+    when git cannot say."""
+    now = _untracked_entries(tree)
+    if now is None:
+        return []
+    tops = keep[0]
+    made = sorted(p for p in now - tops
+                  if not any(k.startswith(p + "/") for k in tops))
+    _remove_untracked_entries(tree, made)
+    removed: list[str] = []
+    _walk_prepared(tree, tops, _prepared_paths(keep), removed)
+    return sorted(made + removed)
+
+
+def _adopt_prepared(tree: str | Path, before: PreparedRecord | None,
+                    now: PreparedRecord | None) -> None:
+    """Add to the kept tree `tree`'s preparation record what leerie's own
+    setup just added (`_prepared_listing` `now`, less `before`, taken just
+    before it), entry by entry and path by path: a check prerequisite
+    batch's setup, the build axis's output. What was there before it, a
+    leftover included, is not adopted. Nothing without a record or either
+    listing. On the loop, which owns the record."""
+    key = os.path.realpath(tree)
+    held = _PREPARED_UNTRACKED.get(key)
+    if held is None or before is None or now is None:
+        return
+    _PREPARED_UNTRACKED[key] = _prepared_record(
+        held[0] | (now[0] - before[0]),
+        _prepared_paths(held) | (_prepared_paths(now)
+                                 - _prepared_paths(before)))
+
+
+def _remove_untracked_entries(tree: str | Path, made: list[str]
+                              ) -> list[str]:
+    """Remove each untracked entry `made` (relative to `tree`) and the
+    directories that leaves empty; returns `made`."""
     # Never through a link the command left on the way (DESIGN §6 *Leerie
     # never writes through a path confined code shaped*). A nested
     # repository (a test's `git init` fixture) is listed as one `dir/`
@@ -63669,6 +63840,9 @@ _PEER_VIEW_WORKERS = frozenset({"implementer", "conformer"})
 # (zlib, `<path>NUL<state>NUL` per entry), kept whole so a difference can be
 # named (DESIGN §8 *A move that refuses says what it found*).
 InstallSnapshot = tuple[tuple[str, ...], bytes]
+# A preparation record (`_prepared_listing`): the tree's untracked entries
+# and, compressed, every path at or under them, `\0`-separated.
+PreparedRecord = tuple[frozenset[str], bytes]
 # A kept helper tree, kept across a run and moved to the next commit with its
 # install kept the way a view is: one mechanism (`_reuse_or_rebuild_kept_tree`,
 # whose docstring lists every consumer), first made for two — the held-out
@@ -63719,6 +63893,15 @@ _PREP_READS: dict[str, tuple[str, frozenset[str]] | None] = {}
 # among them), in the state leerie's own setup last left them: a kept tree's
 # check prerequisites retake it (`_retake_setup_snapshots`).
 _INSTALL_OUTPUTS: dict[str, InstallSnapshot] = {}
+# kept tree realpath -> its untracked paths (`_prepared_listing`: every
+# untracked entry, an empty directory among them, and every path beneath it)
+# as leerie's own preparation left them: the recipe's install and build (at the
+# end of `_ensure_worktree_deps`), with what a check prerequisite batch or the
+# build axis added after it (`_adopt_prepared`). What a held-out sandbox run
+# there may see beside the commit (`_clear_run_leftovers`; DESIGN §8 *A run
+# of other content than its tree's sees the tree as its preparation left
+# it*).
+_PREPARED_UNTRACKED: dict[str, PreparedRecord] = {}
 # kept tree realpath -> (the commit its prerequisites ran at, the
 # prerequisites run there that passed, or that are never run in any form
 # (`_ci_prepare`'s keys), the snapshot of the setup
@@ -65087,6 +65270,10 @@ def _kept_install_moved(tree_key: str,
     the next tip when the install's inputs are unchanged*."""
     _DEPS_INSTALLED.discard(tree_key)
     _DEPS_FAILED.pop(tree_key, None)
+    # The move's clean left the install alone: the preparation that follows
+    # is recorded whole (DESIGN §8 *A run of other content than its tree's
+    # sees the tree as its preparation left it*).
+    _PREPARED_UNTRACKED.pop(tree_key, None)
     if now[1] == made[3]:
         _DEPS_REUSED.add(tree_key)
         _DEPS_KEPT.pop(tree_key, None)
@@ -66201,6 +66388,13 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         # The gate is held only around the command itself, never around the
         # memo lookup or the install: a hit must stay free, and serialising
         # installs would throttle the very worktrees waiting to be measured.
+        # The build axis's output is the tree's preparation, as the recipe's
+        # build is (DESIGN §8 *A run of other content than its tree's sees
+        # the tree as its preparation left it*).
+        built_from = (await _off_loop(_prepared_listing, tree)
+                      if axis == "build"
+                      and os.path.realpath(tree) in _PREPARED_UNTRACKED
+                      else None)
         with _axis_tests(axis, selection, replacement):
             async with _blt_slot(caps), \
                     _leaves_tree_as_found(tree, axis, log_prefix) as left:
@@ -66223,6 +66417,9 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                         run_id=getattr(st, "run_id", None),
                         forbidden=forbidden, report=request, ci_env=ci_env,
                         reads_into=run_reads)
+        if built_from is not None:
+            _adopt_prepared(tree, built_from,
+                            await _off_loop(_prepared_listing, tree))
         _note_peak(st, whole_cmd, res.get("peak"), caps)
         # An axis that asked for no failing IDs keeps its result as it was:
         # its report serves the case record only.
@@ -71907,6 +72104,10 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
         return round(time.monotonic() - t0, 3)
     before = (await _off_loop(_setup_state_before, tkey, held)
               if at is not None else None)
+    # The tree's untracked entries before the batch: what it adds is the
+    # tree's preparation (`_adopt_prepared`).
+    listed = (await _off_loop(_prepared_listing, tree)
+              if at is not None else None)
     commit = await _tree_commit(tree)
     run_dir = os.path.realpath(st.run_dir)
     for rec, j, pre, key, argv, as_rec, pkey in todo:
@@ -71957,6 +72158,8 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
                 _PREREQ_OUTCOMES[okey] = (prior[0] + 1,
                                          str(run.get("log") or ""))
     if at is not None:
+        _adopt_prepared(tree, listed, await _off_loop(_prepared_listing,
+                                                      tree))
         snap, setup = await _off_loop(
             _retake_setup_snapshots, tkey, held, before)
         made = _KEPT_INSTALLS.get(tkey)

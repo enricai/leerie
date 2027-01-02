@@ -24347,6 +24347,58 @@ The view is bracketed by I2 like any tree, and the pool's move undoes what
 one measurement left before the next takes the tree, so one measurement's
 reports never reach the next.
 
+**A run of other content than its tree's sees the tree as its preparation
+left it** (#1593). The class: a run reads what an earlier run generated in
+the same tree from *other* file contents than the ones it executes, because
+leerie changed what the tree's files hold and left the earlier output in
+place, and a tool's cache trusts metadata, not content — CPython's bytecode
+is trusted by its source's size and modification second, and a suite's own
+cache may be keyed by nothing but its path. Leerie changes a tree's content
+in two ways. A move to another commit is one, and its clean already removes
+everything untracked but the install's outputs (*A view moves to the next tip
+when the install's inputs are unchanged*). The other is a held-out sandbox
+that places, replaces or removes files over the tree: its lower layer is the
+tree on disk, holding what the take's earlier runs of the tree's own content
+generated there (a test run's `__pycache__/`, its report cache — ignored, so
+I2 leaves them). Measured on the real path: a case run unsandboxed on a
+validity tree, then in a sandbox replacing the module under test with a
+same-size broken form in the same second as the tree file's checkout,
+reported the broken form passing, 8 of 8 (0 of 12 with the seconds left to
+chance, the timing the issue saw once in eight); with a cache keyed by path
+alone, every time. So before every held-out sandbox run
+(`_run_streaming(sandbox=)`), every untracked path of the tree that its last
+preparation did not leave is removed from the tree (`_clear_run_leftovers`).
+The record is path by path: every untracked entry the preparation left, an
+empty directory included, and every path beneath each one. A record of whole
+entries cannot tell the two halves of a directory apart — a directory the
+preparation made empty (a build's `mkdir var/log`) was no entry at all, so
+the first run to write into it had the whole directory removed, the
+preparation's half with it (a mode-2 regression found in review); and a
+directory the preparation filled (an install's packages, a build's output)
+was one entry, so whatever a later run wrote inside it (a tool's cache, a
+test build's artefacts) stayed. Within the preparation's directories, a path
+the record does not list is a run's and goes, and the directories the
+preparation made stay, empty or not. The listing reads names only — a
+directory entry's own type, never a stat per file — so the clear costs a
+walk of the preparation's directories (about half a second over a hundred
+thousand paths). The preparation is what leerie's own commands made the tree: the recipe's
+install and build (recorded at the end of `_ensure_worktree_deps` in a kept
+tree, `_PREPARED_UNTRACKED`, whole after a move, and, when the recipe runs
+again without one, only with what it adds), and what a check prerequisite
+batch or the build axis adds after it, adopted into that record path by path. It is done on disk, inside the
+held-out section: the execution lock is held exclusive there, so no other
+command of the run reads or writes the tree meanwhile, and a later run of the
+tree's own content only regenerates what it needs. A tree with no record (one
+leerie never prepared, a tree a worker writes) has nothing removed: nothing
+tells a leftover there from the tree's own files, as I2 without its
+before-listing removes none. What the preparation itself generated stays, a
+build output included: it is the tree's by design, made from the committed
+sources. So does a path the preparation left that a later run rewrote in
+place: a held-out sandbox writes only its overlay, so what is rewritten on
+disk comes from an unsandboxed run of the tree's own content, the content the
+preparation was made from, and removing it could take state a setup made (a
+database) from the run that reads it.
+
 Nothing a measurement reads comes from a tree a worker can write. Its
 environment is installed by leerie into the view, from the view's own
 committed manifests and lockfile: the provision recipe's `install` entries
