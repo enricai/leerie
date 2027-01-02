@@ -478,9 +478,12 @@ def test_the_latest_note_of_a_target(leerie):
     def latest(cur, members=("s1",)):
         return leerie._redrive_latest_note(old, cur, list(members))
     assert latest({"item-0": new})["evidence"] == "now"
-    assert latest({"item-0": old})["evidence"] == "then"
+    # Read again unchanged: still the note as it reads now, never the
+    # routed copy (#1582).
+    same = {**old, "evidence": "rebuilt"}
+    assert latest({"item-0": same})["evidence"] == "rebuilt"
     # Gone, no longer these members', or scheduled as the next round's
-    # escalation: the routed note, which its reading then closes.
-    assert latest({}) is old
-    assert latest({"item-0": new}, ["s9"]) is old
-    assert latest({"item-0": {**new, "escalation": True}}) is old
+    # escalation: closed.
+    assert latest({}) is None
+    assert latest({"item-0": new}, ["s9"]) is None
+    assert latest({"item-0": {**new, "escalation": True}}) is None

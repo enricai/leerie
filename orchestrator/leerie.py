@@ -55803,7 +55803,12 @@ def _unmet_item_ledger(unmet: Iterable[object],
     `conflict` and `objection` — each `{item_index, kind, record}`
     (`unrouted` with `driven`). An item a conflict froze — wholly, or the part an
     own-defect conflict stopped — is here, with each conflict: it is
-    unmet."""
+    unmet. It is the only reading of the verdict's unmet entries (#1582):
+    each item carries its sources `by` (the entry's non-empty list, else
+    its `settled_by`, else the judge), its whole `evidence`, `evidence_by` —
+    each source's own recorded evidence, else the whole evidence, which is
+    what a fixer is handed when every source is — its `locations` and the
+    `entry` itself."""
     items: list[dict] = []
     idx: set[int] = set()
     for u in unmet:
@@ -55816,7 +55821,21 @@ def _unmet_item_ledger(unmet: Iterable[object],
             continue
         else:
             idx.add(i)
-        items.append({"item_index": i, "item": str(u.get("item") or "")})
+        # An entry that names no source is the judge's (its default).
+        by = ([str(b) for b in u["by"]]
+              if isinstance(u.get("by"), list) and u["by"]
+              else [str(u["settled_by"])] if u.get("settled_by")
+              else ["judge"])
+        ev = str(u.get("evidence") or "")
+        eb = u.get("evidence_by") if isinstance(u.get("evidence_by"),
+                                                dict) else {}
+        locs = u.get("locations")
+        items.append({"item_index": i, "item": str(u.get("item") or ""),
+                      "by": by, "evidence": ev,
+                      "evidence_by": {b: str(eb.get(b) or ev) for b in by},
+                      "locations": (list(locs) if isinstance(locs, list)
+                                    else []),
+                      "entry": u})
     rds = [rd for rd in rds if isinstance(rd, dict)]
     driven = {i for rd in rds for i in rd.get("items_driven") or []}
     why: list[dict] = []
@@ -75598,16 +75617,15 @@ def _prior_delivery_residual(st: "State") -> dict | None:
                     acc_residual.get("held_back_failing_sets") or 0),
                 "cases":[str(c)[:200] for c in
                           (acc_residual.get("cases") or [])][:10]}
-        if unmet_after:
+        left = _unmet_item_ledger(unmet_after, ())["items"]
+        if left:
             residual["unmet_after"] = [
-                {"item": (u.get("item") or "")[:200],
-                 "evidence": (u.get("evidence") or "")[:400]}
-                for u in unmet_after[:3]]
+                {"item": u["item"][:200], "evidence": u["evidence"][:400]}
+                for u in left[:3]]
             # The items no worker of that run was handed, typed, so the
             # next plan owns them (DESIGN §8 *An unmet item reaches its
             # owner, or is recorded as reaching none*).
-            still = {u.get("item_index") for u in unmet_after
-                     if isinstance(u, dict)}
+            still = {u["item_index"] for u in left}
             unrouted = [u for _a, h in _repo_holders(data)
                         for u in ((h.get("delivery_redrive") or {})
                                   .get("unrouted_items") or [])
@@ -102867,9 +102885,10 @@ def _redrive_swing_withheld(n: dict, keep_both_open: dict[int, dict]
     of its unmet reading still driveable (DESIGN §8 *A keep-both swing
     before a reconcilable probe is contested*; #1576, *A break is blamed on
     what the commit changed*; #1577), its `evidence` rebuilt from the
-    other sources' own (`evidence_by`). None when the swing drives every
-    source: the item waits for the swing whole. Any other note, or an item
-    with no swing open, is `n`."""
+    other sources' own (`evidence_by`, the one account's, which every item
+    note carries; #1582), each withheld source named (`withheld`). None
+    when the swing drives every source: the item waits for the swing whole.
+    Any other note, or an item with no swing open, is `n`."""
     t = keep_both_open.get(n.get("item_index")) \
         if n.get("kind") == "unmet_item" else None
     if t is None:
@@ -102887,9 +102906,11 @@ def _redrive_swing_withheld(n: dict, keep_both_open: dict[int, dict]
     def kept(b: str) -> bool:
         return not (t.get("probe") if b == "falsifier" else t.get("parts"))
     out["by"] = [b for b in n.get("by") or () if kept(b)]
-    eb = {b: v for b, v in (n.get("evidence_by") or {}).items() if kept(b)}
+    eb = {b: v for b, v in n["evidence_by"].items() if kept(b)}
     out["evidence_by"] = eb
-    out["evidence"] = " | ".join(eb[b] for b in out["by"] if eb.get(b))
+    out["evidence"] = " | ".join(dict.fromkeys(eb.values()))
+    out["withheld"] = {b: "keep_both_swing" for b in n.get("by") or ()
+                       if not kept(b)}
     return out
 
 
@@ -102947,18 +102968,22 @@ def _redrive_own_note(n: dict, members: list[str]) -> dict:
 
 
 def _redrive_latest_note(n: dict, current: dict[str, dict],
-                         members: list[str]) -> dict:
-    """Routed note `n` as its target reads now: its note in `current` when it
-    was read again since the round began. One no longer read open, no longer
-    these `members`', or scheduled as an escalation (the next round's) keeps
-    `n`, whose reading is then stale and so closed
-    (`_redrive_open_at_start`)."""
-    cur = current.get(n["key"])
-    if (cur is None or cur["reading"] == n["reading"]
-            or cur.get("escalation")
-            or (cur.get("claimed_by")
-                and not set(cur["claimed_by"]) & set(members))):
+                         members: list[str]) -> dict | None:
+    """Routed note `n` as its target reads now (DESIGN §8 rule 8; #1582): a
+    note of a `read` kind is its note in `current`, built from the one
+    account on the tree the group starts from, for these `members` — never
+    `n` as it was stored when routed, which may lack what the note carries
+    now. None (closed) when its target is no longer read open, or was read
+    again since and is no longer these `members`' or is scheduled as an
+    escalation (the next round's). A note of any other kind is `n`."""
+    if (_REDRIVE_ROUTES.get(n["kind"]) or {}).get("open") != "read":
         return n
+    cur = current.get(n["key"])
+    if cur is None or (cur["reading"] != n["reading"] and (
+            cur.get("escalation") or (
+                cur.get("claimed_by")
+                and not set(cur["claimed_by"]) & set(members)))):
+        return None
     return _redrive_own_note(cur, members)
 
 
@@ -103487,16 +103512,14 @@ def _redrive_probe_key(row: object) -> str:
     return "falsifier:" + _probe_digest(rel, body)
 
 
-def _redrive_evidence_keys(u: dict, row: object, *,
+def _redrive_evidence_keys(by: Iterable[str], row: object, *,
                            contested: bool = False) -> list[str]:
-    """The keys of an `unmet_final` entry's evidence, one per source of its
-    `by` (`["judge"]` when absent): a falsifier source is its confirmed
+    """The keys of an unmet item's evidence, one per source `by` (the one
+    account's, `_unmet_item_ledger`): a falsifier source is its confirmed
     probe (`_redrive_probe_key`); a contested one is none — a measured
     conflict already decided it is not handed on again, and the outcome
     says why (rule 4). Any other source is its name: a judge re-reading
     the item unmet again is the same finding."""
-    by = ([str(b) for b in u["by"]] if isinstance(u.get("by"), list)
-          else ["judge"])
     out: set[str] = set()
     for b in by:
         if b == "falsifier":
@@ -103684,30 +103707,33 @@ def _redrive_item_notes(unmet_final: list, claims: dict[int, dict],
     fixer may be shown. Its note carries `process: true`.
 
     Any other is an `unmet_item` note carrying those sources alone and
-    only their evidence (`evidence_by`), plus the shown `probe` when the
-    falsifier is one of them; an entry without `evidence_by` whose sources
-    are not all reproducible carries no evidence, since its joined prose
-    is never split by code. Every note carries `evidence_keys`, the
-    `_redrive_evidence_keys` of the evidence it hands on."""
+    only their evidence (`evidence_by`, the one account's: each source's
+    own, else the entry's whole evidence), plus the shown `probe` when the
+    falsifier is one of them. Every note carries `evidence_keys`, the
+    `_redrive_evidence_keys` of the evidence it hands on; a note or record
+    whose falsifier a conflict stopped names it `frozen`. The entries are
+    read only through `_unmet_item_ledger`: what may be driven is a
+    projection of the one account of the run's unmet items (DESIGN §8 rule
+    8; #1582)."""
     by_row = {r.get("item_index"): r for r in rows or []
               if isinstance(r, dict)}
     shown_idx = set(shown_idx)
     contested = set(contested)
     notes: list[dict] = []
     unrepro: list[dict] = []
-    for u in unmet_final or []:
-        i = u.get("item_index") if isinstance(u, dict) else None
-        if not isinstance(i, int) or i >= n_items:
+    for u in _unmet_item_ledger(unmet_final or [], ())["items"]:
+        i = u["item_index"]
+        if i is None or i >= n_items:
             continue
         cl = claims.get(i) or {}
         process = cl.get("kind") == "process"
-        by = ([str(b) for b in u["by"]] if isinstance(u.get("by"), list)
-              else ["judge"])
+        by = u["by"]
         scope = conflict_scope(i, by_row.get(i)) if conflict_scope else None
         stopped = i in contested or bool(scope and scope[0])
         probe = (_falsifier_shown_probe(by_row.get(i), shown_idx, suite)
                  if "falsifier" in by and not stopped else None)
-        keys = _redrive_evidence_keys(u, by_row.get(i), contested=stopped)
+        keys = _redrive_evidence_keys(by, by_row.get(i), contested=stopped)
+        frozen = ["falsifier"] if stopped and "falsifier" in by else []
         owners: list[str] = []
         locs: list = []
         # Per kept location, the subtasks that wrote it (aligned with locs).
@@ -103716,9 +103742,8 @@ def _redrive_item_notes(unmet_final: list, claims: dict[int, dict],
             owners = (list(probe_owners(probe))
                       if probe is not None and probe_owners else [])
             repro = ["falsifier"] if owners else []
-            raw = u.get("locations")
-            locs = ([x for x in raw if isinstance(x, dict) and x.get("path")]
-                    if isinstance(raw, list) else [])
+            locs = [x for x in u["locations"]
+                    if isinstance(x, dict) and x.get("path")]
             if locs and "judge" in by and location_owners:
                 kept: list = []
                 for loc in locs:
@@ -103742,30 +103767,23 @@ def _redrive_item_notes(unmet_final: list, claims: dict[int, dict],
             unrepro_only = (probe is None and set(by) == {"falsifier"}
                             and not stopped)
             if process and not unrepro_only:
-                unrepro.append({"item_index": i, "item": u.get("item", ""),
-                                "reason": "no_code_target", "keys": keys})
+                unrepro.append({"item_index": i, "item": u["item"],
+                                "reason": "no_code_target", "keys": keys,
+                                **({"frozen": frozen} if frozen else {})})
                 continue
             unrepro.append({
-                "item_index": i, "item": u.get("item", ""),
+                "item_index": i, "item": u["item"],
                 "reason": "unreproducible",
-                "probed": _redrive_probed(by_row.get(i)), "keys": keys})
+                "probed": _redrive_probed(by_row.get(i)), "keys": keys,
+                **({"frozen": frozen} if frozen else {})})
             continue
-        eb = u.get("evidence_by")
-        if isinstance(eb, dict):
-            evidence = " | ".join(str(eb[b]) for b in repro if eb.get(b))
-        elif repro == by:
-            evidence = str(u.get("evidence") or "")
-        else:
-            evidence = ""
-        ek = _redrive_evidence_keys(
-            {"by": repro}, by_row.get(i))
+        # A group handed some sources is shown only theirs.
+        eb = {b: u["evidence_by"][b] for b in repro if u["evidence_by"][b]}
+        ek = _redrive_evidence_keys(repro, by_row.get(i))
         note = {"kind": "unmet_item", "key": f"item-{i}",
-                "item_index": i, "item": u.get("item", ""),
-                "evidence": evidence, "by": repro,
-                # Each source's own evidence, so a group handed some of
-                # them is shown only theirs (`_redrive_swing_withheld`).
-                "evidence_by": ({b: str(eb[b]) for b in repro if eb.get(b)}
-                                if isinstance(eb, dict) else {}),
+                "item_index": i, "item": u["item"],
+                "evidence": " | ".join(dict.fromkeys(eb.values())),
+                "by": repro, "evidence_by": eb,
                 "claimed_by": (owners if process
                                else list(cl.get("claimed_by") or [])),
                 "evidence_keys": ek}
@@ -103778,6 +103796,8 @@ def _redrive_item_notes(unmet_final: list, claims: dict[int, dict],
             note["probe"] = probe
         if scope is not None and scope[1]:
             note["conflicted"] = scope[1]
+        if frozen:
+            note["frozen"] = frozen
         # Why the evidence the note does not carry reaches no fixer: a
         # process item's is evidence (e.g. the judge's) that no located
         # owner or shown probe carries to a fixer; any other item's is a
@@ -117876,16 +117896,9 @@ def _judge_majority_items(unmet: Iterable[object]) -> list[int]:
     delivery judge's 2-of-3 vote settled — `settled_by`/`by` naming the
     judge, or naming nothing (the judge is the default) — the ones a
     re-judge must re-vote whole (`_delivery_judge_unmet(full_vote=)`)."""
-    out: list[int] = []
-    for u in unmet:
-        if not isinstance(u, dict) or not isinstance(u.get("item_index"),
-                                                     int):
-            continue
-        by = u.get("by") if isinstance(u.get("by"), list) else (
-            [u["settled_by"]] if u.get("settled_by") else [])
-        if not by or "judge" in by:
-            out.append(u["item_index"])
-    return sorted(set(out))
+    return sorted({u["item_index"]
+                   for u in _unmet_item_ledger(unmet, ())["items"]
+                   if u["item_index"] is not None and "judge" in u["by"]})
 
 
 def _falsifier_withdrawn(row: object) -> bool:
@@ -118013,14 +118026,15 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
     rule 4; #1382)."""
     items = st.data.get("required_items") or []
     gate = st.data.get("delivery_gate") or {}
-    prior = {u.get("item_index"): u for u in (gate.get("unmet_final") or [])
-             if isinstance(u, dict)}
+    prior = {u["item_index"]: u for u in _unmet_item_ledger(
+        gate.get("unmet_final") or [], ())["items"]
+        if u["item_index"] is not None}
     rows = {r.get("item_index"): r for r in (gate.get("items") or [])
             if isinstance(r, dict)}
     withdrawn = {i for i in indices if _falsifier_withdrawn(rows.get(i))}
 
     def sources(i: int) -> set[str]:
-        by = set((prior.get(i) or {}).get("by") or ["judge"])
+        by = set((prior.get(i) or {"by": ["judge"]})["by"])
         if i in withdrawn:
             by = (by - {"falsifier"}) or {"judge"}
         return by
@@ -118045,18 +118059,14 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
         def crashed(i: int) -> dict:
             # A re-judge that read nothing of `i`: unmet with the evidence
             # it had (DESIGN §8 *A re-judge that crashed read nothing*).
-            p_ = prior.get(i) or {}
-            eb = p_.get("evidence_by")
-            kept = ({k: v for k, v in eb.items()
+            p_ = prior.get(i)
+            kept = ({k: v for k, v in p_["evidence_by"].items()
                      if k not in _REDRIVE_UNREPRODUCIBLE_BY}
-                    if isinstance(eb, dict) else None)
+                    if p_ is not None else {})
             v = {"unmet": True, "by": ["judge"], "crashed": True,
-                 "evidence": (" | ".join(map(str, kept.values()))
-                              if kept is not None else
-                              str(p_.get("evidence") or ""))}
-            if kept is not None:
-                v["evidence_by"] = {"judge": v["evidence"]}
-            if p_.get("locations"):
+                 "evidence": " | ".join(dict.fromkeys(kept.values()))}
+            v["evidence_by"] = {"judge": v["evidence"]}
+            if p_ is not None and p_["locations"]:
                 v["locations"] = list(p_["locations"])
             return v
         try:
@@ -118072,7 +118082,8 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                         models, efforts, phase_label="redrive",
                         exec_digest=record, typed_evidence=evidence,
                         only=judge_idx, routing=routing,
-                        full_vote=_judge_majority_items(prior.values()),
+                        full_vote=_judge_majority_items(
+                            [u["entry"] for u in prior.values()]),
                         item_details=details, handed=handed)
                 except DeliveryJudgeBudgetExceeded as e:
                     if e.partial is None:
@@ -118141,7 +118152,7 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
             for i in judge_idx:
                 out[i] = crashed(i)
     for i in indices:
-        if ("falsifier" not in set((prior.get(i) or {}).get("by") or [])
+        if ("falsifier" not in (prior.get(i) or {"by": []})["by"]
                 or i in withdrawn):
             continue
         fi = (rows.get(i) or {}).get("falsifier") or {}
@@ -118197,12 +118208,11 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
             # (`_redrive_apply_read`).
             cur["probe_pass"] = ran
         if still:
-            p_ = prior.get(i) or {}
-            eb = p_.get("evidence_by")
-            # Its own evidence: the falsifier's, when the prior entry
-            # recorded each source's.
-            mine = str((eb.get("falsifier") if isinstance(eb, dict)
-                        else p_.get("evidence")) or "")
+            p_ = prior.get(i)
+            # Its own evidence: the falsifier's, as the one account reads
+            # the prior entry (its own, else the entry's whole evidence).
+            mine = (p_["evidence_by"].get("falsifier", p_["evidence"])
+                    if p_ is not None else "")
             if crossing:
                 # First, so the evidence's bound never cuts it.
                 mine = _limit_crossing_evidence(crossing) + (
@@ -118321,8 +118331,9 @@ def _record_item_reads(st: "State", sha: str, indices: Iterable[int],
     gate = st.data.get("delivery_gate") or {}
     rows = {r["item_index"]: r for r in gate.get("items") or []
             if isinstance(r, dict) and isinstance(r.get("item_index"), int)}
-    unmet = {u["item_index"]: u for u in gate.get("unmet_final") or []
-             if isinstance(u, dict) and isinstance(u.get("item_index"), int)}
+    unmet = {u["item_index"]: u["entry"] for u in _unmet_item_ledger(
+        gate.get("unmet_final") or [], ())["items"]
+        if u["item_index"] is not None}
     keep = {str(i): {"row": copy.deepcopy(rows[i]),
                      "unmet": copy.deepcopy(unmet.get(i))}
             for i in indices if isinstance(rows.get(i), dict)
@@ -122698,9 +122709,9 @@ async def _restamp_verdict_on_head(leerie_dir: Path, st: "State", caps: dict,
     if head and _epoch_equal(gate.get("final_sha"), head):
         return
     items = st.data.get("required_items") or []
-    idx = sorted({u["item_index"] for u in gate.get("unmet_final") or []
-                  if isinstance(u, dict)
-                  and isinstance(u.get("item_index"), int)}
+    idx = sorted({u["item_index"] for u in _unmet_item_ledger(
+                      gate.get("unmet_final") or [], ())["items"]
+                  if u["item_index"] is not None}
                  | {r["item_index"] for r in gate.get("items") or []
                     if isinstance(r, dict)
                     and r.get("verdict") in ("met", "unmet", "unknown")
@@ -122870,9 +122881,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     dg0 = st.data.get("delivery_gate") or {}
     rows0 = {r.get("item_index"): r for r in dg0.get("items") or []
              if isinstance(r, dict)}
-    owed = sorted(u["item_index"] for u in dg0.get("unmet_final") or []
-                  if isinstance(u, dict) and "falsifier" in (u.get("by") or [])
-                  and _falsifier_withdrawn(rows0.get(u.get("item_index"))))
+    owed = sorted(u["item_index"] for u in _unmet_item_ledger(
+        dg0.get("unmet_final") or [], ())["items"]
+                  if u["item_index"] is not None and "falsifier" in u["by"]
+                  and _falsifier_withdrawn(rows0.get(u["item_index"])))
     if owed:
         at = await _whole_change_head(st, staging)
         await _off_loop(_redrive_apply_read, st, await _redrive_recheck_items(
@@ -122950,9 +122962,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     def unmet_items() -> list:
         unmet = (st.data.get("delivery_gate") or {}).get("unmet_final") or []
         if _multi_repo():
-            unmet = _unmet_items_of_specs(
-                plan_specs, [u for u in unmet if isinstance(u, dict)],
-                _repo_alias())
+            unmet = _unmet_items_of_specs(plan_specs, unmet, _repo_alias())
         return unmet
 
     def item_split() -> tuple[list[dict], list[dict]]:
@@ -122988,13 +122998,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         contested = _redrive_item_wide_contests(rec["contested_probes"])
         shown_ = {s_.get("index") for s_ in shown}
         out: dict[int, dict] = {}
-        for u in unmet_items():
-            i = u.get("item_index") if isinstance(u, dict) else None
-            if (not isinstance(i, int) or i in contested
+        for u in _unmet_item_ledger(unmet_items(), ())["items"]:
+            i = u["item_index"]
+            if (i is None or i in contested
                     or (claims.get(i) or {}).get("kind") != "process"
-                    or "falsifier" not in (
-                        [str(b) for b in u["by"]]
-                        if isinstance(u.get("by"), list) else ["judge"])):
+                    or "falsifier" not in u["by"]):
                 continue
             p_ = _falsifier_shown_probe(rows_.get(i), shown_,
                                         _browser_suite(st))
@@ -123676,9 +123684,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         met_before = _redrive_met_items(st)
         want = set(_redrive_items_unread(
             st, [*start_items, *also,
-                 *(u.get("item_index") for u in (st.data.get(
-                     "delivery_gate") or {}).get("unmet_final") or []
-                   if isinstance(u, dict))], ep, det_sha))
+                 *(u["item_index"] for u in _unmet_item_ledger((st.data.get(
+                     "delivery_gate") or {}).get("unmet_final") or [],
+                     ())["items"] if u["item_index"] is not None)],
+            ep, det_sha))
         want |= {int(k) for k in (_ratchet_record(st).get("unverified")
                                   or {}) if str(k).isdigit()}
         met = [i for i in _redrive_met_unread(st, ep) if i not in want]
@@ -123899,11 +123908,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                            if n["kind"] == "keep_both_case"}
                 readings_now = {k: n["reading"] for k, n in current.items()}
                 answered = _redrive_answered(rec, at, cap, rnd)
+                latest = [m for m in (
+                    _redrive_latest_note(n, current, g["members"])
+                    for n in g["notes"]) if m is not None]
                 live = [n for n in (
-                    _redrive_swing_withheld(
-                        _redrive_latest_note(n, current, g["members"]),
-                        kb_open)
-                    for n in g["notes"]) if n is not None
+                    _redrive_swing_withheld(m, kb_open) for m in latest)
+                    if n is not None
                     and _redrive_open_at_start(
                         n, failing=F, held=H, cleared=cleared,
                         settled=settled, readings=readings_now,
@@ -124693,13 +124703,13 @@ def _unmet_items_of_specs(specs: dict, unmet: list[dict],
     hand a repository its items by."""
     claims = _item_claims(specs)
     out: list[dict] = []
-    for u in unmet:
-        claimers = (claims.get(u.get("item_index")) or {}).get(
+    for u in _unmet_item_ledger(unmet, ())["items"]:
+        claimers = (claims.get(u["item_index"]) or {}).get(
             "claimed_by") or []
         repos = {_subtask_repo(specs[sid]) for sid in claimers
                  if isinstance(specs.get(sid), dict)}
         if not repos or alias in repos:
-            out.append(u)
+            out.append(u["entry"])
     return out
 
 
@@ -136327,10 +136337,10 @@ def _collect_unmet_evidence(st: "State",
             contests.setdefault(w["item_index"], w["record"])
         elif w["kind"] == "objection":
             objections.setdefault(w["item_index"], []).append(w["record"])
-    for u in gate.get("unmet_final") or []:
-        if not isinstance(u, dict) or "falsifier" not in (u.get("by") or []):
+    for it in ledger["items"]:
+        if "falsifier" not in it["by"]:
             continue
-        i = u.get("item_index")
+        u, i = it["entry"], it["item_index"]
         fi = (rows.get(i) or {}).get("falsifier")
         samples = [x for x in (fi.get("samples") or [] if isinstance(
             fi, dict) else []) if isinstance(x, dict) and x.get("confirmed")]
