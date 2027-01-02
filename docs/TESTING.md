@@ -4314,6 +4314,42 @@ unsettled draw included. Before `_same_reading_binding`, 3 of the 5 fail
 inherited `no`: a false done). Mutations: the input-class gate removed, the
 same 3 fail; only the settled/trusted part removed, 1 fails.
 
+### A conflict stands only while its round's commit does (#1597)
+
+`tests/test_redrive_conflict_of_rolled_back_round.py` (5 tests) pins DESIGN
+§8 *A conflict stands only while its round's commit does*. The real-path
+test is the flip replay of `tests/test_met_items_refalsified_after_kept_rounds.py`
+(real `_run_delivery_redrive`, its in-round judgment step, own-defect
+hand-back in a resumed session, settle, and the flip's B* rollback), with
+`claude_p` stubbed and the re-decision replaced by a judgment that reads the
+tree. Round 1 writes a defect line, answers it `fixed` without a commit, and
+so declares an own-defect conflict; the flip rolls round 1 back. The test
+asserts the conflict is in `conflicts_withdrawn` with the flip's reason,
+`conflicts` is empty and the key is not in `_redrive_conflicted`. Round 2
+writes the same line again; the test asserts it is handed back to round 2's
+own session, which repairs it, that the shipped `calc.py` is clean, and that
+`_decide_outcome` names no conflict. Three unit tests of
+`_redrive_defects_unkept` cover these cases: a rolled-back or interrupted
+group's conflict and contests are withdrawn, a trade conflict and a kept
+round's conflict stand, the call is idempotent, a kept group's conflict
+stands, and a second trade's contest (`item_conflict_retrade`) stands. A
+fifth test drives the real re-drive cut off mid-group and the real resume
+undo (`_resolve_in_flight_redrive`, the harness of
+`tests/test_redrive_ceiling_counts_verdicts.py`). A conflict and contest the
+group's settle saved before the cut are withdrawn with the interrupted
+reason. On origin/main 4 of the 5 fail (the kept-group control passes on
+both). Mutations: no withdrawal, 3 fail; no second-trade exclusion, 1 fails;
+an interrupted group not undone, 1 fails.
+
+`tests/test_every_redrive_undo_reopens_what_it_closed.py` (2 tests, a
+repo-wide guard) reads the rule off `orchestrator/leerie.py`: every function,
+nested ones included, that marks a re-drive group entry (`ge` / `ge_`)
+`rolled_back` or `interrupted` also calls `_redrive_defects_unkept`. It
+asserts the four routes are found and checks an ablation source. On
+origin/main it fails (three routes lack the call). Dropping any one of the
+three new calls (verdict rollback, early breach, interrupted undo) fails it;
+dropping the interrupted one also fails the fifth test above.
+
 ### A later probe of an item in conflict, failing elsewhere, is driven (#1551)
 
 `tests/test_redrive_own_defect_conflict_scope.py` (9 test functions at

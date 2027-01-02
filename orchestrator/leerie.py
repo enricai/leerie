@@ -115398,19 +115398,62 @@ def _redrive_keep_both_kept(n: dict, ge: dict) -> bool:
 
 
 def _redrive_defects_unkept(rec: dict) -> None:
-    """Groups kept and then rolled back with a flip (DESIGN §8 *Delivery
-    re-drive* rule 1): a solution defect only they drove is open again —
-    dropped from `defects_driven`, so the next group it is routed to is
-    handed it. A key no group records (driven before groups recorded theirs)
-    stays."""
-    groups = [ge for rd in rec.get("rounds") or [] if isinstance(rd, dict)
+    """What only undone re-drive groups closed is open again (DESIGN §8
+    *Delivery re-drive* rule 1, *A conflict stands only while its round's
+    commit does*; #1597). A group is undone when it is rolled back — in its
+    own verdict, or later with the groups built on it — or undone after an
+    interruption. A solution defect only undone groups drove leaves
+    `defects_driven`, so the next group it is routed to is handed it; a key
+    no group records (driven before groups recorded theirs) stays. An
+    own-defect conflict an undone group declared was a verdict on a commit
+    the run branch no longer holds: it moves to `conflicts_withdrawn`, with
+    why its group went, and the `own_defect` contests it made leave
+    `contested_probes` — never a contest of an item the group's second trade
+    contested (`item_conflict_retrade`), which its rollback made. A trade
+    conflict, declared on rolled-back attempts by construction, stays.
+    Idempotent."""
+    groups = [(rd.get("round"), ge) for rd in rec.get("rounds") or []
+              if isinstance(rd, dict)
               for ge in rd.get("groups") or [] if isinstance(ge, dict)]
-    kept = {k for ge in groups if not ge.get("rolled_back")
+    undone = {(r_, ge.get("group")): ge for r_, ge in groups
+              if ge.get("rolled_back") or ge.get("interrupted")}
+    kept = {k for r_, ge in groups if (r_, ge.get("group")) not in undone
             for k in ge.get("defects_driven") or []}
-    gone = {k for ge in groups if ge.get("rolled_back")
+    gone = {k for ge in undone.values()
             for k in ge.get("defects_driven") or []} - kept
     rec["defects_driven"] = [k for k in rec.get("defects_driven") or []
                              if k not in gone]
+    stand: list = []
+    for c in rec.get("conflicts") or []:
+        ge = (undone.get((c.get("round"), c.get("group")))
+              if isinstance(c, dict) and c.get("own_defect") else None)
+        if ge is None:
+            stand.append(c)
+            continue
+        why = str(ge.get("rollback_reason")
+                  or "interrupted before it reached a verdict")
+        rec.setdefault("conflicts_withdrawn", []).append(
+            {**c, "withdrawn": why})
+        retrade = set((ge.get("item_conflict_retrade") or {}).get("items")
+                      or ())
+        mine = [x for x in rec.get("contested_probes") or []
+                if isinstance(x, dict) and x.get("kind") == "own_defect"
+                and (x.get("round"), x.get("group"))
+                == (c.get("round"), c.get("group"))
+                and x.get("item_index") not in retrade]
+        if mine:
+            drop = {id(m) for m in mine}
+            rec["contested_probes"] = [x for x in rec["contested_probes"]
+                                       if id(x) not in drop]
+        log(f"  delivery re-drive: r{c.get('round')}g{c.get('group')}'s "
+            "own-defect conflict is withdrawn — its round was undone ("
+            f"{why}): "
+            + ", ".join(sorted({str(p[0]) for p in c.get("pairs") or []}))
+            + " open again"
+            + (", item(s) " + ", ".join(str(x["item_index"]) for x in mine)
+               + " no longer contested" if mine else ""))
+    if len(stand) != len(rec.get("conflicts") or []):
+        rec["conflicts"] = stand
 
 
 def _redrive_judged_in_round(ge: dict, handed: list[str]) -> list[str]:
@@ -122159,6 +122202,10 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 where="re-drive rollback",
                 branch=_compute_run_branch(st.run_id))
             ge["rolled_back"] = True
+            # A conflict an earlier settle of this group declared went with
+            # its commit (DESIGN §8 *A conflict stands only while its
+            # round's commit does*; #1597).
+            _redrive_defects_unkept(rec)
             # No rule of this verdict read the defects it was handed: the
             # first time, their keys read unhanded again (rule 8; #882) —
             # but a defect this verdict found in conflict with an item's
@@ -122815,6 +122862,9 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
             causes=tuple(early[1]), where="re-drive rollback",
             branch=_compute_run_branch(st.run_id))
         ge["rolled_back"] = True
+        # A conflict a settle before this hand-back declared went with its
+        # commit (#1597).
+        _redrive_defects_unkept(rec)
         # A change past the located licence after its re-ask is an attempt
         # under it (#1409).
         await _redrive_record_located_handed(st, rec, ge, live, pre_sha)
@@ -123240,6 +123290,9 @@ async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
                 ge["interrupted"] = {"refunded": all(
                     not _round_draw_stands(st, d["path"], int(d["n"]))
                     for d in ge.get("charge_draws") or [])}
+    # Undone, so what it closed is open again — a conflict it declared
+    # before the cut included (#1597).
+    _redrive_defects_unkept(rec)
     rec.pop("in_flight", None)
     _settle(st, "redrive")
     _repo_record(st.data)["delivery_redrive"] = rec

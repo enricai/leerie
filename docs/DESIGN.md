@@ -28877,7 +28877,8 @@ answered `fixed` (rule 1: the one answer that is an attempt), or that the
 repair's own commits wrote anew and no one was shown, shows that the round's
 fix and that defect cannot both hold with the approaches tried: it is recorded as a
 conflict (rule 5) pairing the defect with each note the round was handed,
-for a person, and is never handed again. Those notes are the constraint
+for a person, and is never handed again while its round stands (*A
+conflict stands only while its round's commit does*, below). Those notes are the constraint
 the defect's lines were written for only because the round wrote them: an
 own defect is one whose located lines the round's net change wrote (*A
 commit range wrote what its net change wrote*), so a defect whose lines an
@@ -28905,6 +28906,37 @@ reverted the fix, and the own-defect hand-back's worker answered
 judged the same commit again, declared a conflict for a person, and the
 question built for exactly those lines was never asked — the one fix every
 worker and review agreed on could never be kept.
+
+*A conflict stands only while its round's commit does.* *Issue #1597.*
+**Invariant:** *no own-defect conflict, and no contest it made, outlives the
+commit it was declared on.* The conflict is a verdict on one commit: the
+round's fix and the defect cannot both hold *there*. A round is undone in
+four ways, and every one ends the verdict with the commit — its own verdict
+rolling it back after a later hand-back (a decided breach early, or any
+other rule at its end), a later rollback of a kept group taking it with the
+groups built on it (a flip, no progress), and an interruption the resume
+undoes. The moment its group is undone, the conflict is withdrawn (kept, with
+why, in `conflicts_withdrawn`), and the `own_defect` contests it made (*A
+conflict stops exactly what it is between*, below) go with it: the defect
+is open again — handed by the next judgment that reports it on a tree that
+ships, or an own defect of the next round that writes it again — the probe
+is handed again, and the outcome names neither. What only undone groups
+closed is open again, as a key only they drove already is (rule 1). A
+contest an item's second trade made (*An item in conflict gets no second
+trade*) is not the withdrawn conflict's: it is made *by* its round's
+rollback and stands. Nor is a trade conflict (rule 5, #1034, #1067): it is
+declared on two attempts that were each rolled back, by construction never
+on a commit that was kept. Root cause: the conflict was recorded as a
+standing fact of the run with no tie to the commit it judged, the same
+class #1121 closed for the judgment itself (§9 *A judgment of a commit the
+run branch no longer holds judges nothing that ships*). Measured twice (a
+target repository, TypeScript). Leerie 0.113.492: r3g0 declared an
+own-defect conflict and was rolled back by a flip 13 minutes later; the
+defect's lines were an earlier kept round's and shipped; r4g0, from the
+same start, finished clean without being handed it, the next round was
+skipped for budget, and the outcome cited r3g0's conflict. Leerie 0.113.451:
+r7g0's conflict, rolled back by a flip, also kept two items' probes stopped
+(`own_defect` contests), named in the outcome as frozen by a conflict.
 
 *Written anew means written by the repair.* *Issue #1534.* **Invariant:**
 *no own defect is a conflict unless a worker was shown it or the repair's
