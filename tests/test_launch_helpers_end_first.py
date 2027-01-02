@@ -46,8 +46,8 @@ EXITS = {
 }
 
 
-def _fn(name: str) -> str:
-    m = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", LAUNCHER.read_text(),
+def _fn(name: str, where: Path = LAUNCHER) -> str:
+    m = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", where.read_text(),
                   re.DOTALL | re.MULTILINE)
     assert m, name
     return m.group(0)
@@ -148,8 +148,9 @@ def test_the_real_launcher_leaves_no_stage_with_a_touch_in_flight(tmp_path):
 
 def test_a_login_staged_during_the_removal_does_not_survive_it(tmp_path):
     """The relay inside its rename when the launch ends. `rm` has listed the
-    login and its `.next` and deleted the login; then the rename lands. `rm`
-    finds no `.next`, and the directory is not empty."""
+    login and the temp `_publish` writes beside it and deleted the login;
+    then the rename lands. `rm` finds no temp, and the directory is not
+    empty."""
     b = tmp_path / "bin"
     # Held until the removal has deleted the login it replaces.
     _stand_in(b, "mv", f"""
@@ -170,7 +171,7 @@ if [ "$1" = -rf ] && [ -d "$2/cli/.claude" ]; then
     [ ! -e "$MARKS/renamed" ] || break
     /usr/bin/sleep 0.01
   done
-  {RM} "$d/.credentials.json.next" 2>/dev/null
+  {RM} "$d"/.credentials.json.?* 2>/dev/null
   /usr/bin/rmdir "$d" "$2/cli" "$2"
   exit
 fi
@@ -179,7 +180,7 @@ exec {RM} "$@"
     mark = ""
     r, home, mark = _launch(
         tmp_path, "local",
-        _fn("_claude_creds_for_container") + _fn("_login_relay")
+        _fn("_claude_creds_for_container") + _fn("_publish", REMOTE / "_log.sh") + _fn("_login_relay")
         + "_login_relay_sec() { echo 0.01; }\n"
         '_extract_claude_credentials_json() { printf %s \'{"a":"new"}\'; }\n'
         'STAGE_CLI="$STAGE/cli"; /usr/bin/mkdir -p "$STAGE_CLI/.claude"\n'
@@ -206,7 +207,7 @@ def test_the_relay_writes_nothing_outside_the_stage(tmp_path):
         tmp_path, "local",
         _fn("_claude_creds_has_oauth_token")
         + _fn("_extract_claude_credentials_json")
-        + _fn("_claude_creds_for_container") + _fn("_login_relay")
+        + _fn("_claude_creds_for_container") + _fn("_publish", REMOTE / "_log.sh") + _fn("_login_relay")
         + "_login_relay_sec() { echo 0.01; }\nuname() { echo Linux; }\n"
         'STAGE_CLI="$STAGE/cli"; mkdir -p "$STAGE_CLI/.claude"\n'
         '_launch_helper _login_relay "$$"\n'

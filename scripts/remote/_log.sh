@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tiny shared helper for timestamped, repo-tagged stderr logs.
+# Tiny shared host-side helpers: timestamped, repo-tagged stderr logs, the
+# terminal relay, and `_publish`, how a file another process reads is written.
 # Sourced by lib.sh (for all host-side remote scripts) and directly by
 # seed-auth.sh and fetch-branch.sh (whose standalone-test sourcing path
 # doesn't go through lib.sh, and which want this helper without the rest
@@ -37,6 +38,32 @@ _terminal_relay() {
 # sequence*).
 _terminal_safe() {
   printf '%s' "$1" | _terminal_relay
+}
+
+# _publish <path> [claim] — stdin becomes <path> whole: written to a temp
+# beside it, given the mode the umask gives a new file, and renamed into
+# place. Every file the launcher writes for another process to read by name
+# goes through here (the launcher's own, and the remote scripts' through
+# lib.sh): written in place, a reader between the create and the write finds
+# it empty (DESIGN §6 *A launch's host-side work starts when its
+# run has ended*, #1432, #1588). `claim` links the temp to <path> instead,
+# which fails when the name exists: the first claimant's file stands. It
+# returns nonzero when nothing was published at <path> (with `claim`, the
+# name already taken among the reasons). What it publishes is all of stdin,
+# so its producer is one that cannot stop part-way.
+_publish() {
+  local path="$1" tmp rc=0
+  tmp="$(mktemp "$path.XXXXXX")" || return 1
+  if ! { cat > "$tmp" && chmod "$(printf '%o' $(( 0666 & ~0$(umask) )))" "$tmp"; }; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if [ "${2:-}" = claim ]; then
+    ln "$tmp" "$path" 2>/dev/null || rc=1
+    rm -f "$tmp"
+    return "$rc"
+  fi
+  mv -f "$tmp" "$path"
 }
 
 # _seed_progress_bg <label> — background heartbeat for long bulk transfers

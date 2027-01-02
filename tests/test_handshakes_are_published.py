@@ -21,11 +21,12 @@ import os
 import subprocess
 import sys
 import textwrap
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 
+from tests.conftest import LOG_SH_SOURCE
 from tests.handshake import published
 
 TESTS = Path(__file__).resolve().parent
@@ -158,3 +159,146 @@ def test_leeries_run_end_record_appears_whole(leerie, tmp_path, monkeypatch):
     assert seen == [(False, "3\n")]
     assert record.read_text() == "3\n"
     assert os.listdir(tmp_path) == ["orchestrator.exit_code"]
+
+
+# ── the launcher's files (#1588) ─────────────────────────────────────────────
+# The launcher writes files other processes read by name: the state root's
+# `.owner`, which every launch on the root compares, among them. Written in
+# place, `.owner` was created empty and then filled, so a second launch on a
+# fresh root could read it empty and refuse the root as another workspace's.
+# Every such file goes through `_publish` (DESIGN §6 *A launch's host-side
+# work starts when its run has ended*).
+
+_IN_MODIFY, _IN_CLOSE_WRITE, _IN_MOVED_TO, _IN_CREATE = 0x2, 0x8, 0x80, 0x100
+
+
+def _launcher_ownership(state_dir: Path, owner: str,
+                        path_dirs: tuple | list = ()) -> subprocess.CompletedProcess:
+    from tests.test_resolve_state_dir import _ownership_harness
+    return subprocess.run(
+        ["bash", "-c", _ownership_harness(), "--", owner, str(state_dir)],
+        env={"PATH": ":".join([*map(str, path_dirs), "/usr/bin", "/bin"])},
+        capture_output=True, text=True)
+
+
+def _events_while(directory: Path, act: Callable[[], object]) -> list[tuple[str, int]]:
+    """Every `(name, mask)` inotify reports in `directory` while `act` runs:
+    the kernel's own record of what was done to each name, whatever the
+    timing."""
+    import ctypes
+    import struct
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(os.O_NONBLOCK)
+    assert fd >= 0, ctypes.get_errno()
+    try:
+        mask = _IN_CREATE | _IN_MODIFY | _IN_CLOSE_WRITE | _IN_MOVED_TO
+        assert libc.inotify_add_watch(fd, os.fsencode(directory), mask) >= 0
+        act()
+        try:
+            buf = os.read(fd, 1 << 16)
+        except BlockingIOError:
+            buf = b""
+    finally:
+        os.close(fd)
+    events, i = [], 0
+    while i < len(buf):
+        _wd, m, _cookie, n = struct.unpack_from("iIII", buf, i)
+        events.append((buf[i + 16:i + 16 + n].rstrip(b"\0").decode(), m))
+        i += 16 + n
+    return events
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"),
+                    reason="inotify is Linux's")
+@pytest.mark.parametrize("layout", ["empty", "runs"])
+def test_the_state_roots_owner_is_never_written_at_its_name(
+        tmp_path: Path, layout: str) -> None:
+    """The real `_validate_state_ownership` claims a root (an empty one, and
+    one from before `.owner` with `runs/`): `.owner` appears at its name
+    once, holding the whole owner, and is never written there afterwards —
+    every write lands on the temp beside it. Written in place (origin/main)
+    `.owner` is created, then modified and closed after writing."""
+    root = tmp_path / "root"
+    root.mkdir()
+    if layout == "runs":
+        (root / "runs").mkdir()
+    owner = "/work/one"
+    done = []
+    events = _events_while(
+        root, lambda: done.append(_launcher_ownership(root, owner)))
+    assert done[0].returncode == 0, done[0].stderr
+    assert [m for name, m in events if name == ".owner"] == [_IN_CREATE]
+    assert (root / ".owner").read_text() == owner + "\n"
+    assert sorted(p.name for p in root.iterdir()) == sorted(
+        [".owner"] + (["runs"] if layout == "runs" else []))
+
+
+def _claim_window(bindir: Path, first_owner: str) -> None:
+    """An `ln` that, before linking, lets another launch's claim land at the
+    name: the deterministic interleaving of two launches on one fresh root,
+    the other one first. Real programs by absolute path, none from PATH."""
+    import shutil
+    bindir.mkdir()
+    ln = shutil.which("ln", path="/usr/bin:/bin")
+    mv = shutil.which("mv", path="/usr/bin:/bin")
+    shim = bindir / "ln"
+    shim.write_text(
+        "#!/bin/bash\n"
+        'dst="${@: -1}"\n'
+        f"printf '%s\\n' {first_owner!r} > \"$dst.first\"\n"
+        f'{mv} -f "$dst.first" "$dst"\n'
+        f'exec {ln} "$@"\n')
+    shim.chmod(0o755)
+
+
+def test_a_claim_another_launch_made_first_is_kept_and_compared(tmp_path):
+    """Workspace B claims a fresh root while workspace A's claim lands first:
+    B does not replace A's `.owner`, and refuses the root as A's. On
+    origin/main B wrote its own over A's and went on, two workspaces in one
+    state root."""
+    root = tmp_path / "root"
+    _claim_window(tmp_path / "bin", "/work/a")
+    r = _launcher_ownership(root, "/work/b", [tmp_path / "bin"])
+    assert r.returncode == 1, r.stderr
+    assert "state-dir collision" in r.stderr
+    assert "owner on file: /work/a" in r.stderr
+    assert (root / ".owner").read_text() == "/work/a\n"
+    assert [p.name for p in root.iterdir()] == [".owner"]
+
+
+def test_a_claim_its_own_workspace_made_first_passes(tmp_path):
+    """The same interleaving with one workspace on both sides: the launch
+    whose link is refused reads the whole owner — its own — and goes on.
+    (#1588's false collision was this shape, reading `.owner` empty.)"""
+    root = tmp_path / "root"
+    _claim_window(tmp_path / "bin", "/work/a")
+    r = _launcher_ownership(root, "/work/a", [tmp_path / "bin"])
+    assert r.returncode == 0, r.stderr
+    assert (root / ".owner").read_text() == "/work/a\n"
+
+
+def _publish_sh(script: str, cwd: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", "-c", "set -euo pipefail\n" + LOG_SH_SOURCE + script],
+        cwd=cwd, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+
+
+def test_publish_renames_whole_with_the_umasks_mode(tmp_path):
+    r = _publish_sh("umask 022; printf 'one\\n' | _publish f\n"
+                    "printf 'two\\n' | _publish f\n"
+                    "(umask 077; printf 'k\\n' | _publish key)\n", tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "f").read_text() == "two\n"
+    assert (tmp_path / "f").stat().st_mode & 0o777 == 0o644
+    assert (tmp_path / "key").stat().st_mode & 0o777 == 0o600
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["f", "key"]
+
+
+def test_publish_claim_keeps_the_first_and_says_so(tmp_path):
+    r = _publish_sh("printf 'first\\n' | _publish f claim; echo \"a=$?\"\n"
+                    "rc=0; printf 'second\\n' | _publish f claim || rc=$?\n"
+                    "echo \"b=$rc\"\n", tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["a=0", "b=1"]
+    assert (tmp_path / "f").read_text() == "first\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["f"]

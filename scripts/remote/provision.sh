@@ -742,9 +742,19 @@ provision_machine() {
   local pid_record="$remote_dir/$$.json"
   # No push choice here: the run's one record of it is the orchestrator's
   # (DESIGN §6 *One push choice per run, on every runtime*).
-  python3 -I - "$pid_record" "$machine_id" "$FLY_APP" "${LEERIE_RUN_ID:-}" "$$" "${LEERIE_VOLUME_ID:-}" <<'PY'
-import json, sys, datetime
-path, mid, app, run_id, pid, vol_id = sys.argv[1:]
+  # Each record is published whole: another launch's attach, status or
+  # resume reads it by name (DESIGN §6 *A launch's host-side work starts
+  # when its run has ended*, #1588). The run-keyed copy is written now, when
+  # there is a run id, so resume survives a Ctrl-C before the launcher's own
+  # copy (a claim, which then keeps this one); best-effort.
+  local run_record=""
+  if [ -n "${LEERIE_RUN_ID:-}" ]; then
+    run_record="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/fly-machine.json"
+    mkdir -p "${run_record%/*}" 2>/dev/null || true
+  fi
+  python3 -I - "$machine_id" "$FLY_APP" "${LEERIE_RUN_ID:-}" "$$" "${LEERIE_VOLUME_ID:-}" <<'PY' | _publish "$pid_record"
+import datetime, json, sys
+mid, app, run_id, pid, vol_id = sys.argv[1:]
 data = {
     "fly_app": app,
     "fly_machine_id": mid,
@@ -754,19 +764,9 @@ data = {
 }
 if vol_id:
     data["volume_id"] = vol_id
-with open(path, "w") as f:
-    json.dump(data, f, indent=2)
-    f.write("\n")
+print(json.dumps(data, indent=2))
 PY
-  # Write run-keyed pointer immediately so resume survives a Ctrl-C
-  # between provision_machine() returning and the launcher's deferred copy.
-  # The launcher's copy (leerie:2645-2651) is guarded by [ ! -f ] so
-  # it becomes a no-op when this write succeeds.
-  if [ -n "${LEERIE_RUN_ID:-}" ]; then
-    local run_dir="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID"
-    mkdir -p "$run_dir" 2>/dev/null || true
-    cp "$pid_record" "$run_dir/fly-machine.json" 2>/dev/null || true
-  fi
+  [ -z "$run_record" ] || _publish "$run_record" < "$pid_record" 2>/dev/null || true
 
   # Wait until the machine is reachable.
   if ! wait_for_started "$machine_id"; then

@@ -2349,22 +2349,50 @@ above it. The message names `--state-dir` and `LEERIE_STATE_DIR` (DESIGN §6
 Then, before the verb dispatch, the launcher runs
 `_validate_state_ownership` against the resolved path:
 
-- **Fresh dir (does not exist):** create it and write `.owner` containing
-  `$WORKSPACE_OWNER`: `$USER_REPO` for one repository, else one
-  `<alias>=<path>` line per repository (§0.5 *Stage 2: the launcher at
-  N>1*, *State root name*).
-- **Dir exists with matching `.owner`:** continue.
-- **Dir exists with mismatched `.owner`:** error and exit. Two different
-  workspaces share a name (such as two repos sharing a basename); the operator must pick an explicit override
-  (`--state-dir` / `LEERIE_STATE_DIR`).
-- **Dir exists, no `.owner`, contains `runs/` or `worktrees/`:** backfill
-  the `.owner` sidecar from `$WORKSPACE_OWNER` (covers operators upgrading from
-  the pre-`.owner` layout).
+- **Fresh dir (does not exist):** create it, then claim it.
+- **Dir exists, no `.owner`, contains `runs/` or `worktrees/`:** claim it
+  (covers operators upgrading from the pre-`.owner` layout).
 - **Dir exists, no `.owner`, contains `.git/` at top level or a `leerie`
-  executable at top level:** error and exit. The dir looks like the
-  leerie install directory, not a state dir.
+  executable at top level, or is one of the installer clone's own
+  subdirectories:** error and exit. The dir looks like the leerie install
+  directory, not a state dir.
 - **Dir exists, no `.owner`, no recognizable markers (empty or
-  unrelated):** claim it by writing `.owner`.
+  unrelated):** claim it.
+- **Then, on every path:** the `.owner` now on file is compared with
+  `$WORKSPACE_OWNER`: matching, continue; mismatched, error and exit. Two
+  different workspaces share a name (such as two repos sharing a basename);
+  the operator must pick an explicit override (`--state-dir` /
+  `LEERIE_STATE_DIR`). No `.owner` after a claim (the link failed for
+  another reason than an existing name) is an error naming the path.
+
+To claim is `printf '%s\n' "$WORKSPACE_OWNER" | _publish "$dir/.owner" claim`:
+`.owner` holds `$WORKSPACE_OWNER` — `$USER_REPO` for one repository, else
+one `<alias>=<path>` line per repository (§0.5 *Stage 2: the launcher at
+N>1*, *State root name*) — and of two launches claiming one fresh root, the
+first links it and the second, its link refused, compares against the
+first's (DESIGN §6 *A launch's host-side work starts when its run has
+ended*, #1588).
+
+**`_publish <path> [claim]`** (`scripts/remote/_log.sh`, which the launcher
+and `lib.sh` source) is how the host side writes every file another process
+may read by name: stdin is written to a `mktemp "<path>.XXXXXX"`
+beside it, given the mode the umask gives a new file, and renamed over
+`<path>` (`mv -f`), so a reader finds no file or the whole one. With `claim`
+it is hard-linked to `<path>` instead (`ln`, which fails when the name
+exists), leaving an existing name untouched; the temp is removed either
+way. It returns nonzero when nothing was published at `<path>` (with
+`claim`, the name already taken among the reasons), so a caller that reports
+"already exists" checks the name. What it publishes is all of stdin, so each
+caller's producer is one that cannot stop part-way (`printf`, a file, a
+`print` of JSON already built). Its callers: the `.owner` claim above, the
+workspace trust record (`workspace trust`, `workspace init`) and manifest
+(`workspace init`, a claim: an existing manifest is the error), the image
+record (`image-records/<key>`), the login
+relay's credentials (under `umask 077`), `config --init`'s `config.toml`
+(a claim: an existing file is the error), a remote run's records
+(`_ensure_run_json`'s `run.json`, the run-keyed machine record and
+`task.txt`, each a claim), and the PID-keyed and run-keyed machine records
+`scripts/remote/provision.sh` and `ec2-provision.sh` write.
 
 The check is skipped for `version`, `config`, and the `chain` verb (those
 talk to the chain Fly app or are host-only fast paths that don't touch local state).

@@ -542,9 +542,19 @@ provision_instance() {
   local remote_dir="$LEERIE_STATE_HOST_DIR/remote"
   mkdir -p "$remote_dir" 2>/dev/null || true
   local pid_record="$remote_dir/$$.json"
-  python3 -I - "$pid_record" "$instance_id" "${LEERIE_AWS_REGION:-${AWS_REGION:-}}" "${LEERIE_RUN_ID:-}" "$$" <<'PY'
-import json, sys, datetime
-path, iid, region, run_id, pid = sys.argv[1:]
+  # Each record is published whole: another launch's attach, status or
+  # resume reads it by name (DESIGN §6 *A launch's host-side work starts
+  # when its run has ended*, #1588). The run-keyed copy is written now, when
+  # there is a run id, so resume survives a Ctrl-C before the launcher's own
+  # copy (a claim, which then keeps this one); best-effort.
+  local run_record=""
+  if [ -n "${LEERIE_RUN_ID:-}" ]; then
+    run_record="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/ec2-instance.json"
+    mkdir -p "${run_record%/*}" 2>/dev/null || true
+  fi
+  python3 -I - "$instance_id" "${LEERIE_AWS_REGION:-${AWS_REGION:-}}" "${LEERIE_RUN_ID:-}" "$$" <<'PY' | _publish "$pid_record"
+import datetime, json, sys
+iid, region, run_id, pid = sys.argv[1:]
 data = {
     "ec2_instance_id": iid,
     "region": region or None,
@@ -552,15 +562,9 @@ data = {
     "run_id": run_id or None,
     "launcher_pid": int(pid),
 }
-with open(path, "w") as f:
-    json.dump(data, f, indent=2)
-    f.write("\n")
+print(json.dumps(data, indent=2))
 PY
-  if [ -n "${LEERIE_RUN_ID:-}" ]; then
-    local run_dir="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID"
-    mkdir -p "$run_dir" 2>/dev/null || true
-    cp "$pid_record" "$run_dir/ec2-instance.json" 2>/dev/null || true
-  fi
+  [ -z "$run_record" ] || _publish "$run_record" < "$pid_record" 2>/dev/null || true
 
   # Wait until the instance is ready.
   if ! wait_for_instance_ready "$instance_id"; then

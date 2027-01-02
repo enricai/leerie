@@ -12643,10 +12643,20 @@ says why. So the runtime's report is not what the host side waits for.
   then read as ended while its container was up and its lock held, and the
   next `resume` was refused with `EXIT_LOCKED` (#1252).
   The launcher polls for the record, so it is written beside its name and
-  renamed into place: a record found is whole. A file one process waits for
-  is never created empty and then filled, where a poll between the two reads
+  renamed into place: a record found is whole. A file another process may
+  read — one it waits for, or one any concurrent launch reads by name — is
+  never created empty and then filled, where a read between the two finds
   nothing; a reader that waits out an empty or partial file instead still
-  breaks on a write torn further in (#1432).
+  breaks on a write torn further in (#1432). The launcher is held to it too:
+  it writes every such file (the state root's `.owner`, a workspace's
+  manifest and trust record, an image record, a run's remote records, a
+  repository's `config.toml`) beside its name and renames it into place. A
+  file only its first writer may make — a claim, such as `.owner` on a fresh
+  state root — is linked into place instead, which fails when the name
+  already exists: a second claimant never replaces the first, and reads what
+  the first wrote (#1588). Two launches on a fresh state root used to both
+  write `.owner` in place, and the second could read it empty and refuse a
+  state root its own workspace owned.
   `main()` removes the file when it takes the run, before it names the run in
   the run-id file (*Which run the container ran*). So a record the launcher
   finds for the run the file names is this launch's, never one a resumed
@@ -40068,7 +40078,10 @@ target repo, §6 *No host path comes from a repository*). The default key is the
 collisions (two different abs_paths sharing a basename) are caught at
 use time via an `.owner` sidecar inside the dir that records the
 abs_path of the repo that owns it — the launcher refuses to write into
-a dir owned by a different repo and prints the override knobs. State,
+a dir owned by a different repo and prints the override knobs. The
+sidecar is claimed whole and first-wins (§6 *A launch's host-side work
+starts when its run has ended*, #1588): of two launches on a fresh root,
+one claims it and the other compares against that claim. State,
 plan, the task document, criteria, checkpoints, logs, the worktrees
 themselves, the PR-result sidecar, and the per-subtask `artifacts/`
 directory (§5 *Artifact passing between subtasks*) all live under the
