@@ -13,7 +13,8 @@ conflict was recorded, and they came back as anonymous standing defects.
 
 The rule: `_range_wrote_defect` says whether a range wrote a row — on the
 range's net change, its typed lines, or a change of one of its
-`cause_paths` (or its `file`, when it has no line). Both attributions
+`cause_paths`; a row at no line only when the range wrote every line of
+its file (#1598). Both attributions
 read it. A shipping-tree re-decision's row must name files of the commit it
 judged (`_validate_conformance_result(judged=)`), and a new row with no
 typed path is recorded `unlocated`.
@@ -218,20 +219,25 @@ def test_the_redecision_records_unlocated_apart_from_no_writer(leerie,
                                                                world):
     """A new row with no typed path is `unlocated`; one with a path no group
     wrote is absent; one the group caused names it; a standing row is not
-    asked."""
+    asked. A row at no line of `src/a.ts`, a file the group changed at one
+    line, is `unlocated` too (#1598): no group wrote the whole file, so
+    which wrote the defect leerie cannot tell — never "no group wrote it"
+    (`ci.yml`, which no group touched, stays absent)."""
     rec = {"rounds": [{"round": 1, "groups": [
         {"group": 0, "pre_sha": world.base, "post_sha": world.head}]}]}
     caused = _row(file="tsconfig.json", cause_paths=["src/new.test.ts"],
                   case="caused")
     nobody = _row(file="ci.yml", case="nobody")
     unlocated = _row(file="", case="unlocated")
+    partly = _row(file="src/a.ts", case="partly")
     standing = _row(file="src/new.test.ts", case="standing")
     key = leerie._solution_defect_key
     got = leerie._redecision_introduced_by(
-        world.st, rec, [caused, nobody, unlocated, standing],
+        world.st, rec, [caused, nobody, unlocated, partly, standing],
         {key(standing)}, world.head)
     assert got == {key(caused): [{"round": 1, "group": 0, "keep_items": []}],
-                   key(unlocated): "unlocated"}
+                   key(unlocated): "unlocated",
+                   key(partly): "unlocated"}
     assert [a["group"] for a in rec["defects_introduced"][key(caused)]] == [0]
 
 
@@ -340,16 +346,83 @@ def test_formatter_churn_writes_no_line_on_net(leerie, churn):
 def test_a_lineless_row_is_written_only_by_a_net_change_of_its_file(
         leerie, churn):
     """`src/other.ts` was reformatted and put back: no net change, so a row
-    at no line of it (or naming it a cause) is not the range's, while
-    `src/big.ts`, changed on net, is."""
+    at no line of it (or naming it a cause) is not the range's. `src/big.ts`
+    was changed on net at line 5 only: a row at no line of it is not the
+    range's either — a change of some of a file's lines says nothing of
+    where in it the defect is (#1598; before, any net change of the file
+    credited it)."""
     c = churn
     for row in (_row(file="src/other.ts"),
                 _row(file="src/big.ts", line=15,
-                     cause_paths=["src/other.ts"])):
+                     cause_paths=["src/other.ts"]),
+                _row(file="src/big.ts")):
         assert leerie._range_wrote_defect(c.git, c.post, row, c.pre,
                                           c.post) is False
-    assert leerie._range_wrote_defect(c.git, c.post, _row(file="src/big.ts"),
-                                      c.pre, c.post) is True
+    # A typed cause path changed on net still credits the range.
+    assert leerie._range_wrote_defect(
+        c.git, c.post, _row(file="src/other.ts", cause_paths=["src/big.ts"]),
+        c.pre, c.post) is True
+
+
+def test_a_lineless_row_is_the_ranges_when_it_wrote_all_of_its_file(
+        leerie, tmp_path):
+    """#1598: a row at no line is somewhere in its file. The range wrote it
+    only when its net change wrote every line of that file as the judged
+    commit has it — a file it made, or rewrote whole — and never when one
+    of those lines is older, the case of a defect present and unchanged on
+    the range's start."""
+    repo = tmp_path / "whole"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "t@t")
+    _git(repo, "config", "user.name", "t")
+    pre = _commit(repo, {"src/kept.ts": "a\nb\nc\n",
+                         "src/whole.ts": "x\ny\n",
+                         "src/part.ts": "p\nq\nr\n"}, "pre")
+    post = _commit(repo, {"src/made.ts": "m\nn\n",
+                          "src/whole.ts": "X\nY\nZ\n",
+                          "src/part.ts": "p\nQ\nr\n"}, "range")
+    later = _commit(repo, {"src/made.ts": "m\nn\nlater\n"}, "later")
+    g = leerie._git_at(repo)
+
+    def wrote(path: str, rev: str) -> bool:
+        return leerie._range_wrote_defect(g, rev, _row(file=path), pre, post)
+    assert {p: wrote(p, post) for p in (
+        "src/made.ts", "src/whole.ts", "src/part.ts", "src/kept.ts")} == {
+        "src/made.ts": True, "src/whole.ts": True, "src/part.ts": False,
+        "src/kept.ts": False}
+    # On a later commit a line the range did not write stands in the file:
+    # no longer all the range's.
+    assert wrote("src/made.ts", later) is False
+
+
+def test_a_grouped_rows_cited_lines_locate_it(leerie, churn):
+    """#1598's shape: the conformer's row names `src/big.ts` and no line;
+    the review finding grouped into it cites line 15 with its code. The row
+    takes those lines and that code, and is then not written by a range
+    whose net change is line 5 — while the same row at no line of the file
+    would be judged by the whole file only."""
+    c = churn
+    row = _row(file="src/big.ts")
+    finding = {"file": "./src/big.ts", "line": 15, "line_end": 15,
+               "quote": "line 15", "item": 2}
+    got = leerie._fill_group_anchors(row, [
+        {"file": "src/other.ts", "line": 1, "quote": "x"}, finding])
+    assert (got["file"], got["line"], got["line_end"], got["quote"],
+            got["item"]) == ("./src/big.ts", 15, 15, "line 15", 2)
+    assert leerie._solution_defect_key(got) == \
+        leerie._solution_defect_key(row)
+    assert leerie._range_wrote_defect(c.git, c.post, got, c.pre,
+                                      c.post) is False
+    # Cited at the line the range did write, it is the range's.
+    at5 = leerie._fill_group_anchors(row, [{**finding, "line": 5,
+                                            "line_end": 5,
+                                            "quote": "line 5 fixed"}])
+    assert leerie._range_wrote_defect(c.git, c.post, at5, c.pre,
+                                      c.post) is True
+    # A row that has lines keeps them.
+    own = _row(file="src/big.ts", line=3)
+    assert leerie._fill_group_anchors(own, [finding])["line"] == 3
 
 
 def test_net_lines_are_read_where_they_stand_on_a_later_commit(leerie, churn):

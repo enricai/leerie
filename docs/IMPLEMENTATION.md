@@ -10054,7 +10054,7 @@ A user's answer, and a verdict recorded before the facts existed, have no
 | `_pass_round_restatements(st, res, findings, caps, models, efforts, c_round) -> tuple[set[str], dict[str, tuple[str, ...]]]` | A pass round's rows asked of one another before they are added (DESIGN §9 *Every row the pass adds is asked too*; #1007): `_restatement_links(st, [], _restatement_candidates(res, [], findings, of_pass=True), caps, models, efforts, sid=f"restatement_judge-final-r{c_round}")`. A `WorkerError` or timeout is logged `final conformer round <r>: restatement judge gave no answer (<_brief_worker_exc>) — every row is kept` and returns `(set(), {})`. Otherwise sets `res["solution_defects"]` to a new list without each `reported-<i>` whose group's first member is another (logged `final conformer round <r>: reported-<i> is the same defect as <lead> — no row of its own`), each group's lead as `_fill_group_anchors(row, _group_members(<group>[1:], res, findings))`; returns `(restated, groups)`, `restated` every shown finding whose group's first member is a reported row. Called by `_run_final_conformance` in every round, right before `_adjudicate_set_asides`. |
 | `_group_members(members, res, findings) -> list[dict]` | A restatement group's members, in order, as their typed locations and words: a shown finding's `{**_finding_location(f), text: f["text"]}`, a `reported-<i>`'s `_residual_defect_row(res.solution_defects[i])`; an id that is neither is skipped (#1007, #1376). |
 | `_defect_words(d) -> str` | What a defect row or shown finding says: `concrete_case` (else a finding's `text`), stripped, plus ` (<why_ships_a_defect>)` when that is non-empty. |
-| `_fill_group_anchors(row, locations) -> dict` | A copy of a group's one row with each typed anchor it lacks taken from the first location that has it: a non-empty `file` (with that location's int `line`/`line_end`, replacing the row's), an int `item`, `contract: True`; and `member_claims`, the row's own `member_claims` then, per location in order, its `_defect_words` and its `member_claims`, each non-empty, not the row's own `_defect_words` and not already listed — absent when empty (DESIGN §9 *Every row the pass adds is asked too*; #1376). The row then leaves as any row with those anchors does — `_verdict_anchor` unchanged (DESIGN §9 *Every row the pass adds is asked too*, *A defect's location is typed*; #1007). Used by `_pass_round_restatements`, `_adjudicate_set_asides`, `_redecide_final_defects` (a reported group lead's `residual_defects` row) and `_apply_set_aside_answers`. |
+| `_fill_group_anchors(row, locations) -> dict` | A copy of a group's one row with each typed anchor it lacks taken from the first location that has it: a non-empty `file` (with that location's int `line`/`line_end` and str `quote`, replacing the row's) — taken too, lines and code, by a row whose `file` is that location's (as `_defect_location` reads both) and that has no int `line`, from the first such location with an int `line` (DESIGN §9 *Every row the pass adds is asked too*, §8 *A commit range wrote what its net change wrote*; #1598) — an int `item`, `contract: True`; and `member_claims`, the row's own `member_claims` then, per location in order, its `_defect_words` and its `member_claims`, each non-empty, not the row's own `_defect_words` and not already listed — absent when empty (DESIGN §9 *Every row the pass adds is asked too*; #1376). The row then leaves as any row with those anchors does — `_verdict_anchor` unchanged (DESIGN §9 *Every row the pass adds is asked too*, *A defect's location is typed*; #1007). Used by `_pass_round_restatements`, `_adjudicate_set_asides`, `_redecide_final_defects` (a reported group lead's `residual_defects` row) and `_apply_set_aside_answers`. |
 | `_set_aside_finding_content(f) -> tuple \| None` | A `_set_aside_findings` entry's identity by content: `(kind, where, quote, text)` as strings, never its `finding_id`; None for a non-dict. |
 | `_settled_set_aside_question(st, finding, entry, about="", pinned=None) -> str \| None` | Also requires `context.pinned` ([] when absent) equal to `pinned or []` (#1001). The first (by id) `intent_questions` entry with `source` `set_aside`, a decision (`_intent_decision` not None), `context.reason_kind` equal to `entry.reason_kind`, `context.about` ("" when absent) equal to `about`, and `_set_aside_finding_content(context.finding)` equal to the finding's; None when none. A settled verdict answers only the same finding set aside for the same reason, and a claim about the code only on that same code (#962). |
 | `_code_about(finding, path, text) -> str` | `code:<sha256>` of `json.dumps([path, _finding_code_text(finding, path, text)], ensure_ascii=False)` when that locates the code, else `blob:<sha256>` of `text`: the code a claim about the code in file `path` (content `text`) is about, whichever tree `text` was read from (#962, #1032). |
@@ -19514,14 +19514,33 @@ and saved as it finishes:
   re-decision's `introduced_by[key][]` (`{round, group, keep_items}`);
   a new row with no typed path at all (no `file`, no `cause_paths`) is
   recorded there as `introduced_by[key] = "unlocated"` instead (DESIGN §8
-  rule 1; #1176). Who wrote a row is one predicate, judged on the net
+  rule 1; #1176), and so is a row with a `file`, no line and no typed
+  `cause_paths` that no group wrote when `_redrive_changed_path(st, rec,
+  commit, file) -> bool` — `git diff --quiet <pre_sha> <post_sha> --
+  <file>` exits 1, in the run's own repository, for one of the groups
+  `_redrive_attributed_groups(rec, commit) -> list[tuple[int, int,
+  dict]]` names — says a group's net change touched its file (#1598).
+  `_redrive_attributed_groups` is the one list of groups attribution reads:
+  `_redrive_kept_groups(rec)`, then the group in flight as described above
+  (none when it starts at `commit`); `_redrive_defect_introduced_by` reads
+  it too. Who wrote a row is one predicate, judged on the net
   change (DESIGN §8 rule 1 *A commit range wrote what its net change
   wrote*; #1565), `_range_wrote_defect(git_args, rev, row, pre, post) ->
   bool`: with `net = _net_change_commit(git_args, pre, post, rev)`, true
-  when `net` is not None and git blame at `net[1]` (`_blamed_commits`)
-  names `net[0]` for a line span of `_defect_spans(git_args, rev, row)`,
+  when `net` is not None and git blame of `<pre>..<net[1]>`
+  (`_blamed_commits`; bounded at `pre`, so a line the net change did not
+  write is blamed on that boundary, never traced through the file's
+  history) names `net[0]` for a line span of `_defect_spans(git_args, rev, row)`,
   or when `git diff --quiet <pre> <post> -- <path>` exits 1 for one of its
-  whole-file spans; never per commit. `_net_change_commit(git_args, pre,
+  `_typed_cause_paths(row)`, or — for a whole-file span that is no typed
+  cause path (its `file` at no line at `rev`) — when blame of the whole
+  file (`_blamed_commits(git_args, f"{pre}..{net[1]}", path, None, None)`)
+  names `net[0]` and nothing else: the net change wrote every line of it
+  (made it, or rewrote all of it); a change of some of its lines never
+  credits it (DESIGN §8 rule 1; #1598); never per commit.
+  `_blamed_commits(git_args, rev, path, lo, hi) -> set[str]`: the commits
+  git blame's porcelain names for lines `lo`-`hi` of `path` at `rev`, for
+  every line when `lo` is None; empty when git names none. `_net_change_commit(git_args, pre,
   post, rev) -> tuple[str, str] | None`: `(S, R)`, S `git commit-tree
   <post>^{tree} -p <pre>` and R `git commit-tree <rev>^{tree} -p S`, made
   with `_SYNTHETIC_GIT_ENV` and the fixed date `_SYNTHETIC_GIT_DATE`
@@ -19533,7 +19552,9 @@ and saved as it finishes:
   and lines there, then `(path, None, None)` for each of its
   `_defect_cause_paths(row)` (its `_typed_cause_paths(row)` — `cause_paths`
   read as `_defect_location` reads a path, which `_residual_defect_row`
-  keeps — and `file` when it is at no line at `rev`);
+  keeps — and `file` when it is at no line at `rev`: the whole file a
+  conflict over it stops, which `_range_wrote_defect` reads as a file of
+  no line, not as a cause);
   `_spans_overlap(a, b) -> bool`: some span of `a` and some of `b` share a
   path and either is whole-file or their line ranges intersect.
   `_redrive_defect_introduced_by` reads it

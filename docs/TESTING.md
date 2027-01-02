@@ -4230,6 +4230,41 @@ assertions of the returned commit set (`== {sha}`, `== set()`) in
 and `tests/test_redrive_hand_back_answers.py` read the boolean now; beside five
 that named one commit, a range that excludes it reads false.
 
+### A whole-file match is never enough (#1598)
+
+`tests/test_lineless_defect_not_the_rounds_own.py` (2 tests) pins DESIGN §8
+rule 1 *A commit range wrote what its net change wrote* for a defect at no
+line, on the real re-drive path (`_run_final_conformance`, then
+`_run_delivery_redrive` with the real in-round judgment, attribution,
+hand-back and settle; only `claude_p` scripted). A defect reported with its
+file and no line, standing unchanged on the round's start, first reported by
+the in-round judgment, in the file the round changed on another line: not
+the round's own, never handed back in the round, no conflict (none paired
+with the note the round was handed), no `defects_introduced` entry — and
+handed to the next round as an ordinary defect. A line-less defect in a
+file the round's commit created is still its own and handed back, the other
+beside it not. Two new unit tests in `tests/test_defect_cause_attribution.py`
+on real git: a row at no line is the range's only when the range wrote
+every line of its file as the judged commit has it (a made file and a
+wholly rewritten one are; a partly changed or untouched one is not; a made
+file with a later line added is not, judged on that later commit); a
+grouped row takes the cited lines and code of the first member in its own
+file (`_fill_group_anchors`; key unchanged), and is then not written by a
+range whose net change is another line, while cited at the written line it
+is. `test_a_lineless_row_is_written_only_by_a_net_change_of_its_file` now
+asserts a row at no line of a file changed on net at one line is not the
+range's (it asserted the old whole-file rule), and that a changed typed
+cause path still is; `tests/test_defect_located_on_tree.py::test_code_moved_to_another_file_is_unplaced_never_gone`
+now asserts a range that deleted a row's file (its code moved to another) is
+not the writer of the row at no line of the file the judged tree lacks (it
+asserted the removal credited it); and `test_the_redecision_records_unlocated_apart_from_no_writer`
+adds a row at no line of a file the group changed at one line, recorded
+`unlocated` (leerie cannot tell), while a file no group touched stays
+absent. On origin/main 7 fail: the 4 new tests and the 3 changed ones.
+Mutation: a whole-file span read as a cause path again fails 6 (all of them
+but the grouped-row test); the same-file clause of `_fill_group_anchors`
+removed fails the grouped-row test alone.
+
 ### A conflict stops exactly what it is between (#1480, #1551)
 
 `tests/test_redrive_own_defect_conflict_stops_item.py` (11 test functions,

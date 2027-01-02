@@ -20649,10 +20649,21 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    where its code is*) is a line that differs between `pre`'s tree and
    `post`'s — the range's net change, whatever its commits did in between —
    and still stands on the judged commit; and, for each of its
-   `cause_paths` — or its `file`, when it is at no line there, since then
-   the file is where it is — when the net change of `pre..post` touched
-   lines of that path (added, changed or deleted any; the path made or
-   removed). Git answers it: blame of the defect's lines on a history of
+   `cause_paths` — the paths the judgment typed as what makes it a defect,
+   so every change of one is a change of its cause — when the net change of
+   `pre..post` touched lines of that path (added, changed or deleted any;
+   the path made or removed). A defect at no line there — reported with a
+   `file` and no lines, or its code not placed on the judged commit — is
+   somewhere in its file, and nothing says where: the range wrote it only
+   when it wrote every line of that file as the judged commit has it (made
+   the file, or rewrote all of it, and all of it still stands). A change of
+   some of its lines is no evidence about the rest, so a whole-file match
+   is never enough: a defect present and unchanged on `pre` is never the
+   range's, with or without lines. The `file` of a defect is where it was
+   reported, not a claim about what causes it; its lines come from its own
+   evidence — its typed lines, or the cited lines of a finding grouped into
+   it (§9 *Every row the pass adds is asked too*). Git answers it: blame of the defect's lines (or of the
+   whole file) on a history of
    two synthetic commits, `post`'s tree on `pre` and the judged commit's tree
    on that, names the first exactly for the lines the net change wrote that
    survive (moved, shifted or renamed the way blame follows them), and a
@@ -20660,7 +20671,14 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    (`_range_wrote_defect`). Never per commit: a commit that rewrote a whole
    file and a later one that put it back — a formatter's churn — wrote
    nothing on net, yet each commit of the pair wrote every line, and blame
-   of the later one names it for all of them. Every rule
+   of the later one names it for all of them. Measured (#1598, leerie
+   0.113.492, a TypeScript repository): a restatement group's row kept the
+   conformer's `file` and no lines, though the review finding grouped into
+   it cited the exact three lines; a re-drive round whose net change was
+   one hunk about 4,000 lines from them — lines an earlier round wrote,
+   present and unchanged on the round's start — was charged with the defect
+   because its net change touched the file, and the conflict was recorded
+   against the keep-both case that round was handed. Every rule
    that asks who wrote a defect reads this one answer (rule 1 here, and
    *A defect the group's own lines introduce is judged, and given back, in
    the round*, and its *Written anew means written by the repair*).
@@ -20680,8 +20698,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    no conflict was recorded and they came back as anonymous standing
    defects. The judgment records the writers (`introduced_by`, per new
    defect, the round and group), and records a new defect with no typed
-   path at all as `unlocated`: "no group wrote it" and "leerie cannot tell"
-   stay apart. It also keeps the row of every standing
+   path at all as `unlocated`, and one at no line of a file, with no cause
+   path, that no group wrote whole in a file a re-drive group's net change touched
+   (#1598): "no group wrote it" and "leerie cannot tell" stay apart. It also keeps the row of every standing
    defect it clears, since once cleared that defect's case is in no other
    record. The new defect's note then carries each group that introduced
    it, as a range of commits to read, and the concrete cases of the
@@ -28797,7 +28816,14 @@ answered `fixed` (rule 1: the one answer that is an attempt), or that the
 repair's own commits wrote anew and no one was shown, shows that the round's
 fix and that defect cannot both hold with the approaches tried: it is recorded as a
 conflict (rule 5) pairing the defect with each note the round was handed,
-for a person, and is never handed again; it stays in the outcome as a
+for a person, and is never handed again. Those notes are the constraint
+the defect's lines were written for only because the round wrote them: an
+own defect is one whose located lines the round's net change wrote (*A
+commit range wrote what its net change wrote*), so a defect whose lines an
+earlier round wrote — present and unchanged on this round's start — is
+never this round's own, and is never paired with what this round happened
+to be handed; it is handed with the fix that wrote it (*A defect a kept
+fix wrote is handed with that fix*; #1598). It stays in the outcome as a
 residual defect, and the conflict's reason is one of the outcome's reasons.
 Any other answer is no attempt, so no repeat: `in_run_test` is the question
 of *A note located in a test the run wrote is a question about that test*,
@@ -37016,7 +37042,12 @@ keeps it, so asking could only stop the run for an operator's answer that
 changes nothing. The group's row keeps the typed anchors its first member
 lacks, from the members after it (a file with its lines, a required item,
 the defect contract; the first of each kind), so the anchors a member was
-recorded with are not lost with its row; the row then leaves as any row
+recorded with are not lost with its row. A row with a file and no lines
+takes the lines (and the code at them) of the first member in that same
+file that cites lines: the row's file says only where it was reported, and
+a location of no line is the whole file — what attribution can never read
+a writer from (§8 *A commit range wrote what its net change wrote*; #1598).
+The row then leaves as any row
 with those anchors does (*A defect's location is typed*). It keeps the
 members' words too (#1376): the group is one defect, and its row stands for
 what every member reported, not for the first member's words alone. A
