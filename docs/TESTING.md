@@ -19165,12 +19165,38 @@ and `_acceptance_audit_and_rewrite` on real git and real pytest sets, with
 - A `coupling` finding quoting the line the head added counts.
 - A break audit's `passed_on=` holds a defect case to the round's start: no
   finding without the changed line, a counted `test_bug` with it.
-- `_verify_set_audit_case(earlier=)` by value, for a missing quote, a shared
-  one, an added one, and an absent earlier file.
+- `_verify_set_audit_case(passed_earlier=True, earlier=)` by value, for a
+  missing quote, a shared one, an added one, an absent earlier file (`b""`)
+  and an unread one (None, rejected).
 
 On origin/main 5 of the 6 fail; the added-line test passes on both. The
 mutation ignoring `earlier` fails the same 5, and the mutation dropping
 the reuse check on `passed_on` fails the record test.
+
+#1592 adds four tests to the same file (10 in all; the ones that parse
+need tree-sitter, `needs_parser`). "Changed" now means executable code
+(`_quote_executable_new` over `_executable_form` tokens), and an earlier
+read that failed is no verdict:
+- A comment line the head added, cited by every sample, counts nothing
+  through the audit and through the gate's audit and rewrite.
+- A `validity_base` the run's own repository cannot read leaves the case an
+  `implementation_gap` even though the quote is a line the head added.
+- `_audit_earlier_texts` by value: bytes for the file, `b""` for a path the
+  commit lacks, None for a commit git cannot read.
+- `_quote_executable_new` by value: a new comment line, a re-spaced line, a
+  line moved within the file and a missing quote are not new code; a new
+  line, and code in a file the earlier commit lacked, are; an unread or
+  unparsable earlier side is no verdict; an undecodable byte on an
+  unchanged line is not new code (both sides are read with
+  `errors="replace"`, and dropping that fails this test).
+
+On origin/main 5 of the 10 fail: the four new tests, and the updated
+`earlier=` test, whose keyword is new. The two real-path tests fail on
+values, because main counts the `coupling` finding. Restoring the raw-text
+check (which also reads an unread earlier file as empty) fails three tests:
+the comment-line test, the unreadable-commit test and the `earlier=` test.
+Collapsing only an unread earlier file back to `b""` fails the
+unreadable-commit test.
 
 ## A final-conformer round's start is measured only for the sets its commit fails (#1390)
 

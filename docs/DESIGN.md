@@ -31900,8 +31900,8 @@ classified before a fixing round is spent on it*, below):
   kind, the production line, the task or the failure message; code checks
   each quote is a verbatim substring of the file it names, and a case
   whose quotes do not check counts as `implementation_gap`. A case the
-  set passed on an earlier commit also needs a production line that
-  commit lacks (*A case the set passed on an earlier commit fails only
+  set passed on an earlier commit also needs a production line whose
+  executable form that commit lacks (*A case the set passed on an earlier commit fails only
   through what changed*, below). The audit is
   run `set_audit_samples` (3) times independently and the union of the
   counted cases is the verdict — one sample is unstable (Q6 R2: one set
@@ -32196,11 +32196,12 @@ audit's samples for each set with a broken case, only on a round that broke
 one.
 
 **A case the set passed on an earlier commit fails only through what
-changed.** *Designed 2027-01-01 (#1583).* **Invariant: a failing case the
-set, exactly as it is, was measured passing on an earlier commit is a set
-defect only through what differs between that commit and the audited one.
-A counted finding for it, of any kind, must quote a production line that
-the audited tree holds and that commit does not. A finding that quotes no
+changed.** *Designed 2027-01-01 (#1583, #1592).* **Invariant: a failing
+case the set, exactly as it is, was measured passing on an earlier commit
+is a set defect only through what differs between that commit and the
+audited one. A counted finding for it, of any kind, must quote a
+production line whose executable form the audited tree holds and that
+commit does not. A finding that quotes no
 such line leaves the case an `implementation_gap`: a regression to repair,
 never a retired set.** Nothing of the set differs between the two commits,
 so no claim about the set alone can explain why the case passed on one and
@@ -32216,9 +32217,23 @@ behaviour the change removed. That is exactly what a passing case guards,
 so it never excuses one. The auditor reads and never runs a test, so its
 reading counts against a measured run only through this check. Code makes
 the check mechanically, beside the quotes each kind already requires. The
-quote must be verbatim, whitespace aside, in the audited tree's file, and
-must not be in that file at the earlier commit (a file the earlier commit
-lacks holds nothing).
+quote must be verbatim, whitespace aside, in the audited tree's file. What
+the change made is its executable form, read the way *A change to a test's
+comments alone is no change to the test* reads one (the file's parse,
+comments set aside, whitespace outside tokens ignored). The tokens the
+quote covers must form a run that the file at the earlier commit does not
+hold anywhere. A file the earlier commit lacks holds no run. A comment or
+a blank line covers no token, so it never counts. A line whose
+whitespace moved, or that moved elsewhere in its file, is a run the
+earlier commit already held, so it does not count either. The check gives
+a verdict only from two readings: the earlier commit's file (or the fact
+that it had none) and a parse of both sides. If leerie could not read that
+commit's file, or no grammar parses either side, the check gives no
+verdict. It is never read as "the earlier commit lacked the line", so the
+finding does not count and the case stays a regression (as a measurement
+that did not run is no verdict, §9). Measured (#1592): under the earlier
+text rule, a comment line the head added passed the check and could retire
+a regression guard, and a failed `git show` was read as an absent file.
 
 Which commit the case passed on is a recorded measurement, never a guess:
 - For the gate's audits (before and after the repair rounds), a rewrite's

@@ -22,6 +22,7 @@ import json
 
 import pytest
 
+from tests.conftest import HAS_TREESITTER
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_acceptance_gate import (CONTROL_TEST, DEFECT_TEST, _caps,
                                         _repo, _st, _staging)
@@ -36,6 +37,11 @@ HEAD_CALC = "def add(a, b):\n    return a + b or 7\n"
 ADDED_LINE = "return a + b or 7"
 # In calc.py on the base and on the head alike.
 SHARED_LINE = "def add(a, b):"
+BASE_CALC = "def add(a, b):\n    return a - b\n"
+# A comment line the head adds above the changed line (#1592).
+COMMENT_LINE = "# add now falls back to seven when the sum is zero"
+needs_parser = pytest.mark.skipif(
+    not HAS_TREESITTER, reason="tree-sitter parser not installed")
 
 
 @pytest.fixture(autouse=True)
@@ -182,6 +188,7 @@ def test_an_audit_recorded_before_the_rule_is_taken_again(
     assert again.of("set_auditor") == []
 
 
+@needs_parser
 def test_a_finding_naming_a_line_the_head_added_still_counts(
         leerie, tmp_path, monkeypatch):
     """The rule keeps a set defect that rests on what changed: a production
@@ -236,6 +243,7 @@ def test_a_break_audit_holds_every_asked_case_to_the_rounds_start(
     assert [f["defect_kind"] for f in res["findings"]] == ["test_bug"]
 
 
+@needs_parser
 def test_a_case_with_no_earlier_pass_is_held_to_its_kind_alone(leerie,
                                                                tmp_path):
     """`earlier=None` leaves the kind's own quotes the whole check; with
@@ -248,14 +256,109 @@ def test_a_case_with_no_earlier_pass_is_held_to_its_kind_alone(leerie,
            "prod_quote": {"file": "", "quote": ""}}
     kw = {"set_texts": {CONTROL: CONTROL_TEST}, "tree": tmp_path,
           "task_text": "", "messages": {}}
-    base_calc = "def add(a, b):\n    return a - b\n"
+    was = {**kw, "passed_earlier": True, "earlier": BASE_CALC.encode()}
     assert v(bug, **kw) == []
-    assert v(bug, **kw, earlier=base_calc) == ["prod_quote"]
+    assert v(bug, **was) == ["prod_quote"]
     shared = {**bug, "prod_quote": {"file": "calc.py",
                                     "quote": SHARED_LINE + " return"}}
     assert v(shared, **kw) == []
-    assert v(shared, **kw, earlier=base_calc) == ["prod_quote"]
+    assert v(shared, **was) == ["prod_quote"]
     added = {**bug, "prod_quote": {"file": "calc.py", "quote": ADDED_LINE}}
-    assert v(added, **kw, earlier=base_calc) == []
+    assert v(added, **was) == []
     # A file the earlier commit lacks holds nothing.
-    assert v(added, **kw, earlier="") == []
+    assert v(added, **{**was, "earlier": b""}) == []
+    # An earlier file leerie could not read is no verdict, never "absent".
+    assert v(added, **{**was, "earlier": None}) == ["prod_quote"]
+
+
+def _one_finding(prod):
+    def audit(kw, n):
+        (cid,) = [c for c in _cases_in(kw["user_prompt"])
+                  if "test_control_1" in c]
+        return {"cases": [_case(cid, "set_defect", "coupling", prod=prod)]}
+    return audit
+
+
+@needs_parser
+def test_a_comment_line_the_head_added_never_retires_the_case(
+        leerie, tmp_path, monkeypatch):
+    """#1592: the head adds a comment line beside its change, and every
+    sample cites it as the production line. It is verbatim on the head and
+    not on the base, but it is no code: the case stays an implementation
+    gap, and the gate neither rewrites nor breaks the set."""
+    st, staging, _base, _head = _setup(leerie, tmp_path)
+    (staging / "calc.py").write_text(
+        f"def add(a, b):\n    {COMMENT_LINE}\n    return a + b or 7\n")
+    _git(staging, "commit", "-qam", "conformer: explain add")
+    head = _git(staging, "rev-parse", "HEAD")
+    monkeypatch.setattr(leerie, "claude_p", Workers(
+        audit=_one_finding(("calc.py", COMMENT_LINE))))
+    res = asyncio.run(_audit_on_rev(
+        leerie, st, _caps(leerie, 1), MODELS, EFFORTS, head,
+        st.data["acceptance"]["sets"][0], "a1"))
+    (cid,) = [c["case"] for c in res["failing_cases"]]
+    assert (res["findings"], res["sample_kinds"]) == ([], [[], [], []])
+    assert res["verdicts"] == {cid: "implementation_gap"}
+    _gate(leerie, st, staging, head,
+          Workers(audit=_one_finding(("calc.py", COMMENT_LINE))), monkeypatch)
+    s = st.data["acceptance"]["sets"][0]
+    assert s["audit"]["findings"] == []
+    assert s.get("broken") is not True and "rewrite" not in s
+
+
+def test_an_earlier_commit_leerie_cannot_read_never_retires_the_case(
+        leerie, tmp_path, monkeypatch):
+    """#1592: the case passed on a commit the run's own repository cannot
+    read. A production line the head holds is then no evidence of what the
+    change made: the failed read is no verdict, never "that commit lacked
+    the file", and the case stays an implementation gap."""
+    st, _staging, _base, head = _setup(leerie, tmp_path)
+    gone = "f" * 40
+    st.data["acceptance"]["validity_base"] = gone
+    st.save()
+    monkeypatch.setattr(leerie, "claude_p", Workers(
+        audit=_one_finding(("calc.py", ADDED_LINE))))
+    res = asyncio.run(_audit_on_rev(
+        leerie, st, _caps(leerie, 1), MODELS, EFFORTS, head,
+        st.data["acceptance"]["sets"][0], "a1"))
+    (c,) = res["failing_cases"]
+    assert c["passed_on"] == gone
+    assert (res["findings"], res["sample_kinds"]) == ([], [[], [], []])
+    assert res["verdicts"] == {c["case"]: "implementation_gap"}
+
+
+def test_the_earlier_read_tells_an_absent_file_from_a_failed_read(
+        leerie, tmp_path):
+    """`_audit_earlier_texts` by value: the file's bytes, `b""` for a path
+    the commit lacks, None for a commit git cannot read."""
+    st, _staging, base, _head = _setup(leerie, tmp_path)
+    got = leerie._audit_earlier_texts(
+        st, {(base, "calc.py"), (base, "nope.py"), ("f" * 40, "calc.py")})
+    assert got == {(base, "calc.py"): BASE_CALC.encode(),
+                   (base, "nope.py"): b"", ("f" * 40, "calc.py"): None}
+
+
+@needs_parser
+def test_only_new_code_is_what_the_change_made(leerie):
+    """`_quote_executable_new` by value over one file pair: a new comment,
+    a re-spaced or moved line and a missing quote are not new code; a new
+    line, or any code of a file the earlier commit lacked, is; an unread or
+    unparsable earlier side is no verdict."""
+    f = leerie._quote_executable_new
+    was = b"def add(a, b):\n    # return a * b\n    return a - b\n"
+    now = ("def add(a, b):\n    # a comment the change added here\n"
+           "    return a  -  b\n    return a * b\n")
+    assert f("calc.py", now, was, "# a comment the change added here") is False
+    assert f("calc.py", now, was, "return a  -  b") is False
+    assert f("calc.py", now, was, "return a * b") is True
+    assert f("calc.py", now, b"", "return a  -  b") is True
+    assert f("calc.py", now, None, "return a * b") is False
+    assert f("calc.py", now, b"def (:\n", "return a * b") is False
+    assert f("calc.py", now, was, "not in the file at all") is False
+    moved = b"def sub(a, b):\n    return a * b\n" + was
+    assert f("calc.py", now, moved, "return a * b") is False
+    # An undecodable byte in an unchanged line is the same token on both
+    # sides: the audited text is read with `errors="replace"`.
+    raw = b'def add(a, b):\n    return "\xff" + str(a - b)\n'
+    text = raw.decode("utf-8", "replace")
+    assert f("calc.py", text, raw, 'return "\ufffd" + str(a - b)') is False

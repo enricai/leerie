@@ -41,12 +41,13 @@ about the set alone ("the fixture never builds the scenario", "the test
 never reaches the code", "the test is wrong") explains why it fails here.
 Only production code that differs between that commit and this tree can,
 and WHAT CHANGED SINCE A CASE PASSED lists the paths that differ. Such a
-case is `set_defect` only when you can quote, as `prod_quote`, a line this
-tree holds and that commit does not (what the change added or rewrote) and
+case is `set_defect` only when you can quote, as `prod_quote`, code this
+tree holds and that commit does not (what the change added or rewrote; a
+comment, a blank line or a line that only moved or was re-spaced is not) and
 show why no correct fix could pass the case because of it. A case that
 fails because the change removed or broke behaviour it passed on is
 `implementation_gap`: a regression. Code rejects a `set_defect` for such a
-case whose `prod_quote` is missing, or is a line that commit also holds.
+case whose `prod_quote` is missing, or is code that commit also holds.
 
 ## Verdicts
 
