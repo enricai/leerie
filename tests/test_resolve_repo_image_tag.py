@@ -35,7 +35,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from tests.conftest import BUILDCTL_STUB, FRONTEND_SH_SOURCE
+from tests.conftest import BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE
 from tests.repo_image_block_extract import (EMPTY_CONTEXT_SHA,
                                             NERDCTL_IMAGE_INSPECT_STUB,
                                             REPO_DIGEST)
@@ -119,7 +119,7 @@ def _harness() -> str:
     return r"""
 #!/usr/bin/env bash
 set -euo pipefail
-""" + FRONTEND_SH_SOURCE + BUILDCTL_STUB + r"""
+""" + LOG_SH_SOURCE + FRONTEND_SH_SOURCE + BUILDCTL_STUB + r"""
 
 remote_log() { echo "[leerie] $*" >&2; }
 

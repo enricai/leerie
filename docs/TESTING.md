@@ -191,7 +191,11 @@ leerie's; it builds what it asserts about instead:
   through `published`; a file whose existence is the whole message (a
   marker) is waited for and never read. Leerie's own files another process
   waits for are written the same way (`orchestrator.exit_code`, the run-id
-  file, a stand-in's port file). `tests/test_handshakes_are_published.py`, a
+  file, a stand-in's port file), and so are the launcher's, through
+  `_publish` (#1588): its inotify test shows the state root's `.owner`
+  appears at its name once and is never written there, and an `ln` that
+  lets another launch's claim land first shows a claim keeps the first.
+  `tests/test_handshakes_are_published.py`, a
   repo-wide guard, refuses a read of a path its function waits to appear,
   and shows a published file is never read torn. What it does not see: a
   shell stub's own `while [ ! -e ]` and a reader in a helper of another

@@ -559,14 +559,14 @@ if [ "${1:-}" = workspace ]; then
         || _workspace_die "no leerie-workspace.toml at or above $OPERATOR_DIR to trust"
       _ws_tf="$(_workspace_trust_file "$WORKSPACE_MANIFEST")"
       mkdir -p "$(dirname "$_ws_tf")"
-      _workspace_content_sha "$WORKSPACE_MANIFEST" > "$_ws_tf"
+      _ws_sha="$(_workspace_content_sha "$WORKSPACE_MANIFEST")"
+      printf '%s\n' "$_ws_sha" | _publish "$_ws_tf"
       echo "trusted $WORKSPACE_MANIFEST"
       exit 0 ;;
     init)
       shift
       [ $# -gt 0 ] || _workspace_die "usage: leerie workspace init <path>..."
       _ws_mf="$OPERATOR_DIR/leerie-workspace.toml"
-      [ ! -e "$_ws_mf" ] || _workspace_die "$_ws_mf already exists"
       if git -C "$OPERATOR_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         _workspace_die "$OPERATOR_DIR is inside a git work tree: a workspace manifest is the operator's, never repository content; run this in the directory above your repositories"
       fi
@@ -582,10 +582,13 @@ if [ "${1:-}" = workspace ]; then
         case "$_ws_p" in *'"'*|*'\'*) _workspace_die "a path with a quote or backslash cannot be written to a manifest: $_ws_p" ;; esac
         _ws_body="${_ws_body}[repos.${_ws_a}]"$'\n'"path = \"$_ws_p\""$'\n'
       done
-      printf '%s' "$_ws_body" > "$_ws_mf"
+      # A claim: of two inits here, one writes the manifest.
+      printf '%s' "$_ws_body" | _publish "$_ws_mf" claim || {
+        [ ! -e "$_ws_mf" ] || _workspace_die "$_ws_mf already exists"; exit 1; }
       _ws_tf="$(_workspace_trust_file "$_ws_mf")"
       mkdir -p "$(dirname "$_ws_tf")"
-      _workspace_content_sha "$_ws_mf" > "$_ws_tf"
+      _ws_sha="$(_workspace_content_sha "$_ws_mf")"
+      printf '%s\n' "$_ws_sha" | _publish "$_ws_tf"
       echo "wrote and trusted $_ws_mf"
       exit 0 ;;
     *) _workspace_die "unknown workspace verb '$1' (leerie workspace [init <path>... | trust])" ;;
@@ -896,12 +899,11 @@ _login_relay_sec() {
   printf '%s' "$_every"
 }
 _login_relay() {
-  local _launcher=$1 _every _creds _dst _next
+  local _launcher=$1 _every _creds _dst
   # Read by nobody here, and a file outside $STAGE would outlive the launch.
   _CLAUDE_CREDS_REJECT_REASON_FILE=/dev/null
   _every="$(_login_relay_sec)"
   _dst="$STAGE_CLI/.claude/.credentials.json"
-  _next="$_dst.next"
   while kill -0 "$_launcher" 2>/dev/null; do
     sleep "$_every"
     kill -0 "$_launcher" 2>/dev/null || break
@@ -909,7 +911,7 @@ _login_relay() {
     [ -n "$_creds" ] || continue
     _creds="$(_claude_creds_for_container "$_creds")" || continue
     [ "$_creds" = "$(cat "$_dst" 2>/dev/null)" ] && continue
-    ( umask 077 && printf '%s' "$_creds" >"$_next" ) && mv -f "$_next" "$_dst"
+    ( umask 077 && printf '%s' "$_creds" | _publish "$_dst" ) || true
   done
   exit 0
 }
@@ -1334,50 +1336,25 @@ except Exception:
 # bootstrap a minimal run.json so subsequent `update_run_json` writes
 # (paused_at, killed_at, etc.) have a file to merge into. Idempotent.
 _ensure_run_json() {
-  local run_dir="$1"
-  local sidecar="$run_dir/run.json"
-  if [ -f "$sidecar" ]; then
-    return 0
+  local run_dir="$1" src key
+  [ ! -f "$run_dir/run.json" ] || return 0
+  if [ -f "$run_dir/fly-machine.json" ]; then
+    src="$run_dir/fly-machine.json" key=fly_machine_id
+  elif [ -f "$run_dir/ec2-instance.json" ]; then
+    src="$run_dir/ec2-instance.json" key=ec2_instance_id
+  else
+    return 1
   fi
-  local fmj="$run_dir/fly-machine.json"
-  local eij="$run_dir/ec2-instance.json"
-  if [ -f "$fmj" ]; then
-    python3 -I -c '
+  # A claim: a run.json another process made first is kept (DESIGN §6 *A
+  # launch's host-side work starts when its run has ended*, #1588).
+  python3 -I -c '
 import json, sys
-fmj = sys.argv[1]
-sidecar = sys.argv[2]
 try:
-    d = json.load(open(fmj))
+    d = json.load(open(sys.argv[1]))
 except Exception:
     d = {}
-out = {
-    "fly_machine_id": d.get("fly_machine_id"),
-}
-with open(sidecar, "w") as f:
-    json.dump(out, f, indent=2)
-    f.write("\n")
-' "$fmj" "$sidecar"
-    return 0
-  fi
-  if [ -f "$eij" ]; then
-    python3 -I -c '
-import json, sys
-eij = sys.argv[1]
-sidecar = sys.argv[2]
-try:
-    d = json.load(open(eij))
-except Exception:
-    d = {}
-out = {
-    "ec2_instance_id": d.get("ec2_instance_id"),
-}
-with open(sidecar, "w") as f:
-    json.dump(out, f, indent=2)
-    f.write("\n")
-' "$eij" "$sidecar"
-    return 0
-  fi
-  return 1
+print(json.dumps({sys.argv[2]: d.get(sys.argv[2])}, indent=2))
+' "$src" "$key" | _publish "$run_dir/run.json" claim || true
 }
 
 # --- _auto_detect_run_runtime ---------------------------------------------
@@ -1818,85 +1795,82 @@ fi
 # dir). On any anomaly: die() with an actionable message naming the
 # --state-dir / LEERIE_STATE_DIR overrides.
 _validate_state_ownership() {
-  local dir="$LEERIE_STATE_HOST_DIR"
+  local dir="$LEERIE_STATE_HOST_DIR" recorded
   if [ ! -e "$dir" ]; then
     if ! mkdir -p "$dir"; then
       echo "leerie: could not create state dir $dir" >&2
       echo "  if its name is too long, set a shorter \`name\` in leerie-workspace.toml or use --state-dir /some/path" >&2
       exit 1
     fi
-    printf '%s\n' "$WORKSPACE_OWNER" > "$dir/.owner"
-    return 0
-  fi
   # A file (not a dir) at the target. Happens when the basename-only
   # default key collides with a FILE inside the installer's clone —
   # e.g. running leerie on a user repo named Dockerfile / LICENSE /
   # leerie.toml resolves to $HOME/.leerie/<basename>, which is one of
   # the installer's tracked top-level files. Catch this before the
-  # write below would crash with bash's "Not a directory" error.
-  if [ ! -d "$dir" ]; then
+  # claim below would fail with a raw "Not a directory".
+  elif [ ! -d "$dir" ]; then
     echo "leerie: state-dir target $dir exists but is not a directory" >&2
     echo "  (probably an installer-clone file colliding with a same-named user repo)." >&2
     echo "refusing to write run state here. pick a different path with one of:" >&2
     echo "  --state-dir /some/path" >&2
     echo "  LEERIE_STATE_DIR=/some/path" >&2
     exit 1
-  fi
-  if [ -f "$dir/.owner" ]; then
-    local recorded
-    recorded="$(cat "$dir/.owner" 2>/dev/null || true)"
-    if [ "$recorded" = "$WORKSPACE_OWNER" ]; then
-      return 0
+  # No .owner sidecar and none of the canonical state-root markers (runs/
+  # or worktrees/, whose root is backfilled by the claim below: a state dir
+  # from before .owner): refuse an installer-dir mistake.
+  elif [ ! -e "$dir/.owner" ] && [ ! -d "$dir/runs" ] && [ ! -d "$dir/worktrees" ]; then
+    if [ -d "$dir/.git" ] || [ -x "$dir/leerie" ]; then
+      echo "leerie: state-dir target $dir looks like the leerie install directory" >&2
+      echo "  (contains .git/ or a leerie executable, and has no runs/ subdir)." >&2
+      echo "refusing to write run state here. pick a different path with one of:" >&2
+      echo "  --state-dir /some/path" >&2
+      echo "  LEERIE_STATE_DIR=/some/path" >&2
+      exit 1
     fi
-    echo "leerie: state-dir collision at $dir" >&2
-    echo "  owner on file: $recorded" >&2
-    echo "  current workspace:  $WORKSPACE_OWNER" >&2
-    echo "two workspaces share a state-dir name. pick a different path with one of:" >&2
-    echo "  --state-dir /some/path" >&2
-    echo "  LEERIE_STATE_DIR=/some/path" >&2
+    # Installer-subtree detect. The installer (scripts/install.sh) clones
+    # leerie itself into $HOME/.leerie/, and the default state-dir key is
+    # just the basename — so a user repo named `docs` running under that
+    # install resolves to $HOME/.leerie/docs/, which IS the installer's
+    # own docs subtree. None of the top-level markers above fire (the
+    # .git/ and leerie executable are one level up, in $HOME/.leerie/),
+    # so the claim below would silently corrupt the install.
+    local _parent _basename
+    _parent="$(dirname "$dir")"
+    _basename="$(basename "$dir")"
+    if [ -d "$_parent/.git" ] && [ -x "$_parent/leerie" ]; then
+      case "$_basename" in
+        chain|commands|docs|orchestrator|prompts|scripts|skills|tests|.claude-plugin|.github|.leerie)
+          echo "leerie: state-dir target $dir is a subdirectory of the leerie install dir at $_parent" >&2
+          echo "  (running leerie on a repo named '$_basename' would corrupt the installer clone)." >&2
+          echo "refusing to write run state here. pick a different path with one of:" >&2
+          echo "  --state-dir /some/path" >&2
+          echo "  LEERIE_STATE_DIR=/some/path" >&2
+          exit 1
+          ;;
+      esac
+    fi
+  fi
+  # The claim is first-wins and whole (DESIGN §6 *A launch's host-side work
+  # starts when its run has ended*, #1588): of two launches on a fresh root,
+  # one links its .owner into place and the other, its link refused, is
+  # held to that one below. A root already claimed keeps its .owner.
+  [ -e "$dir/.owner" ] \
+    || printf '%s\n' "$WORKSPACE_OWNER" | _publish "$dir/.owner" claim || true
+  if [ ! -f "$dir/.owner" ]; then
+    echo "leerie: could not write $dir/.owner" >&2
     exit 1
   fi
-  # No .owner sidecar. Distinguish a legitimate state dir (one with
-  # the canonical state-root markers — runs/ or worktrees/) from an
-  # installer-dir mistake (.git/ or a leerie executable at top level
-  # with no runs/). On the former, backfill .owner; on the latter, die.
-  if [ -d "$dir/runs" ] || [ -d "$dir/worktrees" ]; then
-    printf '%s\n' "$WORKSPACE_OWNER" > "$dir/.owner"
+  recorded="$(cat "$dir/.owner")"
+  if [ "$recorded" = "$WORKSPACE_OWNER" ]; then
     return 0
   fi
-  if [ -d "$dir/.git" ] || [ -x "$dir/leerie" ]; then
-    echo "leerie: state-dir target $dir looks like the leerie install directory" >&2
-    echo "  (contains .git/ or a leerie executable, and has no runs/ subdir)." >&2
-    echo "refusing to write run state here. pick a different path with one of:" >&2
-    echo "  --state-dir /some/path" >&2
-    echo "  LEERIE_STATE_DIR=/some/path" >&2
-    exit 1
-  fi
-  # Installer-subtree detect. The installer (scripts/install.sh) clones
-  # leerie itself into $HOME/.leerie/, and the default state-dir key is
-  # just the basename — so a user repo named `docs` running under that
-  # install resolves to $HOME/.leerie/docs/, which IS the installer's
-  # own docs subtree. None of the top-level markers above fire (the
-  # .git/ and leerie executable are one level up, in $HOME/.leerie/),
-  # so the empty-claim branch below would silently corrupt the install.
-  local _parent _basename
-  _parent="$(dirname "$dir")"
-  _basename="$(basename "$dir")"
-  if [ -d "$_parent/.git" ] && [ -x "$_parent/leerie" ]; then
-    case "$_basename" in
-      chain|commands|docs|orchestrator|prompts|scripts|skills|tests|.claude-plugin|.github|.leerie)
-        echo "leerie: state-dir target $dir is a subdirectory of the leerie install dir at $_parent" >&2
-        echo "  (running leerie on a repo named '$_basename' would corrupt the installer clone)." >&2
-        echo "refusing to write run state here. pick a different path with one of:" >&2
-        echo "  --state-dir /some/path" >&2
-        echo "  LEERIE_STATE_DIR=/some/path" >&2
-            exit 1
-        ;;
-    esac
-  fi
-  # Empty or unrelated dir; claim it.
-  printf '%s\n' "$WORKSPACE_OWNER" > "$dir/.owner"
-  return 0
+  echo "leerie: state-dir collision at $dir" >&2
+  echo "  owner on file: $recorded" >&2
+  echo "  current workspace:  $WORKSPACE_OWNER" >&2
+  echo "two workspaces share a state-dir name. pick a different path with one of:" >&2
+  echo "  --state-dir /some/path" >&2
+  echo "  LEERIE_STATE_DIR=/some/path" >&2
+  exit 1
 }
 
 # Verbs that don't touch the local state dir short-circuit the
@@ -2123,14 +2097,12 @@ case "${1:-}" in
       --init)
         mkdir -p "$_user_repo/.leerie"
         config_path="$_user_repo/.leerie/config.toml"
-        if [ -f "$config_path" ]; then
-          remote_log "error: $config_path already exists; delete it first to re-init"
-          exit 1
-        fi
         _build_val="$(_infer_axis build)"
         _lint_val="$(_infer_axis lint)"
         _test_val="$(_infer_axis test)"
-        cat > "$config_path" <<TOML
+        # A claim: an existing config.toml, or one another init wrote first,
+        # is left as it is.
+        _publish "$config_path" claim <<TOML || {
 # leerie per-repo configuration — commit this file to version-control.
 # Generated by: leerie config --init
 # See: https://leerie.enric.ai/docs/config
@@ -2175,6 +2147,10 @@ test = "$_test_val"
 # way as written. Uncomment only to override that:
 # test_files_scoped = "npx vitest run {test_files} --passWithNoTests"
 TOML
+          [ ! -e "$config_path" ] \
+            || remote_log "error: $config_path already exists; delete it first to re-init"
+          exit 1
+        }
         echo "Created $config_path"
         echo "  Suggested next step: git add .leerie/ && git commit -m 'chore: add leerie config'"
         exit 0
@@ -9486,7 +9462,7 @@ if [ "$_REPO_DF_OWN" = "true" ] || [ -n "$_REPO_DF_GEN" ]; then
       [ -n "$_cur_ref" ] || _repo_build_fail "the repository image $REPO_IMAGE_TAG has no digest"
       if [ -n "$_hash_file" ]; then
         mkdir -p "${_hash_file%/*}" || _repo_build_fail "could not make $(_terminal_safe "${_hash_file%/*}")"
-        printf '%s %s\n' "$_cur_hash" "$_cur_ref" > "$_hash_file"
+        printf '%s %s\n' "$_cur_hash" "$_cur_ref" | _publish "$_hash_file"
       fi
     else
       remote_log "per-repo image up-to-date ($(_terminal_safe "$REPO_IMAGE_TAG")); skipping build"
@@ -10649,20 +10625,20 @@ except Exception:
     # decide_teardown pauses the machine and the user's resume command
     # (`leerie resume <run-id> --runtime fly`) needs this file to resolve
     # fly_machine_id. provision_machine now writes fly-machine.json directly
-    # (provision.sh) so this copy is typically a no-op (guarded by
-    # `[ ! -f "$_run_record" ]`). Kept as a fallback for images predating
+    # (provision.sh) so this copy is typically a no-op (a claim, which
+    # keeps the record already there). Kept as a fallback for images predating
     # that change and for resume_machine (which doesn't re-write the file).
     if [ "$_provisioned" = "true" ] && [ -n "$LEERIE_RUN_ID" ]; then
       _pid_record="$LEERIE_STATE_HOST_DIR/remote/$$.json"
       mkdir -p "$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID" 2>/dev/null || true
       _run_record="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/fly-machine.json"
-      if [ -f "$_pid_record" ] && [ ! -f "$_run_record" ]; then
-        cp "$_pid_record" "$_run_record" 2>/dev/null || true
+      if [ -f "$_pid_record" ]; then
+        _publish "$_run_record" claim < "$_pid_record" 2>/dev/null || true
       fi
       # Persist the task argument so a pre-classify resume can recover it.
       _task_record="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/task.txt"
-      if [ -n "$LEERIE_TASK_ARG" ] && [ ! -f "$_task_record" ]; then
-        printf '%s' "$LEERIE_TASK_ARG" > "$_task_record" 2>/dev/null || true
+      if [ -n "$LEERIE_TASK_ARG" ]; then
+        printf '%s' "$LEERIE_TASK_ARG" | _publish "$_task_record" claim 2>/dev/null || true
       fi
       # Early-write chain_id + wave_idx so chain-scoped verbs can discover
       # this run while the orchestrator is still running (before fetch_branch
@@ -11243,12 +11219,12 @@ except Exception:
       _ec2_pid_record="$LEERIE_STATE_HOST_DIR/remote/$$.json"
       mkdir -p "$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID" 2>/dev/null || true
       _ec2_run_record="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/ec2-instance.json"
-      if [ -f "$_ec2_pid_record" ] && [ ! -f "$_ec2_run_record" ]; then
-        cp "$_ec2_pid_record" "$_ec2_run_record" 2>/dev/null || true
+      if [ -f "$_ec2_pid_record" ]; then
+        _publish "$_ec2_run_record" claim < "$_ec2_pid_record" 2>/dev/null || true
       fi
       _ec2_task_record="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/task.txt"
-      if [ -n "$LEERIE_TASK_ARG" ] && [ ! -f "$_ec2_task_record" ]; then
-        printf '%s' "$LEERIE_TASK_ARG" > "$_ec2_task_record" 2>/dev/null || true
+      if [ -n "$LEERIE_TASK_ARG" ]; then
+        printf '%s' "$LEERIE_TASK_ARG" | _publish "$_ec2_task_record" claim 2>/dev/null || true
       fi
 
       # --- Early flock probe (resume-only optimization) -------------------

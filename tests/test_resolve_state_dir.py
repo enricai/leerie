@@ -53,14 +53,22 @@ def _extract_state_dir_block() -> str:
     return src[start:end]
 
 
-def _extract_ownership_function() -> str:
-    """The REAL `_validate_state_ownership` function body, lifted out of
-    the launcher verbatim (brace-matched via the first `\\n}\\n` after the
-    opening line, mirroring `_extract_resolve_ec2_knob`'s technique)."""
+def _extract_function(name: str) -> str:
+    """The REAL launcher function `name`, lifted out verbatim
+    (brace-matched via the first `\\n}\\n` after the opening line,
+    mirroring `_extract_resolve_ec2_knob`'s technique)."""
     src = LAUNCHER.read_text()
-    start = src.index("_validate_state_ownership() {")
+    start = src.index(f"{name}() {{")
     end = src.index("\n}\n", start) + len("\n}\n")
     return src[start:end]
+
+
+def _extract_ownership_function() -> str:
+    """The REAL `_validate_state_ownership`, with the REAL `_publish` it
+    claims `.owner` through (scripts/remote/_log.sh, which the launcher
+    sources)."""
+    return (f'. "{REPO_ROOT}/scripts/remote/_log.sh"\n'
+            + _extract_function("_validate_state_ownership"))
 
 
 # Bash harness wrapper: sets USER_REPO/HOME, sources the real resolution
