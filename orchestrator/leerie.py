@@ -88073,6 +88073,68 @@ def _audit_quote_in(haystack: str, quote: str | None) -> bool:
     return len(q) >= _AUDIT_QUOTE_MIN and q in _audit_norm(haystack)
 
 
+def _executable_tokens(path: str, source: bytes
+                       ) -> list[tuple[tuple, int, int]] | None:
+    """Each token of `source`'s `_executable_form` (comments set aside) as
+    `((type, bytes), start, end)`, its byte span rebuilt from the gaps
+    between tokens; None when no grammar parses it."""
+    form = _executable_form(path, source)
+    if form is None:
+        return None
+    out, pos = [], 0
+    for (gap, *_), (_t, kind, tok) in zip(
+            form[1], (e for e in form[0] if e[0] == "tok")):
+        pos += len(gap)
+        out.append(((kind, tok), pos, pos + len(tok)))
+        pos += len(tok)
+    return out
+
+
+def _quote_executable_new(path: str, now: str, earlier: bytes | None,
+                          quote: str | None) -> bool:
+    """Whether some occurrence of `quote` (whitespace-normalised, at least
+    `_AUDIT_QUOTE_MIN` characters) in `now`, the file `path` as audited,
+    covers executable tokens whose run `earlier`, the file at an earlier
+    commit, does not hold anywhere: code the change made (DESIGN §8 *A case
+    the set passed on an earlier commit fails only through what changed*;
+    #1592). A comment or blank line covers no token and is never new. False
+    when `earlier` was not read (None) or either side does not parse: no
+    verdict, never "the earlier commit lacked it"."""
+    q = _audit_norm(quote)
+    if earlier is None or len(q) < _AUDIT_QUOTE_MIN:
+        return False
+    # Both sides as the audited text is read (`errors="replace"`), so a
+    # byte neither side can decode is the same token on both.
+    toks, old = (_executable_tokens(path, now.encode("utf-8")),
+                 _executable_tokens(path, earlier.decode(
+                     "utf-8", "replace").encode("utf-8")))
+    if toks is None or old is None:
+        return False
+    was = [t for t, _s, _e in old]
+    # `now` as `_audit_norm` reads it, with each kept character's offset.
+    chars: list[str] = []
+    at: list[int] = []
+    for i, ch in enumerate(now):
+        if ch.isspace():
+            continue
+        if chars and at[-1] != i - 1:
+            chars.append(" ")
+            at.append(i)
+        chars.append(ch)
+        at.append(i)
+    flat = "".join(chars)
+    hit = flat.find(q)
+    while hit != -1:
+        lo = len(now[:at[hit]].encode("utf-8"))
+        hi = len(now[:at[hit + len(q) - 1] + 1].encode("utf-8"))
+        run = [t for t, s, e in toks if s < hi and e > lo]
+        if run and not any(was[k] == run[0] and was[k:k + len(run)] == run
+                           for k in range(len(was) - len(run) + 1)):
+            return True
+        hit = flat.find(q, hit + 1)
+    return False
+
+
 def _audit_prod_rel(case: dict) -> str:
     """The repository path a set-audit case's `prod_quote` names,
     normalised as its check reads it."""
@@ -88083,20 +88145,22 @@ def _audit_prod_rel(case: dict) -> str:
 def _verify_set_audit_case(case: dict, *, set_texts: dict[str, str],
                            tree: Path, task_text: str,
                            messages: dict[str, str],
-                           earlier: str | None = None) -> list[str]:
+                           passed_earlier: bool = False,
+                           earlier: bytes | None = None) -> list[str]:
     """The quotes a typed `set_defect` failed to back, `[]` when every quote
     its kind requires is a verbatim substring of the file it names: the set
     file for `test_quote` (never a repository file), a repository file for
     `prod_quote` (never a set file), the task for `task_quote`, the case's
     failure message for `failure_quote`.
 
-    `earlier`, for a case the set passed on an earlier commit, is the text
-    of the file `prod_quote` names at that commit (`""` when it had none):
-    then every kind needs `prod_quote`, and it must be a line that commit
-    does not hold (DESIGN §8 *A case the set passed on an earlier commit
-    fails only through what changed*; #1583)."""
+    `passed_earlier`, for a case the set passed on an earlier commit, makes
+    every kind need `prod_quote`, and it must be executable code that
+    commit does not hold (`_quote_executable_new` against `earlier`, the
+    file at that commit: `b""` when it had none, None when it was not read;
+    DESIGN §8 *A case the set passed on an earlier commit fails only
+    through what changed*; #1583, #1592)."""
     need = _SET_AUDIT_QUOTES.get(case.get("defect_kind"), ("test",))
-    if earlier is not None:
+    if passed_earlier:
         need = (*need, "prod")
     bad: list[str] = []
     if "test" in need:
@@ -88115,8 +88179,8 @@ def _verify_set_audit_case(case: dict, *, set_texts: dict[str, str],
             with contextlib.suppress(OSError):
                 text = _read_text_beneath(tree, path, limit=READ_LIMIT_TEXT)
         if not _audit_quote_in(text, pq.get("quote")) or (
-                earlier is not None
-                and _audit_quote_in(earlier, pq.get("quote"))):
+                passed_earlier and not _quote_executable_new(
+                    rel, text, earlier, pq.get("quote"))):
             bad.append("prod_quote")
     if "task" in need and not _audit_quote_in(task_text,
                                               case.get("task_quote")):
@@ -88316,11 +88380,27 @@ def _audit_changed_paths(st: "State", a: str, b: str) -> list[str]:
 
 
 def _audit_earlier_texts(st: "State", pairs: Iterable[tuple[str, str]]
-                         ) -> dict[tuple[str, str], str]:
-    """Each `(rev, path)`'s text at `rev` in the run's own repository, `""`
-    when `rev` has no such file: what `_verify_set_audit_case(earlier=)`
+                         ) -> dict[tuple[str, str], bytes | None]:
+    """Each `(rev, path)`'s blob at `rev` in the run's own repository: `b""`
+    when `rev` has no such file, None when git could not read it — never
+    taken for an absent file (#1592). What `_verify_set_audit_case(earlier=)`
     holds a production quote against."""
-    return {(rev, rel): _blob_at(st, rev, rel) or "" for rev, rel in pairs}
+    git = ["git", *_git_at(_run_repo(st))]
+    out: dict[tuple[str, str], bytes | None] = {}
+    for rev, rel in pairs:
+        ls = subprocess.run([*git, "--literal-pathspecs", "ls-tree", "-z",
+                             rev, "--", rel],
+                            capture_output=True, check=False)
+        meta = ls.stdout.split(b"\t", 1)[0].split()
+        if ls.returncode != 0:
+            out[(rev, rel)] = None
+        elif not meta or meta[1] != b"blob":
+            out[(rev, rel)] = b""
+        else:
+            blob = subprocess.run([*git, "cat-file", "blob", meta[2].decode()],
+                                  capture_output=True, check=False)
+            out[(rev, rel)] = blob.stdout if blob.returncode == 0 else None
+    return out
 
 
 async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
@@ -88493,7 +88573,7 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
                 cid = str(c.get("case") or "")
                 if cid not in names:
                     continue
-                was = (earlier.get((passed[cid], _audit_prod_rel(c)), "")
+                was = (earlier.get((passed[cid], _audit_prod_rel(c)))
                        if cid in passed else None)
                 # A failure arising in the set's own harness is the set's,
                 # whatever the verdict (DESIGN §8 *A failure in the set's
@@ -88503,13 +88583,13 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
                             {**c, "defect_kind": "harness_failure"},
                             set_texts=set_texts, tree=wt,
                             task_text=task_text, messages=messages,
-                            earlier=was)):
+                            passed_earlier=cid in passed, earlier=was)):
                     c = {**c, "defect_kind": "harness_failure"}
                 elif c.get("verdict") != "set_defect" or (
                         _verify_set_audit_case(
                             c, set_texts=set_texts, tree=wt,
                             task_text=task_text, messages=messages,
-                            earlier=was)):
+                            passed_earlier=cid in passed, earlier=was)):
                     continue
                 if isinstance(c.get("defect_kind"), str):
                     kinds_here.add(c["defect_kind"])

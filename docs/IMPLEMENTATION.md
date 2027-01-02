@@ -7296,9 +7296,23 @@ command, so it does not run: <step>: <errno>`). Functions, in call order:
     --no-renames` in the run's own repository, `head` the `source` sha, else
     `harness_rev`; at most `_AUDIT_CHANGED_PATHS_MAX` = 200 paths each, off
     the loop). After each sample, `_audit_earlier_texts(st, {(passed_on,
-    _audit_prod_rel(c))})` (`_blob_at`, `""` for an absent file; off the
-    loop) gives each such case's `earlier` text, and both the `set_harness`
-    and the `verdict` checks call `_verify_set_audit_case(..., earlier=)`.
+    _audit_prod_rel(c))})` (off the loop) gives each such case's earlier
+    blob as bytes, read with `git ls-tree -z <rev> -- <path>` and then `git
+    cat-file blob <oid>` in the run's own repository. An absent file is
+    `b""`. Either git call failing gives None, an unread file, never read as
+    absent (#1592). Both the `set_harness` and the `verdict` checks call
+    `_verify_set_audit_case(..., passed_earlier=True, earlier=<bytes |
+    None>)`. With `passed_earlier`, every kind needs `prod_quote`, and it
+    must satisfy `_quote_executable_new(path, now, earlier, quote)`. That
+    function is True only when some occurrence of the quote in `now`
+    (whitespace-normalised, at least `_AUDIT_QUOTE_MIN` characters) covers
+    `_executable_form` tokens, each `(type, bytes)` with its byte span
+    rebuilt from the gaps (`_executable_tokens(path, source)`), forming a
+    non-empty contiguous run absent from `earlier`'s token sequence. Both
+    sides are tokenized as UTF-8 decoded with `errors="replace"`, the way
+    the audited text is read. It is False when
+    `earlier` is None or either side does not parse: no verdict. A comment
+    or blank line covers no token.
     The audit's `failing_cases` record keeps `passed_on` on the cases that
     have one.
   - `_acceptance_cmd(st, files, tree=None, placed: Mapping[str, str] |
